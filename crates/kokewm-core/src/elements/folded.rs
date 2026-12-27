@@ -12,7 +12,7 @@ use std::rc::Rc;
 use koke_geom::{Homography, OutputPhysical, Rect};
 use smithay::backend::renderer::element::{Element, Id, RenderElement};
 use smithay::backend::renderer::utils::CommitCounter;
-use smithay::backend::renderer::{ImportAll, Renderer};
+use smithay::backend::renderer::{Color32F, ImportAll, Renderer};
 use smithay::utils::{Buffer as BufferCoords, Physical, Rectangle, Scale, user_data::UserDataMap};
 
 use super::commit::commit_of;
@@ -22,7 +22,7 @@ use super::effect::{
 use super::fold::{Fold, Piece, Shade};
 use super::plane::{PlaneElement, ShapeElement};
 use super::scene::{OutputElement, SurfacePlane};
-use crate::geom_bridge::rect_to_smithay;
+use crate::geom_bridge::{rect_from_smithay, rect_to_smithay};
 
 /// An element that lies on the flat face, as it is or with a turn of its own.
 pub(crate) enum Lying<R: Renderer> {
@@ -33,6 +33,21 @@ pub(crate) enum Lying<R: Renderer> {
 }
 
 impl<R: Renderer> Lying<R> {
+    /// The fill of `rect` in `color`, as the element `id` drew it; `None` if it draws nothing.
+    pub(super) fn filled(
+        id: Id,
+        commit: CommitCounter,
+        rect: Rect<f64, OutputPhysical>,
+        color: Color32F,
+    ) -> Option<Self> {
+        let area = RoundedArea {
+            rect,
+            radii: Radii::SQUARE,
+        };
+        let fill = SdfShape::Fill { area, color };
+        ShapeElement::projected(id, commit, fill, ShapePlace::identity()).map(Self::Shape)
+    }
+
     /// Its rectangle in its own units, and their map onto the flat face; `None` for a shape
     /// that is no plain fill.
     fn place(&self) -> Option<(Rect<f64, OutputPhysical>, Map)> {
@@ -285,6 +300,11 @@ where
             OutputElement::Picture(e) => Lying::Picture(e),
             OutputElement::Plane(e) => Lying::Surface(e),
             OutputElement::Shape(e) => Lying::Shape(e),
+            // The black over what a capture may not show.
+            OutputElement::Solid(e) => {
+                let rect = rect_from_smithay(e.geometry(1.0.into())).ok()?;
+                Lying::filled(e.id().clone(), e.current_commit(), rect.to_f64(), e.color())?
+            }
             // A face is made of no other.
             _ => return None,
         };

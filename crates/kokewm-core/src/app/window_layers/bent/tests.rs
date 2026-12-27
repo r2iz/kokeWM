@@ -31,9 +31,10 @@ use crate::app::ui::paint::testing::RecordingStore;
 use crate::app::ui::revision::UiSceneRevision;
 use crate::app::ui::text_cache::testing::library;
 use crate::elements::effect::MeshPart;
-use crate::elements::overlay::{OverlayCache, output_elements};
+use crate::elements::overlay::{OverlayCache, output_elements, redacted_elements};
 use crate::elements::scene::{OutputElement, SceneSnapshot, SceneWindowLayer};
 use crate::elements::ui::{UiElement, UiPiece, bent_elements, ui_elements};
+use crate::elements::withheld::Withheld;
 use crate::fx::{ShaderDrawn, ShaderLook};
 use crate::testkit::fixture::Fixture;
 use crate::testkit::recording::{RecordingRenderer, RecordingTexture};
@@ -514,6 +515,42 @@ fn drawn_ops(
         )
         .expect("the recording renderer does not fail");
     renderer.frames().last().expect("a frame").ops.clone()
+}
+
+/// ADR-045: a window hidden from the captures is black in their scene while fx bends it, with a
+/// user's shader or without. Nothing of it is drawn there: not its bent layer, nor the mask of
+/// its glass, nor the blur in it.
+#[test]
+fn a_withheld_bent_window_is_black_with_its_glass() {
+    for look in [None, Some(user_look(Some(UserVertex::Mesh)))] {
+        let shaded = look.is_some();
+        let (_fixture, mut scene, out, mut renderer) = bent_glass_scene();
+        shade(&mut scene, look);
+        let mut withheld = Withheld::default();
+        let toplevel = scene.windows[0].window.toplevel().expect("a toplevel");
+        withheld.root(toplevel.wl_surface().clone());
+        let mut drawn = |withheld: &Withheld| {
+            redacted_elements(
+                &mut renderer,
+                &scene,
+                withheld,
+                &out,
+                &mut OverlayCache::new(),
+                koke_color::AdaptTarget::sdr(),
+            )
+            .expect("the elements")
+            .elements
+        };
+        let shown = drawn(&Withheld::default());
+        assert_eq!(kinds(&shown), ["mesh", "ui"], "shader: {shaded}");
+        let black = drawn(&withheld);
+        let [OutputElement::Solid(over)] = black.as_slice() else {
+            panic!("black alone (shader: {shaded}): {black:?}");
+        };
+        let scale = Scale::from(1.0);
+        assert_eq!(over.geometry(scale), shown[0].geometry(scale));
+        assert!(over.color().is_opaque(), "{:?}", over.color());
+    }
 }
 
 /// While a user's shader draws a bent window's mesh, it draws the mask of the glass under the

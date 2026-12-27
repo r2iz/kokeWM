@@ -4,10 +4,13 @@
 //! shows; a hidden window's own captures are black; the rules follow the names.
 
 use std::os::unix::net::UnixStream;
+use std::rc::Rc;
 
 use koke_geom::{GlobalLogical, Homography};
 use smithay::backend::renderer::Color32F;
 use smithay::backend::renderer::element::{Element as _, Id};
+use smithay::backend::renderer::utils::CommitCounter;
+use smithay::utils::Rectangle;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 
 use super::*;
@@ -17,8 +20,11 @@ use crate::config::ModContext;
 use crate::elements::declared::{
     NodeContent, NodePicture, SceneDeclared, SceneNode, SceneNodeWindow,
 };
-use crate::elements::effect::ThumbnailKey;
+use crate::elements::effect::{SdfShape, ThumbnailKey};
+use crate::elements::fold::{Fold, FoldLine};
+use crate::elements::folded::{Lying, SceneFold};
 use crate::elements::overlay::{OverlayCache, output_elements, redacted_elements};
+use crate::elements::scanout::ScanoutShapeElement;
 use crate::elements::scene::{
     OutputElement, SceneCover, SceneCube, SceneFace, SceneMiniature, SceneOverview, SceneSnapshot,
     SceneThumbnail,
@@ -134,12 +140,30 @@ fn places(elements: &[OutputElement<RecordingRenderer>]) -> (Vec<Place>, Vec<Pla
         let g = e.geometry(1.0.into());
         [g.loc.x, g.loc.y, g.size.w, g.size.h]
     };
-    let clients = elements
-        .iter()
-        .filter(|e| e.client_buffers().next().is_some() || matches!(e, OutputElement::Picture(_)));
-    let black = elements
-        .iter()
-        .filter(|e| matches!(e, OutputElement::Solid(_)));
+    let clients = elements.iter().filter(|e| {
+        let pictures = |e: &&OutputElement<_>| match e {
+            OutputElement::Picture(_) => true,
+            OutputElement::Folded(e) => matches!(e.lying(), Lying::Picture(_)),
+            _ => false,
+        };
+        e.client_buffers().next().is_some() || pictures(e)
+    });
+    let black = elements.iter().filter(|e| match e {
+        OutputElement::Solid(_) => true,
+        // A bent face's own black is one too.
+        OutputElement::Folded(e) => match e.lying() {
+            Lying::Shape(shape) => {
+                let fill = shape.shape();
+                assert!(
+                    matches!(fill, SdfShape::Fill { color, .. } if *color == Color32F::BLACK),
+                    "{fill:?}"
+                );
+                true
+            }
+            _ => false,
+        },
+        _ => false,
+    });
     (clients.map(at).collect(), black.map(at).collect())
 }
 
@@ -182,6 +206,41 @@ fn a_hidden_window_and_its_tree_are_black_in_an_outputs_captures() {
     assert!(none.is_empty(), "{none:?}");
     assert_eq!(clients, displayed[3..], "the other window alone");
     assert_eq!(black, displayed[..3], "black where the hidden one shows");
+}
+
+/// What the scanout alone shows, an overlay of the policy's say (ADR-047), is on the output and
+/// not in the captures' own scene.
+#[test]
+fn an_overlay_is_not_in_the_scene_drawn_for_the_captures() {
+    let mut h = Hiding::new(HIDE_SECRET);
+    let mut app = h.fixture.connect().expect("a client");
+    h.window(&mut app, SECRET);
+    let mut scene = h.scene();
+    let at = Rectangle::new((8, 8).into(), (40, 20).into());
+    let overlay = ScanoutShapeElement::picture(Id::new(), CommitCounter::default(), (), at, 1.0);
+    let id = overlay.id().clone();
+    scene.scanout_overlays = vec![overlay];
+    let withheld = h.fixture.state().withheld_from(Audience::Share, &scene);
+    let frame = (h.fixture.state()).output_frame(h.fixture.output_id());
+    let frame = frame.expect("the output");
+    let mut renderer = RecordingRenderer::new();
+    let mut cache = OverlayCache::new();
+    let shown = output_elements(&mut renderer, &scene, &frame, &mut cache).expect("the elements");
+    assert!(
+        shown.elements.iter().any(|e| *e.id() == id),
+        "on the output"
+    );
+    let captured = redacted_elements(
+        &mut renderer,
+        &scene,
+        &withheld,
+        &frame,
+        &mut OverlayCache::new(),
+        koke_color::AdaptTarget::sdr(),
+    );
+    let captured = captured.expect("the elements").elements;
+    assert_eq!(places(&captured).1.len(), 1, "the hidden window's black");
+    assert!(captured.iter().all(|e| *e.id() != id), "{captured:?}");
 }
 
 /// Without a rule that matches, and without a capture, the scene is as ever: the captures ride
@@ -536,12 +595,30 @@ fn thumbnail(key: ThumbnailKey, rest: Rect<f64, GlobalLogical>) -> SceneThumbnai
     }
 }
 
+/// The output's face (1280x800) bent towards the eye, 1600 px away, at its middle.
+fn bent() -> SceneFold {
+    let line = |x: f64| {
+        let across = x / 640.0 - 1.0;
+        let w = 1.0 - 0.1 * (1.0 - across * across);
+        FoldLine {
+            x,
+            top: [640.0 * (w + across), 400.0 * (w - 1.0), w],
+            light: 1.0 - 0.5 * across * across,
+        }
+    };
+    let lines = (0..=16).map(|i| line(80.0 * f64::from(i))).collect();
+    SceneFold {
+        fold: Rc::new(Fold::new(lines, [0.0, 1.0, 0.0], 800.0).expect("before the eye")),
+        shade: Id::new(),
+    }
+}
+
 /// The scene's windows (64x48 each) as an overview mode of each kind shows them: small, on a
-/// face, small and on a face of a declared one.
+/// face, small and on a face of a declared one, and on a bent face of either.
 fn in_the_modes(
     h: &mut Hiding,
     renderer: &mut RecordingRenderer,
-) -> [(&'static str, SceneSnapshot); 4] {
+) -> [(&'static str, SceneSnapshot); 6] {
     let mut pictured = |window: &crate::elements::scene::SceneWindow, key: u64| {
         let key = ThumbnailKey(key);
         renderer.add_thumbnail(key, (32, 24).into());
@@ -570,17 +647,20 @@ fn in_the_modes(
         backdrop: None,
         windows: windows.collect(),
     });
-    let mut cube = h.scene();
-    cube.cube = Some(SceneCube {
-        background: cover(),
-        faces: vec![SceneFace {
-            part: 0,
-            map: Homography::identity(),
-            fold: None,
-            brightness: 1.0,
-            fill: Id::new(),
-            windows: std::mem::take(&mut cube.windows),
-        }],
+    let [cube, bent_cube] = [None, Some(bent())].map(|fold| {
+        let mut cube = h.scene();
+        cube.cube = Some(SceneCube {
+            background: cover(),
+            faces: vec![SceneFace {
+                part: 0,
+                map: Homography::identity(),
+                fold,
+                brightness: 1.0,
+                fill: Id::new(),
+                windows: std::mem::take(&mut cube.windows),
+            }],
+        });
+        cube
     });
     let declared = |content| {
         Some(SceneDeclared {
@@ -611,23 +691,29 @@ fn in_the_modes(
         panels: false,
         card: false,
     });
-    let mut face = h.scene();
-    face.declared = declared(NodeContent::Face {
-        windows: std::mem::take(&mut face.windows),
-        panels: false,
-        fill: Id::new(),
-        fold: None,
+    let [face, bent_face] = [None, Some(bent())].map(|fold| {
+        let mut face = h.scene();
+        face.declared = declared(NodeContent::Face {
+            windows: std::mem::take(&mut face.windows),
+            panels: false,
+            fill: Id::new(),
+            fold,
+        });
+        face
     });
     [
         ("expo", expo),
         ("cube", cube),
+        ("bent cube", bent_cube),
         ("declared", small),
         ("face", face),
+        ("bent face", bent_face),
     ]
 }
 
-/// A hidden window is black wherever an overview mode shows it: its thumbnail and its place on
-/// a face. The window beside it is drawn as ever.
+/// A hidden window is black wherever an overview mode shows it, its thumbnail and its place on
+/// a face, bent or not, and right there: not its background. The window beside it is drawn as
+/// ever.
 #[test]
 fn a_hidden_window_is_black_in_the_overview_modes() {
     let mut h = Hiding::new(HIDE_SECRET);
@@ -643,6 +729,16 @@ fn a_hidden_window_is_black_in_the_overview_modes() {
         assert_eq!(shown.len(), 2, "{mode}: {shown:?}");
         assert_eq!(clients.len(), 1, "{mode}: {clients:?}");
         assert_eq!(black.len(), before.len() + 1, "{mode}: {black:?}");
+        let hidden = shown.iter().find(|place| !clients.contains(place));
+        let [x, y, w, h] = *hidden.expect("its place");
+        // A bent fill reaches the pixel beyond that its edges are softened over.
+        let softened = [x - 1, y - 1, w + 2, h + 2];
+        let place = if mode.starts_with("bent") {
+            softened
+        } else {
+            [x, y, w, h]
+        };
+        assert!(black.contains(&place), "{mode}: {place:?} of {black:?}");
     }
 }
 

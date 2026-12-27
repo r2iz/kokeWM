@@ -93,10 +93,12 @@ fn shader(vertex: UserVertex) -> ShaderLook {
     }
 }
 
-/// The ghost of a glass window drawn as `visual`, with the mask of its glass if `masked`.
+/// The ghost of a glass window drawn as `visual`, with the mask of its glass if `masked`, hidden
+/// from the captures if `withheld`.
 struct Case {
     visual: VisualState,
     masked: bool,
+    withheld: bool,
     clip: Option<ClientClip>,
     decodes: Vec<SurfaceDecode>,
 }
@@ -106,6 +108,7 @@ impl Case {
         Self {
             visual,
             masked: true,
+            withheld: false,
             clip: None,
             decodes: Vec::new(),
         }
@@ -163,7 +166,11 @@ fn drawn(case: Case) -> Drawn {
         effects,
         ..SceneSnapshot::default()
     };
-    let elements = ghost_elements(&mut renderer, &scene, &out, &SceneColor::default()).elements;
+    let mut color = SceneColor::default();
+    if case.withheld {
+        color.withheld.ghost(IMAGE);
+    }
+    let elements = ghost_elements(&mut renderer, &scene, &out, &color).elements;
     let mut framebuffer = RecordingFramebuffer::new((640, 480).into());
     OutputDamageTracker::new((640, 480), 1.0, smithay::utils::Transform::Normal)
         .render_output(
@@ -364,4 +371,38 @@ fn a_turned_or_plane_shaded_ghost_is_on_its_windows_plane() {
         )
     });
     assert!(user, "by the shader: {ops:?}");
+}
+
+/// ADR-045: a ghost hidden from the captures is black where its image would be, whatever its
+/// effect draws it on: its image, its glass's mask and the blur in it are not drawn at all.
+#[test]
+fn a_withheld_ghost_is_black_on_a_mesh_a_plane_and_by_a_shader() {
+    let turned = VisualState {
+        rotation: std::f64::consts::FRAC_PI_4,
+        ..faded()
+    };
+    let shaded = |visual: VisualState, vertex| VisualState {
+        shader: Some(shader(vertex)),
+        ..visual
+    };
+    for visual in [
+        squeezed(),
+        turned,
+        shaded(squeezed(), UserVertex::Mesh),
+        shaded(faded(), UserVertex::Plane),
+    ] {
+        let shown = drawn(Case::of(visual.clone()));
+        let black = drawn(Case {
+            withheld: true,
+            ..Case::of(visual.clone())
+        });
+        let [OutputElement::Solid(over)] = black.elements.as_slice() else {
+            panic!("{visual:?}: black alone: {:?}", black.elements);
+        };
+        let scale = smithay::utils::Scale::from(1.0);
+        assert_eq!(over.geometry(scale), shown.elements[0].geometry(scale));
+        let nothing_else = (black.ops.iter())
+            .all(|op| matches!(op, RecordedOp::Clear { .. } | RecordedOp::Solid { .. }));
+        assert!(nothing_else, "{visual:?}: {:?}", black.ops);
+    }
 }

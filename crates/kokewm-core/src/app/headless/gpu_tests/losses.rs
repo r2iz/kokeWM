@@ -1378,7 +1378,7 @@ fn the_cursor_keeps_the_images_its_frames_drew_whatever_the_loss() {
 
 /// The glasses' blur, summed over the outputs, since the device was made (`kokectl effects
 /// status`).
-fn glass_blurs(s: &Session) -> u64 {
+pub(super) fn glass_blurs(s: &Session) -> u64 {
     s.app
         .runtime
         .state()
