@@ -85,8 +85,8 @@ struct DragIcon {
 
 impl WaylandDndGrabHandler for State {
     /// Starts the drag (replacing the one in progress, if any) on the pointer's implicit
-    /// grab, from the surface pressed; the seat has no touch, so a drag that is not the
-    /// pointer's is cancelled.
+    /// grab, from the surface pressed. A finger or a pen that began it holds the pointer
+    /// (ADR-050), so a drag that is not the pointer's is cancelled.
     fn dnd_requested<S: Source>(
         &mut self,
         source: S,

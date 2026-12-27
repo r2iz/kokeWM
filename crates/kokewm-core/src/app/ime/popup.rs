@@ -31,7 +31,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use super::super::State;
 use super::super::census_keys::IME_POPUPS;
 use super::super::outputs::Outputs;
-use super::super::pointer_surfaces::{touches, tree_bounds};
+use super::super::pointer_surfaces::TreePlace;
 use super::super::preferred_scale::tell_tree;
 use crate::app::focus::{FocusTarget, Hit};
 use crate::elements::scene::SceneSurface;
@@ -128,11 +128,7 @@ impl State {
 
     /// The input method's popups output `id` draws: those that show on it.
     pub(crate) fn scene_input_popups(&self, id: OutputId) -> Vec<SceneSurface> {
-        let Some(area) = self
-            .outputs
-            .get(id)
-            .map(|entry| entry.frame.logical_rect().to_f64())
-        else {
+        let Some(frame) = self.outputs.get(id).map(|entry| entry.frame) else {
             return Vec::new();
         };
         self.input_popups_shown()
@@ -141,9 +137,7 @@ impl State {
                 surface,
                 loc: placement.position.to_f64(),
             })
-            .filter(|shown| {
-                tree_bounds(&shown.surface, shown.loc).is_some_and(|b| touches(b, area))
-            })
+            .filter(|shown| TreePlace::at(shown.loc).is_on(&shown.surface, &frame))
             .collect()
     }
 
@@ -263,11 +257,11 @@ impl State {
 }
 
 /// Puts the surface tree of popup `root`, placed at `placement` (`None`: it does not show),
-/// on the outputs of `outputs` it overlaps, and takes it off the others.
+/// on the outputs of `outputs` that show it, and takes it off the others.
 fn show_on(outputs: &Outputs, root: &WlSurface, placement: Option<PopupPlacement<OutputId>>) {
-    let bounds = placement.and_then(|placement| tree_bounds(root, placement.position.to_f64()));
+    let place = placement.map(|placement| TreePlace::at(placement.position.to_f64()));
     for (_, entry) in outputs.iter() {
-        let on = bounds.is_some_and(|b| touches(b, entry.frame.logical_rect().to_f64()));
+        let on = place.is_some_and(|place| place.is_on(root, &entry.frame));
         with_surfaces_surface_tree(root, |surface, _| {
             if on {
                 entry.output.enter(surface);

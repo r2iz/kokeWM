@@ -86,7 +86,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::sync::PoisonError;
 
-use koke_geom::{GlobalLogical, OutputPhysical, Point, Rect, Scale120, Size};
+use koke_geom::{OutputPhysical, Point, Rect, Scale120, Size};
 use koke_policy::contract::WindowRole;
 use koke_resource::census::Census;
 use koke_time::{Clock, MonoTime};
@@ -104,9 +104,10 @@ use self::declared::{
 };
 use self::drawn::DrawnPictures;
 use self::look::Picture;
+use super::State;
 use super::focus::{FocusTarget, Hit};
+use super::pointer_surfaces::TreePlace;
 use super::policy::images::{ImageKey, ImagePins, UnknownImage};
-use super::{State, pointer_surfaces};
 use crate::config::{CursorConfig, PolicyCursorCapture, cursor_theme_name};
 #[cfg(test)]
 use crate::cursor::CursorImages;
@@ -349,13 +350,11 @@ impl State {
                     })
             }
             CursorImageStatus::Surface(surface) => {
-                let bounds = self.cursor_surface_bounds(&surface)?;
-                if !pointer_surfaces::touches(bounds, frame.logical_rect().to_f64()) {
+                let place = self.cursor_surface_place(&surface);
+                let at = place.corner_on(&frame)?;
+                if !place.is_on(&surface, &frame) {
                     return None;
                 }
-                let hotspot = hotspot_of(&surface);
-                let scaled = |v: i32| frame.scale().logical_edge_to_physical(v).ok();
-                let at = corner(Point::new(scaled(hotspot.x)?, scaled(hotspot.y)?))?;
                 Some(SceneCursor::Surface(SceneSurface {
                     surface,
                     loc: frame.physical_to_global(at),
@@ -832,21 +831,10 @@ impl State {
         self.cursor.live_animating.retain(|id| drawn.contains(id));
     }
 
-    /// Where the cursor surface `surface` is on the desktop: the bounds of its tree, its
-    /// hotspot on the pointer.
-    pub(super) fn cursor_surface_bounds(
-        &self,
-        surface: &WlSurface,
-    ) -> Option<Rect<f64, GlobalLogical>> {
+    /// Where the cursor surface `surface` is on the desktop: its hotspot on the pointer.
+    pub(super) fn cursor_surface_place(&self, surface: &WlSurface) -> TreePlace {
         let hotspot = hotspot_of(surface);
-        let pointer = self.pointer_location();
-        pointer_surfaces::tree_bounds(
-            surface,
-            Point::new(
-                pointer.x() - f64::from(hotspot.x),
-                pointer.y() - f64::from(hotspot.y),
-            ),
-        )
+        TreePlace::held(self.pointer_location(), (hotspot.x, hotspot.y))
     }
 
     /// Shows `shape` instead of what the client asked for, or stops (`None`): the
