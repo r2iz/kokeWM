@@ -116,9 +116,12 @@ struct Input {
     #[serde(deserialize_with = "table")]
     pointer: PointerConfig,
     #[serde(deserialize_with = "table")]
-    touchpad: TouchpadConfig,
+    touchpad: TouchpadOptions,
     #[serde(deserialize_with = "table")]
     tablet: tablet::TabletConfig,
+    /// Settings for some of the devices. The first entry that has a setting decides it.
+    #[serde(deserialize_with = "tables")]
+    device: Vec<device::DeviceRule>,
 }
 
 #[derive(Default, Deserialize)]
@@ -244,10 +247,6 @@ impl Settings {
                 "input.pointer.accel_speed",
                 Some(self.input.pointer.accel_speed),
             ),
-            (
-                "input.touchpad.accel_speed",
-                self.input.touchpad.accel_speed,
-            ),
         ] {
             if value.is_some_and(f64::is_nan) {
                 problems.push(Problem {
@@ -364,11 +363,15 @@ impl Input {
     fn into_config(self, problems: &mut Vec<Problem>) -> InputConfig {
         self.gestures.validate(problems);
         self.tablet.validate(problems);
+        for (index, rule) in self.device.iter().enumerate() {
+            rule.check(index, problems);
+        }
         InputConfig {
             gestures: self.gestures,
             pointer: self.pointer,
             touchpad: self.touchpad,
             tablet: self.tablet,
+            devices: self.device,
             keyboard: self
                 .keyboard
                 .map(|k| k.into_config(problems))

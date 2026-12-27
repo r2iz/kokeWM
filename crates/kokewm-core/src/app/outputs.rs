@@ -97,10 +97,10 @@ impl Outputs {
         };
     }
 
-    /// What the mirror on `connector` shows: its own frame and the output's.
-    pub(crate) fn mirrored_on(&self, connector: &str) -> Option<(&OutputFrame, &OutputEntry)> {
+    /// The mirror on `connector`, and the output it shows.
+    pub(crate) fn mirrored_on(&self, connector: &str) -> Option<(&MirrorView, &OutputEntry)> {
         let mirror = self.mirrors.values().find(|m| m.connector == connector)?;
-        Some((&mirror.frame, self.get(mirror.source)?))
+        Some((mirror, self.get(mirror.source)?))
     }
 
     /// Adds `output` of `head`, shown in `frame`, and returns its new id; the windows' place

@@ -75,8 +75,10 @@ mod constraint;
 mod control;
 mod gestures;
 mod hover;
+mod mapping;
 mod pointer;
 pub(super) mod remote;
+pub(super) mod report;
 mod shortcuts;
 mod tablet;
 #[cfg(all(test, feature = "testkit"))]
@@ -109,7 +111,7 @@ use crate::input::keys::{KeyRoute, KeyRouter, RouteContext, VirtualRoute};
 use crate::input::repeat::RepeatInfo;
 use crate::input::shortcut_keys::ShortcutKeys;
 use crate::input::table::BindingTable;
-use crate::input::{InputEvent, KeyInput, KeySource};
+use crate::input::{DeviceId, InputEvent, KeyInput, KeySource};
 
 /// The source of the buttons that a tablet's tools hold, beside the virtual pointers' IDs. The
 /// button holds and the controls' captures both name a press by it, so that no other device's
@@ -407,6 +409,16 @@ pub(crate) fn repeat(state: &mut State, now: MonoTime) {
 }
 
 impl State {
+    /// The configuration changed: the drawing tablets follow it.
+    pub(crate) fn tablets_configured(&mut self) {
+        tablet::configured(self);
+    }
+
+    /// What device `id` is as a drawing tablet, if it is one.
+    pub(crate) fn tablet_report(&self, id: DeviceId) -> Option<report::TabletReport> {
+        tablet::report(self, id)
+    }
+
     /// What the input (and the policy's `Spawn`) asked of the backend since the last call,
     /// in order: the loop carries it out after each iteration (`app::actions`).
     pub(crate) fn take_actions(&mut self) -> Vec<Action> {
@@ -605,6 +617,7 @@ fn dispatch(state: &mut State, event: InputEvent, origin: Origin) {
                 pointer = info.pointer,
                 touchpad = info.touchpad,
                 tablet = info.tablet.is_some(),
+                touch = info.touch,
                 "input device added"
             );
             tablet::plugged(state, &info);

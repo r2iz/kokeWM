@@ -39,7 +39,7 @@ fn name(f: &Fixture, id: OutputId) -> String {
 /// Two outputs of 1280x800 side by side, the first at scale 1.5, and a tablet.
 fn two() -> Fixture {
     let mut f = Fixture::two_outputs().expect("a fixture");
-    plug(&mut f, TABLET, "a tablet", TabletInfo::default());
+    plug(&mut f, tablet(TABLET, "a tablet"));
     f
 }
 
@@ -134,15 +134,63 @@ fn a_focused_tablet_follows_the_focus_but_not_during_a_stroke() {
     assert_eq!(f.state().pointer_location(), Point::new(320.0, 400.0));
 }
 
+/// Each tablet has its own settings, and those of a reload once nothing touches it.
+#[test]
+fn an_entry_for_one_tablet_leaves_the_others_as_they_are() {
+    let mut f = Fixture::two_outputs().expect("two outputs");
+    let other = DeviceId(8);
+    let on_one = |name: &str| {
+        let text = format!(
+            "[[input.device]]\nname = 'the first'\n\
+             tablet = {{ output = '{name}', relative = false, pressure_range = [0.5, 1.0] }}"
+        );
+        parse(&text).expect("valid")
+    };
+    let names: Vec<String> = (f.output_ids().iter()).map(|&id| name(&f, id)).collect();
+    f.state_mut().use_config(on_one(&names[1]));
+    plug(&mut f, tablet(TABLET, "the first"));
+    plug(&mut f, tablet(other, "the second"));
+    let whole = f.state().desktop();
+    let mut first = Hand::pen();
+    let mut second = Hand::new(other, tool(TabletToolType::Pen, 0xbeef));
+    let at = |f: &mut Fixture, hand: &mut Hand| {
+        hand.at = [0.0, 0.0];
+        hand.does(f, ToolAction::Axis);
+        let at = f.state().pointer_location();
+        hand.goes(f);
+        (at.x(), at.y())
+    };
+    assert_eq!(at(&mut f, &mut first), (whole[1].left(), whole[1].top()));
+    assert_eq!(at(&mut f, &mut second), (whole[0].left(), whole[0].top()));
+
+    f.state_mut().use_config(on_one(&names[0]));
+    assert_eq!(at(&mut f, &mut first), (whole[0].left(), whole[0].top()));
+    f.state_mut().use_config(on_one("layout"));
+    f.state_mut().use_config(on_one(&names[1]));
+    first.at = [0.0, 0.0];
+    first.does(&mut f, ToolAction::Axis);
+    first.tip(&mut f, true);
+    f.state_mut().use_config(crate::config::Config::default());
+    first.does(&mut f, ToolAction::Axis);
+    assert_eq!(
+        f.state().pointer_location().x(),
+        whole[1].left(),
+        "a stroke"
+    );
+    first.tip(&mut f, false);
+    first.does(&mut f, ToolAction::Axis);
+    assert_eq!(f.state().pointer_location().x(), whole[0].left(), "over");
+}
+
 #[test]
 fn the_part_in_use_the_aspect_and_the_left_hand_are_the_configurations() {
     let mut f = Fixture::new().expect("a fixture");
-    let info = TabletInfo {
+    let info = DeviceInfo {
         // Twice as wide as the output's shape.
         size_mm: Some([320.0, 100.0]),
-        ..TabletInfo::default()
+        ..tablet(TABLET, "a tablet")
     };
-    plug(&mut f, TABLET, "a tablet", info);
+    plug(&mut f, info);
     configure(&mut f, "area = [0.5, 0.5, 0.5, 0.5]");
     assert_eq!(pointed(&mut f, [0.75, 0.75]), (640.0, 400.0));
     assert_eq!(pointed(&mut f, [0.1, 0.1]), (0.0, 0.0), "its edge");
@@ -160,11 +208,7 @@ fn a_tablet_on_a_scaled_and_turned_output_points_where_it_shows() {
     // Right on the panel is down on its picture, a quarter turned.
     for (display, tilt) in [(false, (30.0, 0.0)), (true, (0.0, 30.0))] {
         let mut f = Fixture::new().expect("a fixture");
-        let info = TabletInfo {
-            display,
-            ..TabletInfo::default()
-        };
-        plug(&mut f, TABLET, "a tablet", info);
+        plug(&mut f, pen_display(TABLET, display));
         // 1200x800 at 1.5 (800x533.3), a quarter turned: 533.3x800 upright.
         let frame: OutputFrame = frame(0, (1200, 800), 180, Transform::_90);
         f.change_output(frame);
@@ -298,7 +342,7 @@ fn last_motion(said: &[ToolSaid]) -> Option<(f64, f64)> {
 #[test]
 fn a_turned_window_gets_the_stroke_where_it_shows_it() {
     let mut f = Fixture::new().expect("a fixture");
-    plug(&mut f, TABLET, "a tablet", TabletInfo::default());
+    plug(&mut f, tablet(TABLET, "a tablet"));
     let mut client = f.connect().expect("a client");
     client.take_tablets().expect("the tablets");
     let contents = ShmContents::White {

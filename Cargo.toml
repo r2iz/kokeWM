@@ -36,6 +36,9 @@ koke-text = { path = "crates/koke-text" }
 # selected by the crates that use it, never here, so that no member inherits
 # backend features by accident.
 smithay = { git = "https://github.com/Smithay/smithay.git", rev = "24647fc8d00131eb7f388efed26e35ea316b0018", default-features = false }
+# The input devices' settings (kokewm-core only; ADR-049). The version is Smithay's; the feature
+# is the oldest libinput that kokeWM runs with.
+input = { version = "0.10.0", default-features = false, features = ["libinput_1_28"] }
 
 # Vulkan (koke-gpu only; and kokewm-core's WSI test client, a dev-dependency: m5b-plan E1).
 # ash is the same version as Smithay's; gpu-allocator's

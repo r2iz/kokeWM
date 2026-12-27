@@ -98,6 +98,17 @@ fn all_numeric_options_reject_nonfinite_values() {
             );
         }
     }
+    for setting in [
+        "pointer = { accel_speed = nan }",
+        "touchpad = { accel_speed = inf }",
+        "tablet = { area = [nan, 0, 1, 1] }",
+    ] {
+        let text = format!("[[input.device]]\nname = 'x'\n{setting}");
+        assert!(
+            matches!(parse(&text), Err(ConfigError::Invalid(_))),
+            "{text}"
+        );
+    }
 }
 
 pub(super) fn check_example(text: &str) {

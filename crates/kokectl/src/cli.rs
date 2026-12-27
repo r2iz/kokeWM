@@ -93,7 +93,12 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, UsageError> {
                     UsageError(format!("completions: {shell:?} is not bash, zsh or fish"))
                 });
         }
-        ["outputs" | "toplevel" | "workspace" | "session", ..] => return shell::parse(&words),
+        [
+            "outputs" | "input-devices" | "toplevel" | "workspace" | "session",
+            ..,
+        ] => {
+            return shell::parse(&words);
+        }
         ["output", "status"] => Request::OutputStatus,
         ["output", "test", changes @ ..] => Request::OutputTest {
             changes: changes
@@ -746,6 +751,7 @@ mod tests {
             ("ime restart", Request::ImeRestart),
             ("policy restart", Request::PolicyRestart),
             ("config reload", Request::ConfigReload),
+            ("input-devices", Request::InputDevices),
             ("shortcuts list", Request::ShortcutsList),
             ("debug census", Request::DebugCensus),
             ("debug frames", Request::DebugFrames),
@@ -855,6 +861,7 @@ mod tests {
             Request::ImeRestart => "ime restart",
             Request::PolicyRestart => "policy restart",
             Request::ConfigReload => "config reload",
+            Request::InputDevices => "input-devices [--json]",
             Request::ShortcutsList => "shortcuts list",
             Request::DebugCensus => "debug census",
             Request::DebugGpuLost => "debug gpu-lost",

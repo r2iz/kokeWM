@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! `kokectl input-devices` (ADR-049): the backend's devices with what each took, the entries of
+//! the configuration that are for them, and what the drawing tablets span.
+
+use koke_ipc::reply;
+
+use super::answer::IpcTarget;
+use crate::app::State;
+use crate::app::input::report::DeviceReport;
+use crate::input::{DeviceInfo, DeviceKind, Integration};
+
+/// How many devices are listed at most, so that the answer always fits a line of the IPC.
+const MAX_LISTED: usize = 256;
+
+pub(super) fn input_devices(target: &mut impl IpcTarget) -> reply::InputDevices {
+    let reports = target.input_devices();
+    let state = target.state_mut();
+    reply::InputDevices {
+        left_out: reports.len().saturating_sub(MAX_LISTED),
+        devices: (reports.into_iter().take(MAX_LISTED))
+            .map(|report| device(state, report))
+            .collect(),
+    }
+}
+
+fn device(state: &State, report: DeviceReport) -> reply::InputDevice {
+    let DeviceReport { info, settings } = report;
+    let tablet = state.tablet_report(info.id);
+    let mut settings: Vec<_> = settings
+        .into_iter()
+        .map(|setting| reply::InputSetting {
+            key: setting.key.into(),
+            value: setting.value,
+            refused: setting.refused,
+        })
+        .collect();
+    let of_tablet = tablet.iter().flat_map(|tablet| &tablet.settings);
+    settings.extend(of_tablet.map(|(key, value)| reply::InputSetting {
+        key: (*key).into(),
+        value: value.clone(),
+        refused: None,
+    }));
+    reply::InputDevice {
+        name: info.name.to_string(),
+        vendor: info.usb_id.map(|(vendor, _)| vendor),
+        product: info.usb_id.map(|(_, product)| product),
+        kinds: kinds(&info).map(Into::into).collect(),
+        integration: match info.integration {
+            Integration::Unknown => None,
+            Integration::Internal => Some("internal".into()),
+            Integration::External => Some("external".into()),
+        },
+        size_mm: info.size_mm,
+        entries: (state.config().input.rules_for(&info))
+            .map(|(place, _)| place)
+            .collect(),
+        settings,
+        mapping: tablet.map(|tablet| reply::InputMapping {
+            output: tablet.output,
+            reason: tablet.why.into(),
+        }),
+    }
+}
+
+fn kinds(info: &DeviceInfo) -> impl Iterator<Item = &'static str> {
+    [
+        ("mouse", info.is(DeviceKind::Mouse)),
+        ("touchpad", info.is(DeviceKind::Touchpad)),
+        ("tablet", info.is(DeviceKind::Tablet)),
+        ("keyboard", info.is(DeviceKind::Keyboard)),
+        ("touch", info.touch),
+        ("tablet-pad", info.pad),
+        ("switch", info.switch),
+    ]
+    .into_iter()
+    .filter_map(|(kind, is)| is.then_some(kind))
+}

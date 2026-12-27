@@ -5,11 +5,11 @@
 //! of keys with the presses it took, the virtual keyboards' among them, and the repeat of
 //! bindings (`keys`, `repeat`), the keys of the applications' global shortcuts
 //! (`shortcut_keys`), the queue that holds input while the policy decides a
-//! binding (`hold`), the exit binding's confirmation (`exit`), what each device is set to
-//! (`device`), what a motion does while a client constrains the pointer (`constraint`), the
-//! keysyms of a virtual keyboard's own keymap (`own_keymap`) and which changes of the window
-//! under the pointer the policy is told of (`hover`), and the drawing tablets' tools
-//! (`tablet`).
+//! binding (`hold`), the exit binding's confirmation (`exit`), what tells the devices apart
+//! (`identity`) and what each is set to (`device`), what a motion does while a client
+//! constrains the pointer (`constraint`), the keysyms of a virtual keyboard's own keymap
+//! (`own_keymap`) and which changes of the window under the pointer the policy is told of
+//! (`hover`), and the drawing tablets' tools (`tablet`).
 //!
 //! Dependencies go one way: the backends make these events, the app consumes them, and this
 //! module knows neither.
@@ -25,6 +25,7 @@ pub(crate) mod exit;
 pub(crate) mod gesture;
 pub(crate) mod hold;
 pub(crate) mod hover;
+mod identity;
 pub(crate) mod keys;
 pub(crate) mod own_keymap;
 pub(crate) mod repeat;
@@ -38,6 +39,7 @@ use smithay::backend::input::AxisRelativeDirection;
 use smithay::input::keyboard::{Keycode, Keysym};
 
 use binding::Mods;
+pub(crate) use identity::{DeviceInfo, DeviceKind, Integration};
 
 /// Identifies one output while it shows windows (`app::outputs` hands them out; never
 /// reused). Defined here, below the app, because input events name outputs.
@@ -85,18 +87,6 @@ pub(crate) struct AxisFrame {
     /// The scroll on this axis stopped (kinetic scrolling may start).
     pub(crate) stop: [bool; 2],
     pub(crate) time_us: u64,
-}
-
-/// What an input device can do.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct DeviceInfo {
-    pub(crate) id: DeviceId,
-    pub(crate) name: String,
-    pub(crate) keyboard: bool,
-    pub(crate) pointer: bool,
-    pub(crate) touchpad: bool,
-    /// What it is as a drawing tablet, if it is one.
-    pub(crate) tablet: Option<tablet::TabletInfo>,
 }
 
 /// A touchpad gesture, as libinput recognizes it: a swipe or a pinch with its updates, or

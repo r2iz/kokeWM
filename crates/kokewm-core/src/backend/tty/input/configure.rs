@@ -7,7 +7,6 @@ use smithay::reexports::input as libinput;
 
 use crate::input::device::{
     AccelProfile, ClickMethod, DeviceSettings, ScrollMethod, SendEvents, TapButtonMap,
-    TouchpadOptions,
 };
 
 /// One setting of a device.
@@ -24,6 +23,65 @@ pub(crate) enum Setting {
     ScrollMethod(libinput::ScrollMethod),
     DisableWhileTyping(bool),
     SendEvents(libinput::SendEventsMode),
+}
+
+impl Setting {
+    /// Its key in `config.toml`.
+    pub(crate) fn key(&self) -> &'static str {
+        match self {
+            Self::AccelProfile(_) => "accel_profile",
+            Self::AccelSpeed(_) => "accel_speed",
+            Self::NaturalScroll(_) => "natural_scroll",
+            Self::Tap(_) => "tap",
+            Self::TapDrag(_) => "tap_drag",
+            Self::DragLock(_) => "drag_lock",
+            Self::TapButtonMap(_) => "tap_button_map",
+            Self::ClickMethod(_) => "click_method",
+            Self::ScrollMethod(_) => "scroll_method",
+            Self::DisableWhileTyping(_) => "disable_while_typing",
+            Self::SendEvents(_) => "send_events",
+        }
+    }
+
+    /// Its value as `config.toml` has it.
+    pub(crate) fn value(&self) -> String {
+        let word = match *self {
+            Self::AccelSpeed(speed) => return format!("{speed:?}"),
+            Self::NaturalScroll(on)
+            | Self::Tap(on)
+            | Self::TapDrag(on)
+            | Self::DisableWhileTyping(on) => return on.to_string(),
+            Self::DragLock(state) => {
+                return (state != libinput::DragLockState::Disabled).to_string();
+            }
+            Self::AccelProfile(AccelProfile::Adaptive) => "adaptive",
+            Self::AccelProfile(AccelProfile::Flat) => "flat",
+            Self::TapButtonMap(map) => match map {
+                libinput::TapButtonMap::LeftMiddleRight => "lmr",
+                _ => "lrm",
+            },
+            Self::ClickMethod(method) => match method {
+                libinput::ClickMethod::Clickfinger => "clickfinger",
+                _ => "button-areas",
+            },
+            Self::ScrollMethod(method) => match method {
+                libinput::ScrollMethod::TwoFinger => "two-finger",
+                libinput::ScrollMethod::Edge => "edge",
+                libinput::ScrollMethod::OnButtonDown => "on-button-down",
+                _ => "no-scroll",
+            },
+            Self::SendEvents(mode) => {
+                if mode.contains(libinput::SendEventsMode::DISABLED) {
+                    "disabled"
+                } else if mode.contains(libinput::SendEventsMode::DISABLED_ON_EXTERNAL_MOUSE) {
+                    "disabled-on-external-mouse"
+                } else {
+                    "enabled"
+                }
+            }
+        };
+        format!("\"{word}\"")
+    }
 }
 
 /// The device's defaults, captured before its first configuration.
@@ -66,7 +124,8 @@ impl TouchpadDevice for libinput::Device {
 }
 
 impl TouchpadDefaults {
-    fn settings(&self, options: TouchpadOptions) -> impl Iterator<Item = Setting> {
+    /// The touchpad settings of `options`, with these where it leaves them out.
+    fn settings(&self, options: &DeviceSettings) -> impl Iterator<Item = Setting> {
         let drag_lock = match options.drag_lock {
             Some(true) => libinput::DragLockState::EnabledTimeout,
             Some(false) => libinput::DragLockState::Disabled,
@@ -132,32 +191,29 @@ pub(crate) trait Configurable {
     fn set(&mut self, setting: Setting) -> Result<(), SettingError>;
 }
 
-/// Applies the overrides and restores omitted touchpad options. Returns rejected settings in order.
+/// A setting asked of a device, and whether it took it.
+pub(crate) type Outcome = (Setting, Result<(), SettingError>);
+
+/// Sets `device` as `settings` say, and a touchpad (which has `defaults`) back to its own
+/// defaults where they say nothing. Returns what was asked of it, in order.
 pub(super) fn configure(
     device: &mut impl Configurable,
     settings: &DeviceSettings,
     defaults: Option<&TouchpadDefaults>,
-) -> Vec<(Setting, SettingError)> {
-    let DeviceSettings {
-        accel_profile,
-        accel_speed,
-        natural_scroll,
-        touchpad,
-    } = *settings;
+) -> Vec<Outcome> {
     [
-        accel_profile.map(Setting::AccelProfile),
-        accel_speed.map(Setting::AccelSpeed),
-        natural_scroll.map(Setting::NaturalScroll),
+        settings.accel_profile.map(Setting::AccelProfile),
+        settings.accel_speed.map(Setting::AccelSpeed),
+        settings.natural_scroll.map(Setting::NaturalScroll),
     ]
     .into_iter()
     .flatten()
     .chain(
         defaults
-            .zip(touchpad)
             .into_iter()
-            .flat_map(|(defaults, options)| defaults.settings(options)),
+            .flat_map(|defaults| defaults.settings(settings)),
     )
-    .filter_map(|setting| device.set(setting).err().map(|e| (setting, e)))
+    .map(|setting| (setting, device.set(setting)))
     .collect()
 }
 
@@ -200,11 +256,14 @@ pub(super) const TEST_DEFAULTS: TouchpadDefaults = TouchpadDefaults {
 
 #[cfg(test)]
 mod tests {
-    use super::{Configurable, Setting, SettingError, TEST_DEFAULTS, configure, libinput};
+    use super::{
+        Configurable, Setting, SettingError, TEST_DEFAULTS, TouchpadDefaults, configure, libinput,
+    };
+    use crate::config::parse;
     use crate::input::device::{
         AccelProfile, ClickMethod, DeviceSettings, ScrollMethod, SendEvents, TapButtonMap,
-        TouchpadOptions,
     };
+    use crate::input::{DeviceId, DeviceInfo};
 
     /// A device that records what it takes and refuses what it does not support.
     #[derive(Default)]
@@ -233,12 +292,26 @@ mod tests {
         }
     }
 
-    const POINTER: DeviceSettings = DeviceSettings {
-        accel_profile: Some(AccelProfile::Flat),
-        accel_speed: Some(0.5),
-        natural_scroll: Some(true),
-        touchpad: None,
-    };
+    fn pointer_settings() -> DeviceSettings {
+        DeviceSettings {
+            accel_profile: Some(AccelProfile::Flat),
+            accel_speed: Some(0.5),
+            natural_scroll: Some(true),
+            ..DeviceSettings::default()
+        }
+    }
+
+    /// Sets `device` as `settings` say; what it refuses.
+    fn refused(
+        device: &mut FakeDevice,
+        settings: &DeviceSettings,
+        defaults: Option<&TouchpadDefaults>,
+    ) -> Vec<(Setting, SettingError)> {
+        configure(device, settings, defaults)
+            .into_iter()
+            .filter_map(|(setting, taken)| Some((setting, taken.err()?)))
+            .collect()
+    }
 
     #[test]
     fn a_device_takes_each_setting_it_supports() {
@@ -247,7 +320,7 @@ mod tests {
             natural_scroll: true,
             ..FakeDevice::default()
         };
-        assert!(configure(&mut pointer, &POINTER, None).is_empty());
+        assert!(refused(&mut pointer, &pointer_settings(), None).is_empty());
         assert_eq!(
             pointer.taken,
             [
@@ -264,9 +337,9 @@ mod tests {
             accel: true,
             ..FakeDevice::default()
         };
-        let refused = configure(&mut mouse, &POINTER, None);
+        let not_taken = refused(&mut mouse, &pointer_settings(), None);
         assert_eq!(
-            refused,
+            not_taken,
             [(Setting::NaturalScroll(true), SettingError::Unsupported)]
         );
         assert_eq!(
@@ -286,7 +359,7 @@ mod tests {
             ..DeviceSettings::default()
         };
         assert_eq!(
-            configure(&mut odd, &speed, None),
+            refused(&mut odd, &speed, None),
             [(Setting::AccelSpeed(2.0), SettingError::Invalid)]
         );
     }
@@ -298,7 +371,7 @@ mod tests {
             natural_scroll: true,
             ..FakeDevice::default()
         };
-        assert!(configure(&mut device, &DeviceSettings::default(), None).is_empty());
+        assert!(refused(&mut device, &DeviceSettings::default(), None).is_empty());
         assert!(device.taken.is_empty());
     }
 
@@ -306,19 +379,17 @@ mod tests {
     fn removing_touchpad_overrides_restores_the_devices_own_defaults() {
         let mut device = FakeDevice::default();
         let mut settings = DeviceSettings {
-            touchpad: Some(TouchpadOptions {
-                tap: Some(true),
-                tap_drag: Some(false),
-                drag_lock: Some(true),
-                tap_button_map: Some(TapButtonMap::Lmr),
-                click_method: Some(ClickMethod::Clickfinger),
-                scroll_method: Some(ScrollMethod::TwoFinger),
-                disable_while_typing: Some(false),
-                send_events: Some(SendEvents::DisabledOnExternalMouse),
-            }),
+            tap: Some(true),
+            tap_drag: Some(false),
+            drag_lock: Some(true),
+            tap_button_map: Some(TapButtonMap::Lmr),
+            click_method: Some(ClickMethod::Clickfinger),
+            scroll_method: Some(ScrollMethod::TwoFinger),
+            disable_while_typing: Some(false),
+            send_events: Some(SendEvents::DisabledOnExternalMouse),
             ..DeviceSettings::default()
         };
-        assert!(configure(&mut device, &settings, Some(&TEST_DEFAULTS)).is_empty());
+        assert!(refused(&mut device, &settings, Some(&TEST_DEFAULTS)).is_empty());
         assert_eq!(
             device.taken,
             [
@@ -333,8 +404,8 @@ mod tests {
             ]
         );
         device.taken.clear();
-        settings.touchpad = Some(TouchpadOptions::default());
-        assert!(configure(&mut device, &settings, Some(&TEST_DEFAULTS)).is_empty());
+        settings = DeviceSettings::default();
+        assert!(refused(&mut device, &settings, Some(&TEST_DEFAULTS)).is_empty());
         assert_eq!(
             device.taken,
             [
@@ -358,14 +429,11 @@ mod tests {
             (SendEvents::Enabled, libinput::SendEventsMode::ENABLED),
         ] {
             let settings = DeviceSettings {
-                touchpad: Some(TouchpadOptions {
-                    send_events: Some(send_events),
-                    ..TouchpadOptions::default()
-                }),
+                send_events: Some(send_events),
                 ..DeviceSettings::default()
             };
             device.taken.clear();
-            assert!(configure(&mut device, &settings, Some(&TEST_DEFAULTS)).is_empty());
+            assert!(refused(&mut device, &settings, Some(&TEST_DEFAULTS)).is_empty());
             assert!(device.taken.contains(&Setting::Tap(TEST_DEFAULTS.tap)));
             assert!(device.taken.contains(&Setting::SendEvents(mode)));
         }
@@ -378,26 +446,55 @@ mod tests {
             reject: Some(click),
             ..FakeDevice::default()
         };
-        let defaults = super::TouchpadDefaults {
+        let defaults = TouchpadDefaults {
             tap: true,
             click_method: None,
             send_events: libinput::SendEventsMode::DISABLED_ON_EXTERNAL_MOUSE,
             ..TEST_DEFAULTS
         };
         let settings = DeviceSettings {
-            touchpad: Some(TouchpadOptions {
-                click_method: Some(ClickMethod::Clickfinger),
-                ..TouchpadOptions::default()
-            }),
+            click_method: Some(ClickMethod::Clickfinger),
             ..DeviceSettings::default()
         };
         assert_eq!(
-            configure(&mut device, &settings, Some(&defaults)),
+            refused(&mut device, &settings, Some(&defaults)),
             [(click, SettingError::Unsupported)]
         );
         assert!(device.taken.contains(&Setting::Tap(true)));
         assert!(device.taken.contains(&Setting::SendEvents(
             libinput::SendEventsMode::DISABLED_ON_EXTERNAL_MOUSE
         )));
+    }
+
+    /// What the list of the devices shows can be written into `config.toml`.
+    #[test]
+    fn a_setting_says_its_key_and_value_as_the_configuration_has_them() {
+        let settings = DeviceSettings {
+            tap: Some(true),
+            tap_drag: Some(false),
+            drag_lock: Some(true),
+            tap_button_map: Some(TapButtonMap::Lmr),
+            click_method: Some(ClickMethod::Clickfinger),
+            scroll_method: Some(ScrollMethod::OnButtonDown),
+            disable_while_typing: Some(false),
+            send_events: Some(SendEvents::DisabledOnExternalMouse),
+            ..pointer_settings()
+        };
+        let mut device = FakeDevice {
+            accel: true,
+            natural_scroll: true,
+            ..FakeDevice::default()
+        };
+        let text: String = configure(&mut device, &settings, Some(&TEST_DEFAULTS))
+            .iter()
+            .map(|(setting, _)| format!("{} = {}\n", setting.key(), setting.value()))
+            .collect();
+        let touchpad = DeviceInfo {
+            pointer: true,
+            touchpad: true,
+            ..DeviceInfo::new(DeviceId(1), "a touchpad")
+        };
+        let config = parse(&format!("[input.touchpad]\n{text}")).expect("its own words");
+        assert_eq!(config.input.device_settings(&touchpad), settings, "{text}");
     }
 }

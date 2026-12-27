@@ -26,16 +26,27 @@ const TABLET: DeviceId = DeviceId(7);
 /// The fixture's one output.
 const SCREEN: (f64, f64) = (1280.0, 800.0);
 
-/// Plugs tablet `id` in, `name`d, with `info`.
-fn plug(f: &mut Fixture, id: DeviceId, name: &str, info: TabletInfo) {
-    f.inject(InputEvent::DeviceAdded(DeviceInfo {
-        id,
-        name: name.into(),
-        keyboard: false,
-        pointer: false,
-        touchpad: false,
-        tablet: Some(info),
-    }));
+/// Tablet `id`, `name`d.
+fn tablet(id: DeviceId, name: &str) -> DeviceInfo {
+    DeviceInfo {
+        tablet: Some(TabletInfo::default()),
+        ..DeviceInfo::new(id, name)
+    }
+}
+
+/// Tablet `id`, which may have a picture under it.
+fn pen_display(id: DeviceId, display: bool) -> DeviceInfo {
+    DeviceInfo {
+        tablet: Some(TabletInfo {
+            display,
+            syspath: None,
+        }),
+        ..DeviceInfo::new(id, "a pen display")
+    }
+}
+
+fn plug(f: &mut Fixture, tablet: DeviceInfo) {
+    f.inject(InputEvent::DeviceAdded(tablet));
 }
 
 fn unplug(f: &mut Fixture, id: DeviceId) {
@@ -135,7 +146,7 @@ impl Hand {
 /// origin; what they were told so far is taken.
 fn with_tablet() -> (Fixture, TestClient, ClientToplevel) {
     let mut f = Fixture::new().expect("a fixture");
-    plug(&mut f, TABLET, "a tablet", TabletInfo::default());
+    plug(&mut f, tablet(TABLET, "a tablet"));
     let mut client = f.connect().expect("a client");
     client.take_tablets().expect("the tablets");
     let window = f.map_toplevel(&mut client).expect("a window");
@@ -147,7 +158,7 @@ fn with_tablet() -> (Fixture, TestClient, ClientToplevel) {
 /// Like [`with_tablet`], with a client that takes no tablet.
 fn without_support() -> (Fixture, TestClient, ClientToplevel) {
     let mut f = Fixture::new().expect("a fixture");
-    plug(&mut f, TABLET, "a tablet", TabletInfo::default());
+    plug(&mut f, tablet(TABLET, "a tablet"));
     let mut client = f.connect().expect("a client");
     let window = f.map_toplevel(&mut client).expect("a window");
     f.roundtrip(&mut client).expect("a roundtrip");

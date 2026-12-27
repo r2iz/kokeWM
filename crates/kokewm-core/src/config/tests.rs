@@ -9,11 +9,9 @@ use super::{
     AccelProfile, Config, ConfigError, DecorationMode, PolicySource, StartupRestart, parse,
 };
 use crate::input::binding::BindingFlags;
-use crate::input::device::{
-    ClickMethod, DeviceConfig, PointerSettings, ScrollMethod, SendEvents, TapButtonMap,
-    TouchpadOptions, TouchpadSettings,
-};
+use crate::input::device::{ClickMethod, DeviceSettings, ScrollMethod, SendEvents, TapButtonMap};
 use crate::input::repeat::RepeatInfo;
+use crate::input::{DeviceId, DeviceInfo};
 
 /// The key paths of the problems `parse` finds in `text`.
 fn problem_paths(text: &str) -> BTreeSet<String> {
@@ -546,32 +544,36 @@ fn the_device_settings_are_the_pointer_and_touchpad_sections() {
          disable_while_typing = false\nsend_events = 'disabled-on-external-mouse'\n",
     )
     .expect("a valid configuration");
+    let touchpad = DeviceInfo {
+        pointer: true,
+        touchpad: true,
+        ..DeviceInfo::new(DeviceId(1), "a touchpad")
+    };
     assert_eq!(
-        c.input.devices(),
-        DeviceConfig {
-            pointer: PointerSettings {
-                accel_profile: AccelProfile::Flat,
-                accel_speed: 0.5,
-                natural_scroll: true,
-            },
-            touchpad: TouchpadSettings {
-                accel_profile: None,
-                accel_speed: None,
-                natural_scroll: Some(false),
-                options: TouchpadOptions {
-                    tap: Some(true),
-                    tap_drag: Some(false),
-                    drag_lock: Some(true),
-                    tap_button_map: Some(TapButtonMap::Lmr),
-                    click_method: Some(ClickMethod::Clickfinger),
-                    scroll_method: Some(ScrollMethod::TwoFinger),
-                    disable_while_typing: Some(false),
-                    send_events: Some(SendEvents::DisabledOnExternalMouse),
-                },
-            },
+        c.input.device_settings(&touchpad),
+        DeviceSettings {
+            accel_profile: Some(AccelProfile::Flat),
+            accel_speed: Some(0.5),
+            natural_scroll: Some(false),
+            tap: Some(true),
+            tap_drag: Some(false),
+            drag_lock: Some(true),
+            tap_button_map: Some(TapButtonMap::Lmr),
+            click_method: Some(ClickMethod::Clickfinger),
+            scroll_method: Some(ScrollMethod::TwoFinger),
+            disable_while_typing: Some(false),
+            send_events: Some(SendEvents::DisabledOnExternalMouse),
         }
     );
-    assert_eq!(Config::default().input.devices(), DeviceConfig::default());
+    assert_eq!(
+        Config::default().input.device_settings(&touchpad),
+        DeviceSettings {
+            accel_profile: Some(AccelProfile::Adaptive),
+            accel_speed: Some(0.0),
+            natural_scroll: Some(false),
+            ..DeviceSettings::default()
+        }
+    );
 }
 
 #[test]
@@ -1161,38 +1163,6 @@ fn invalid_tearing_patterns_are_reported_at_their_indices() {
             "vrr.force_tearing_for[2]".to_owned(),
         ])
     );
-}
-
-/// A pattern matches a whole name; `*` any run of characters.
-#[test]
-fn a_name_pattern_matches_whole_names() {
-    use super::NamePattern;
-    let table = [
-        ("mpv", "mpv", true),
-        ("mpv", "mpv2", false),
-        ("mpv", "xmpv", false),
-        ("mpv", "MPV", false),
-        ("*", "", true),
-        ("*", "anything", true),
-        ("steam_app_*", "steam_app_42", true),
-        ("steam_app_*", "steam_app_", true),
-        ("steam_app_*", "steam_ap", false),
-        ("*Steam*", "Steam", true),
-        ("*Steam*", "the Steam game", true),
-        ("*Steam*", "steam", false),
-        ("a*b*c", "abc", true),
-        ("a*b*c", "a-b-b-c", true),
-        ("a*b*c", "a-c-b", false),
-        ("a*a", "a", false),
-        ("a*a", "aa", true),
-    ];
-    for (pattern, name, matches) in table {
-        assert_eq!(
-            NamePattern::new(pattern).matches(name),
-            matches,
-            "{pattern:?} against {name:?}"
-        );
-    }
 }
 
 #[test]

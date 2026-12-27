@@ -27,10 +27,6 @@ const V120: i32 = 120;
 /// What a tablet is, besides an input device.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct TabletInfo {
-    /// The size of its active area in millimetres, if it says.
-    pub(crate) size_mm: Option<[f64; 2]>,
-    /// Its USB vendor and product.
-    pub(crate) usb_id: Option<(u32, u32)>,
     pub(crate) syspath: Option<PathBuf>,
     /// The tool touches the picture (a pen display), which turns with its output.
     pub(crate) display: bool,

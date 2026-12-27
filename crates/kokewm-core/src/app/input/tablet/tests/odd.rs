@@ -159,8 +159,8 @@ fn a_tablet_pulled_out_during_a_stroke_ends_it() {
         assert_at_rest(&f);
         pen.tip(&mut f, false);
         // The same device again, and once more over itself.
-        plug(&mut f, TABLET, "a tablet", TabletInfo::default());
-        plug(&mut f, TABLET, "a tablet", TabletInfo::default());
+        plug(&mut f, tablet(TABLET, "a tablet"));
+        plug(&mut f, tablet(TABLET, "a tablet"));
         pen.comes(&mut f, 10.0, 10.0);
         pen.tip(&mut f, true);
         let (said, _) = told(&mut f, &mut client);

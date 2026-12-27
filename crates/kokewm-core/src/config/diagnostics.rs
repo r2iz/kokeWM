@@ -290,6 +290,12 @@ impl Diagnostics {
                     _ => error.to_string(),
                 }
             }
+            // How the schema has it that a table needs one key of some.
+            Kind::Not { schema } if schema["properties"].is_object() => {
+                let keys = schema["properties"].as_object().into_iter().flatten();
+                let keys: Vec<&str> = keys.map(|(key, _)| key.as_str()).collect();
+                format!("needs one of {}", keys.join(", "))
+            }
             _ => error.to_string(),
         };
         problems.push(Problem { path, message });

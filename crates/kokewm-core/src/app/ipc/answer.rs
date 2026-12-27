@@ -24,6 +24,7 @@ use koke_timing::{Early, FlickerPolicyMode, Start};
 
 use super::blur_status::{BlurStatus, output_blur};
 use super::decorations::{self, Mapped, ShowsDecorations};
+use super::input_devices::input_devices;
 use super::shell;
 use crate::app::State;
 use crate::app::census_keys::CAPTURE_OFFSCREENS;
@@ -34,6 +35,7 @@ use crate::app::deferred::AppData;
 use crate::app::effects::{Effect, Scope};
 use crate::app::frame_counts::{Attempt, FrameCounts};
 use crate::app::frame_times::RecentFrame;
+use crate::app::input::report::DeviceReport;
 use crate::app::output_change::{
     MirrorChange, OutputChange, OutputChangeError, OutputSet, PowerChange, ShownMirror,
     TestedOutputs,
@@ -120,6 +122,12 @@ pub(crate) trait IpcTarget: AppData {
     /// asked of it and what its present attempts ended in (`debug frames`, judgment-log
     /// 146.3). None unless a backend overrides it.
     fn frame_counts(&self) -> Vec<(OutputId, FrameCounts)> {
+        Vec::new()
+    }
+
+    /// The seat's input devices and what each took (`input-devices`). None unless a backend
+    /// reads devices itself (TTY).
+    fn input_devices(&self) -> Vec<DeviceReport> {
         Vec::new()
     }
 
@@ -233,6 +241,7 @@ pub(crate) fn answer(target: &mut impl IpcTarget, request: Request) -> Response 
         ),
         Request::Outputs => Response::ok(&outputs(target)),
         Request::ConfigReload => reload_config(target.state_mut()),
+        Request::InputDevices => Response::ok(&input_devices(target)),
         Request::ShortcutsList => Response::ok(&target.state_mut().global_shortcuts_list()),
         Request::OutputScale {
             output,
@@ -1607,6 +1616,8 @@ mod tests {
             crate::input::OutputId,
             crate::app::frame_counts::FrameCounts,
         )>,
+        /// What `input_devices` hands out.
+        devices: Vec<crate::app::input::report::DeviceReport>,
     }
 
     impl Target {
@@ -1631,6 +1642,7 @@ mod tests {
                 unchecked: Vec::new(),
                 blur: Vec::new(),
                 counts: Vec::new(),
+                devices: Vec::new(),
             }
         }
 
@@ -1650,6 +1662,10 @@ mod tests {
     }
 
     impl IpcTarget for Target {
+        fn input_devices(&self) -> Vec<crate::app::input::report::DeviceReport> {
+            self.devices.clone()
+        }
+
         fn change_output(&mut self, change: &OutputChange) -> Result<(), OutputChangeError> {
             self.changes.push(change.clone());
             self.refusal.take().map_or(Ok(()), Err)
@@ -3636,6 +3652,98 @@ mod tests {
         target.allow_gpu_lost = true;
         assert_eq!(ok(target.answer(Request::DebugGpuLost)), Value::Null);
         assert_eq!(target.gpu_lost_injections, 1);
+    }
+
+    /// ADR-049: `input-devices` tells what each device is, the entries for it, what it took,
+    /// and what a tablet spans; a backend that reads no devices has none.
+    #[test]
+    fn input_devices_tells_what_each_is_set_to_and_what_a_tablet_spans() {
+        use crate::app::input::report::{DeviceReport, SettingReport};
+        use crate::input::tablet::TabletInfo;
+        use crate::input::{DeviceId, DeviceInfo, InputEvent, Integration};
+
+        let mut target = Target::new(Fixture::two_outputs().unwrap());
+        let list = |target: &mut Target| -> Vec<reply::InputDevice> {
+            let list: reply::InputDevices =
+                reply::decode(ok(target.answer(Request::InputDevices))).unwrap();
+            assert_eq!(list.left_out, 0);
+            list.devices
+        };
+        assert_eq!(list(&mut target), []);
+
+        let text = "[[input.device]]\nname = 'nothing'\n\
+                    [[input.device]]\nkind = 'tablet'\ntablet = { output = 'away' }";
+        let config = crate::config::parse(text).expect("valid");
+        target.state_mut().use_config(config);
+        let mouse = DeviceInfo {
+            pointer: true,
+            usb_id: Some((0x046d, 0xc08b)),
+            integration: Integration::External,
+            ..DeviceInfo::new(DeviceId(1), "a\u{1b}[2J mouse")
+        };
+        let tablet = DeviceInfo {
+            size_mm: Some([224.0, 148.0]),
+            tablet: Some(TabletInfo::default()),
+            ..DeviceInfo::new(DeviceId(2), "a tablet")
+        };
+        (target.fixture).inject(InputEvent::DeviceAdded(tablet.clone()));
+        let refused = Some("the device does not support it".to_owned());
+        target.devices = vec![
+            DeviceReport {
+                info: mouse,
+                settings: vec![SettingReport {
+                    key: "natural_scroll",
+                    value: "true".into(),
+                    refused: refused.clone(),
+                }],
+            },
+            DeviceReport {
+                info: tablet,
+                settings: Vec::new(),
+            },
+        ];
+        let devices = list(&mut target);
+        assert_eq!(
+            devices[0],
+            reply::InputDevice {
+                name: "a\u{fffd}[2J mouse".into(),
+                vendor: Some(0x046d),
+                product: Some(0xc08b),
+                kinds: vec!["mouse".into()],
+                integration: Some("external".into()),
+                settings: vec![reply::InputSetting {
+                    key: "natural_scroll".into(),
+                    value: "true".into(),
+                    refused,
+                }],
+                ..reply::InputDevice::default()
+            }
+        );
+        assert_eq!(devices[1].kinds, ["tablet"]);
+        assert_eq!(devices[1].entries, [1]);
+        let mapping = |output: Option<&str>, reason: &str| {
+            Some(reply::InputMapping {
+                output: output.map(Into::into),
+                reason: reason.into(),
+            })
+        };
+        assert_eq!(devices[1].mapping, mapping(None, "not-connected"));
+        let output = |device: &reply::InputDevice| {
+            let mut settings = device.settings.iter();
+            settings
+                .find(|s| s.key == "output")
+                .map(|s| s.value.clone())
+        };
+        assert_eq!(output(&devices[1]).as_deref(), Some("\"away\""));
+
+        let second = (target.state_mut().outputs.iter()).nth(1).unwrap();
+        let second = second.1.output.name();
+        let text = format!("[input.tablet]\noutput = '{second}'");
+        let config = crate::config::parse(&text).expect("valid");
+        target.state_mut().use_config(config);
+        let devices = list(&mut target);
+        assert!(devices[1].entries.is_empty());
+        assert_eq!(devices[1].mapping, mapping(Some(&second), "configured"));
     }
 
     /// m5a-plan 4.6: `output status` tells each output's VRR, as the backend drives it, in

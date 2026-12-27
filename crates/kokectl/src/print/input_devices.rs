@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What kokectl prints of the input devices (ADR-049).
+
+use std::fmt::Write as _;
+
+use koke_ipc::reply::{InputDevice, InputDevices, InputMapping};
+
+use super::printable::{printable, toml_string};
+
+/// A block for each device: its name and ids as an `[[input.device]]` takes them, what it is,
+/// the entries for it, its settings, and what it spans.
+pub(super) fn input_devices(list: &InputDevices) -> String {
+    if list.devices.is_empty() {
+        return "kokeWM reads no input devices now: it does so on a TTY, while its session is \
+                the active one\n"
+            .into();
+    }
+    let blocks: Vec<String> = list.devices.iter().map(block).collect();
+    let mut text = blocks.join("\n");
+    if list.left_out > 0 {
+        let _ = writeln!(text, "\n{} more are not listed", list.left_out);
+    }
+    text
+}
+
+fn block(device: &InputDevice) -> String {
+    let mut text = format!("name = {}\n", toml_string(&device.name));
+    if device.name.contains('*') {
+        text.push_str("  # `*` in `name` matches any text: choose it by vendor and product\n");
+    }
+    for (key, id) in [("vendor", device.vendor), ("product", device.product)] {
+        if let Some(id) = id {
+            let _ = writeln!(text, "  {key} = {id:#06x}");
+        }
+    }
+    let mut is: Vec<String> = device.kinds.iter().map(|kind| printable(kind)).collect();
+    is.extend(device.integration.as_deref().map(printable));
+    is.extend(device.size_mm.map(|[w, h]| format!("{w:.0} x {h:.0} mm")));
+    if !is.is_empty() {
+        let _ = writeln!(text, "  # {}", is.join(", "));
+    }
+    if !device.entries.is_empty() {
+        let entries = device.entries.iter().map(|i| format!("input.device[{i}]"));
+        let entries: Vec<String> = entries.collect();
+        let _ = writeln!(text, "  # set by {}", entries.join(", "));
+    }
+    for setting in &device.settings {
+        let (key, value) = (printable(&setting.key), printable(&setting.value));
+        let _ = write!(text, "  {key} = {value}");
+        if let Some(why) = &setting.refused {
+            let _ = write!(text, " # not taken: {}", printable(why));
+        }
+        text.push('\n');
+    }
+    if let Some(mapping) = &device.mapping {
+        let _ = writeln!(text, "  # spans {}", spans(mapping));
+    }
+    text
+}
+
+fn spans(mapping: &InputMapping) -> String {
+    let output = mapping.output.as_deref().map(printable);
+    let on = output.unwrap_or_else(|| "every output".into());
+    let why = match mapping.reason.as_str() {
+        "configured" => "as configured",
+        "focused" => "the output of the focused window",
+        "not-connected" => "the configured output is not connected",
+        // A newer kokeWM's.
+        other => return format!("{on} ({})", printable(other)),
+    };
+    format!("{on} ({why})")
+}
+
+#[cfg(test)]
+mod tests {
+    use koke_ipc::reply::{InputDevice, InputDevices, InputMapping, InputSetting};
+
+    use super::input_devices;
+
+    fn setting(key: &str, value: &str, refused: Option<&str>) -> InputSetting {
+        InputSetting {
+            key: key.into(),
+            value: value.into(),
+            refused: refused.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn a_device_shows_what_to_write_and_what_it_is_set_to() {
+        let mouse = InputDevice {
+            name: "Logitech G502".into(),
+            vendor: Some(0x046d),
+            product: Some(0x8b),
+            kinds: vec!["mouse".into()],
+            integration: Some("external".into()),
+            entries: vec![0, 2],
+            settings: vec![
+                setting("accel_speed", "0.5", None),
+                setting(
+                    "natural_scroll",
+                    "true",
+                    Some("the device does not support it"),
+                ),
+            ],
+            ..InputDevice::default()
+        };
+        let tablet = InputDevice {
+            name: "Wacom Intuos".into(),
+            kinds: vec!["tablet".into()],
+            size_mm: Some([223.5, 148.0]),
+            settings: vec![setting("output", "\"DP-9\"", None)],
+            mapping: Some(InputMapping {
+                output: None,
+                reason: "not-connected".into(),
+            }),
+            ..InputDevice::default()
+        };
+        let list = InputDevices {
+            devices: vec![mouse, tablet],
+            left_out: 2,
+        };
+        assert_eq!(
+            input_devices(&list),
+            "name = \"Logitech G502\"\n\
+             \x20 vendor = 0x046d\n\
+             \x20 product = 0x008b\n\
+             \x20 # mouse, external\n\
+             \x20 # set by input.device[0], input.device[2]\n\
+             \x20 accel_speed = 0.5\n\
+             \x20 natural_scroll = true # not taken: the device does not support it\n\
+             \n\
+             name = \"Wacom Intuos\"\n\
+             \x20 # tablet, 224 x 148 mm\n\
+             \x20 output = \"DP-9\"\n\
+             \x20 # spans every output (the configured output is not connected)\n\
+             \n\
+             2 more are not listed\n"
+        );
+    }
+
+    #[test]
+    fn a_reason_of_a_newer_kokewm_is_shown_as_it_is() {
+        let device = InputDevice {
+            mapping: Some(InputMapping {
+                output: Some("DP-2".into()),
+                reason: "a-new-one".into(),
+            }),
+            ..InputDevice::default()
+        };
+        let list = InputDevices {
+            devices: vec![device],
+            left_out: 0,
+        };
+        assert!(input_devices(&list).ends_with("# spans DP-2 (a-new-one)\n"));
+    }
+
+    /// What a device says is no other line and turns nothing around on a terminal.
+    #[test]
+    fn a_hostile_name_stays_a_name() {
+        let device = InputDevice {
+            name: "a\"\n\u{1b}[2J\u{202e}b".into(),
+            ..InputDevice::default()
+        };
+        let list = InputDevices {
+            devices: vec![device],
+            left_out: 0,
+        };
+        assert_eq!(
+            input_devices(&list),
+            "name = \"a\\\"\\u000a\\u001b[2J\\u202eb\"\n"
+        );
+    }
+
+    #[test]
+    fn a_name_that_would_be_a_pattern_is_told() {
+        let device = InputDevice {
+            name: "A*".into(),
+            ..InputDevice::default()
+        };
+        let list = InputDevices {
+            devices: vec![device],
+            left_out: 0,
+        };
+        assert_eq!(
+            input_devices(&list),
+            "name = \"A*\"\n  # `*` in `name` matches any text: choose it by vendor and product\n"
+        );
+    }
+
+    #[test]
+    fn no_devices_are_said() {
+        let none = InputDevices {
+            devices: Vec::new(),
+            left_out: 0,
+        };
+        assert!(input_devices(&none).starts_with("kokeWM reads no input devices now"));
+    }
+}

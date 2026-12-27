@@ -29,7 +29,7 @@ mod tool;
 
 use std::collections::{BTreeMap, HashMap};
 
-use koke_geom::{GlobalLogical, OutputFrame, Point, Rect, Transform};
+use koke_geom::{GlobalLogical, Point};
 use koke_time::Clock;
 use smithay::backend::input::{
     AxisRelativeDirection, InputTime, TabletToolCapabilities, TabletToolDescriptor, TabletToolType,
@@ -44,15 +44,15 @@ use smithay::utils::{SERIAL_COUNTER, Serial};
 use self::grab::ToolGrab;
 use self::tool::{Down, Near, Place, Tool, axis_frame, send_contact, send_leave};
 use super::control::{self, Stage};
+use super::mapping::Span;
+use super::report::TabletReport;
 use super::{Origin, State, TOOLS, micros, pointer};
 use crate::app::client::{self, UserAction};
 use crate::app::focus::{FocusTarget, Hit};
-use crate::elements::mirrored::letterbox;
+use crate::config::tablet::TabletConfig;
 use crate::input::constraint::{Motion, RelativeMotion, onto_desktop};
 use crate::input::tablet::mapping::Space;
-use crate::input::tablet::{
-    Contact, TabletInfo, ToolAction, ToolAxes, ToolEvent, pointer_button, pressure_in,
-};
+use crate::input::tablet::{Contact, ToolAction, ToolAxes, ToolEvent, pointer_button, pressure_in};
 use crate::input::{AxisFrame, AxisSource, DeviceId, DeviceInfo, InputEvent};
 
 /// What tells a tool from the others: its descriptor, as [`identity`] makes it unique.
@@ -70,9 +70,19 @@ pub(super) struct Tablets {
 }
 
 struct Plugged {
-    info: TabletInfo,
+    info: DeviceInfo,
+    /// What the configuration says of it.
+    settings: TabletConfig,
     descriptor: TabletDescriptor,
     handle: Tablet,
+}
+
+impl Plugged {
+    /// Whether it turns with the output it is on.
+    fn is_display(&self) -> bool {
+        let says = self.info.tablet.as_ref();
+        (self.settings.display).unwrap_or_else(|| says.is_some_and(|tablet| tablet.display))
+    }
 }
 
 /// How the pointer goes where the tool is.
@@ -136,8 +146,8 @@ pub(super) fn plugged(state: &mut State, info: &DeviceInfo) {
     };
     unplugged(state, info.id);
     let descriptor = TabletDescriptor {
-        name: info.name.clone(),
-        usb_id: tablet.usb_id,
+        name: info.name.to_string(),
+        usb_id: info.usb_id,
         syspath: tablet.syspath.clone(),
     };
     // Smithay knows a tablet by its descriptor alone: two alike are one to the clients.
@@ -153,11 +163,21 @@ pub(super) fn plugged(state: &mut State, info: &DeviceInfo) {
         seat.add_wp_tablet(&state.display, &descriptor)
     });
     let plugged = Plugged {
-        info: tablet.clone(),
+        info: info.clone(),
+        settings: state.config().input.tablet_settings(info),
         descriptor,
         handle,
     };
     state.input.tablets.plugged.insert(info.id, plugged);
+}
+
+/// The configuration changed: each tablet follows it from its next event on.
+pub(super) fn configured(state: &mut State) {
+    let mut plugged = std::mem::take(&mut state.input.tablets.plugged);
+    for tablet in plugged.values_mut() {
+        tablet.settings = state.config().input.tablet_settings(&tablet.info);
+    }
+    state.input.tablets.plugged = plugged;
 }
 
 /// Device `id` went: if it is a tablet, so do its tools that were used on no other.
@@ -297,15 +317,15 @@ fn moved(state: &mut State, tool: &ToolId, event: &ToolEvent) {
     let free = |near: &Near| near.down.is_empty() || near.laid.is_none();
     let desktop = state.desktop();
     if state.input.tablets.near(tool).is_some_and(free) {
-        let laid = laid(state, event.tablet, &desktop);
+        let laid = laid(state, event.tablet);
         if let Some(near) = state.input.tablets.near_mut(tool) {
             near.laid = laid;
         }
     }
-    let relative = moves_as_a_mouse(state, tool);
+    let relative = moves_as_a_mouse(state, tool, event.tablet);
     // Where the pointer may not go along, a client's tool moves on by itself.
     let alone = state.pointer_constrained() || held_by_another(state, tool);
-    let pressures = state.config().input.tablet.pressure_range;
+    let pressures = settings(state, event.tablet).map(|settings| settings.pressure_range);
     let here = state.pointer_location();
     let leads = state.input.tablets.leads(tool);
     let Some(near) = state.input.tablets.near_mut(tool) else {
@@ -327,7 +347,9 @@ fn moved(state: &mut State, tool: &ToolId, event: &ToolEvent) {
     };
     let to = to.and_then(|to| onto_desktop(to, &desktop));
     let mut axes = event.axes.sane();
-    axes.pressure = axes.pressure.map(|raw| pressure_in(raw, pressures));
+    if let Some(range) = pressures {
+        axes.pressure = axes.pressure.map(|raw| pressure_in(raw, range));
+    }
     near.axes = laid.turned(axes);
     let Some(at) = to.or(before) else {
         return;
@@ -378,9 +400,15 @@ fn moved(state: &mut State, tool: &ToolId, event: &ToolEvent) {
     }
 }
 
-/// Whether `tool` moves the pointer by its way, not to where it is on the tablet.
-fn moves_as_a_mouse(state: &State, tool: &ToolId) -> bool {
-    let relative = state.config().input.tablet.relative;
+/// What the configuration says of `tablet`, while it is plugged in.
+fn settings(state: &State, tablet: DeviceId) -> Option<&TabletConfig> {
+    let plugged = state.input.tablets.plugged.get(&tablet)?;
+    Some(&plugged.settings)
+}
+
+/// Whether `tool` moves the pointer by its way, not to where it is on `tablet`.
+fn moves_as_a_mouse(state: &State, tool: &ToolId, tablet: DeviceId) -> bool {
+    let relative = settings(state, tablet).and_then(|settings| settings.relative);
     relative.unwrap_or(matches!(
         tool.tool_type,
         TabletToolType::Mouse | TabletToolType::Lens
@@ -524,7 +552,9 @@ fn press(state: &mut State, tool: &ToolId, contact: Contact, stage: Stage, time_
     let another = held_by_another(state, tool);
     let native = (state.input.tablets.near(tool)).is_some_and(|near| near.client.is_some());
     let owned = native && (state.popup_grab_focus().is_some() || state.pointer_constrained());
-    let pen = state.config().input.tablet.pen_buttons();
+    let pen = (state.input.tablets.near(tool))
+        .and_then(|near| settings(state, near.tablet))
+        .map_or([None; 3], TabletConfig::pen_buttons);
     let first = state.input.buttons.is_empty();
     // A stroke begun with a button that presses nothing is its surface's wherever it is: what
     // else is there is not touched.
@@ -824,7 +854,7 @@ pub(super) fn touches_panel(state: &State, event: &ToolEvent) -> bool {
         return false;
     };
     if pressed {
-        let at = if moves_as_a_mouse(state, &tool) {
+        let at = if moves_as_a_mouse(state, &tool, event.tablet) {
             Some(state.pointer_location())
         } else {
             near.laid.as_ref().and_then(|laid| laid.place(event.at))
@@ -955,72 +985,21 @@ impl State {
     }
 }
 
-/// Where `tablet` is on the desktop now, as `[input.tablet]` says: none without an output.
-fn laid(state: &State, tablet: DeviceId, desktop: &[Rect<f64, GlobalLogical>]) -> Option<Space> {
-    let config = &state.config().input.tablet;
-    let info = &state.input.tablets.plugged.get(&tablet)?.info;
-    let output = match config.output.as_str() {
-        "layout" => None,
-        "focused" => (state.windows.focus())
-            .and_then(|window| state.window_output(window))
-            .or_else(|| state.pointer_output())
-            .and_then(|id| state.output_frame(id))
-            .or_else(|| state.outputs.first().map(|entry| entry.frame)),
-        name => (state.outputs.iter())
-            .find(|(_, entry)| entry.output.name() == name)
-            .map(|(_, entry)| entry.frame),
-    };
-    let shows = config.display.unwrap_or(info.display);
-    if output.is_none()
-        && let Some((mirror, source)) = state.outputs.mirrored_on(&config.output)
-    {
-        let target = source.frame.logical_rect().to_f64();
-        let (fit, turn) = if shows {
-            let fit = config.fit().within(picture(mirror, &source.frame));
-            (fit, mirror.transform())
-        } else {
-            (config.fit(), Transform::Normal)
-        };
-        return Some(Space::new(&fit, info.size_mm, turn, target));
-    }
-    // The layout of one output is that output.
-    let only = (state.outputs.first()).filter(|_| desktop.len() == 1);
-    let (turn, target) = match output.or(only.map(|entry| entry.frame)) {
-        Some(frame) => (frame.transform(), frame.logical_rect().to_f64()),
-        None => (Transform::Normal, bounds(desktop)?),
-    };
-    let turn = if shows { turn } else { Transform::Normal };
-    Some(Space::new(&config.fit(), info.size_mm, turn, target))
+/// Where `tablet` is on the desktop now, as its settings say: none without an output.
+fn laid(state: &State, tablet: DeviceId) -> Option<Space> {
+    let tablet = state.input.tablets.plugged.get(&tablet)?;
+    let (span, _) = Span::of(state, &tablet.settings.output);
+    let (fit, size_mm) = (tablet.settings.fit(), tablet.info.size_mm);
+    span.space(state, fit, size_mm, tablet.is_display())
 }
 
-/// The part of the screen of `mirror`, as the user sees it, that shows `source` (x, y, width
-/// and height, as fractions).
-fn picture(mirror: &OutputFrame, source: &OutputFrame) -> [f64; 4] {
-    let upright = |frame: &OutputFrame| {
-        let size = frame.physical_size();
-        (size.w(), size.h()).into()
-    };
-    let screen = upright(mirror);
-    let place = letterbox(upright(source), screen).to_f64();
-    let (w, h) = (f64::from(screen.w), f64::from(screen.h));
-    [
-        place.loc.x / w,
-        place.loc.y / h,
-        place.size.w / w,
-        place.size.h / h,
-    ]
-}
-
-/// The rectangle around `rects`.
-fn bounds(rects: &[Rect<f64, GlobalLogical>]) -> Option<Rect<f64, GlobalLogical>> {
-    let least =
-        |edge: fn(&Rect<f64, GlobalLogical>) -> f64| rects.iter().map(edge).reduce(f64::min);
-    let most = |edge: fn(&Rect<f64, GlobalLogical>) -> f64| rects.iter().map(edge).reduce(f64::max);
-    Rect::from_edges(
-        least(|r| r.left())?,
-        least(|r| r.top())?,
-        most(|r| r.right())?,
-        most(|r| r.bottom())?,
-    )
-    .ok()
+/// What `kokectl input-devices` tells of tablet `id`: what it spans, and its settings.
+pub(super) fn report(state: &State, id: DeviceId) -> Option<TabletReport> {
+    let tablet = state.input.tablets.plugged.get(&id)?;
+    let (span, why) = Span::of(state, &tablet.settings.output);
+    Some(TabletReport {
+        output: span.connector().map(ToOwned::to_owned),
+        why: why.word(),
+        settings: tablet.settings.written(),
+    })
 }

@@ -48,7 +48,7 @@ yay -S kokewm-git
 
 - **Rust**: Edition 2024 対応バージョンは [Cargo.toml](Cargo.toml) の `rust-version` を参照してください
 - **.NET 11 SDK**: [global.json](global.json) で指定された `11.0.101` 系 対応する .NET 11 ランタイムと targeting pack も必要です
-- **システムライブラリ**: Vulkan、libgbm、libseat、libinput、udev、xkbcommon、PipeWire の各開発パッケージ
+- **システムライブラリ**: Vulkan、libgbm、libseat、libinput 1.28 以降、udev、xkbcommon、PipeWire の各開発パッケージ
 - **ツールチェイン**: C コンパイラ、`pkg-config` `clang` PipeWire バインディングの生成で `bindgen` が `libclang` を使用します
 - **パッケージビルド**: `scripts/system-install.sh build` のライセンスバンドル生成に `jq` が必要です
 

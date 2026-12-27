@@ -163,7 +163,7 @@ fn a_mouse_takes_the_pointer_back_but_not_from_a_stroke() {
 #[test]
 fn a_tip_drags_and_resizes_by_the_decoration_kokewm_draws() {
     let mut f = Fixture::new().expect("a fixture");
-    plug(&mut f, TABLET, "a tablet", TabletInfo::default());
+    plug(&mut f, tablet(TABLET, "a tablet"));
     let mut client = f.connect().expect("a client");
     client.take_tablets().expect("the tablets");
     let window = client.create_toplevel_without_commit().expect("a toplevel");
@@ -275,7 +275,7 @@ fn an_overview_mode_has_the_pen_while_it_is_open() {
 #[test]
 fn a_panel_gets_the_pen_as_a_window_does() {
     let mut f = Fixture::new().expect("a fixture");
-    plug(&mut f, TABLET, "a tablet", TabletInfo::default());
+    plug(&mut f, tablet(TABLET, "a tablet"));
     for takes in [true, false] {
         let mut client = f.connect().expect("a client");
         if takes {

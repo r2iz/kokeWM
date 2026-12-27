@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What the backend tells of its input devices, for `kokectl input-devices` (ADR-049).
+
+use crate::input::DeviceInfo;
+
+/// An input device, and the settings the backend asked it to take.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DeviceReport {
+    pub(crate) info: DeviceInfo,
+    pub(crate) settings: Vec<SettingReport>,
+}
+
+/// One setting, in the words of `config.toml`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SettingReport {
+    pub(crate) key: &'static str,
+    pub(crate) value: String,
+    /// Why the device did not take it.
+    pub(crate) refused: Option<String>,
+}
+
+/// A drawing tablet's place on the desktop, and its settings, which are the app's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TabletReport {
+    /// The connector of the output it spans; every output without one.
+    pub(crate) output: Option<String>,
+    /// Why, in a word.
+    pub(crate) why: &'static str,
+    /// The keys and values of `[input.tablet]`.
+    pub(crate) settings: Vec<(&'static str, String)>,
+}

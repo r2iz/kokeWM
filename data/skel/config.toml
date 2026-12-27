@@ -76,6 +76,19 @@
 #pressure_range = [0.0, 1.0]
 #buttons = ["right", "middle", "back"]
 
+## Settings for some of the devices: `kokectl input-devices` lists them with their names and
+## numbers. An entry is for the devices that match all of name (`*`: any characters), vendor,
+## product and kind ("mouse", "touchpad", "tablet" or "keyboard") it gives, and sets the keys
+## of [input.pointer], [input.touchpad] and [input.tablet] on them. Of the entries for a
+## device, the first that has a setting decides it, before the sections above:
+##   [[input.device]]
+##   name = "Logitech G502"
+##   pointer = { accel_speed = -0.5 }
+##   [[input.device]]
+##   vendor = 0x056a
+##   kind = "tablet"
+##   tablet = { output = "DP-2" }
+
 ## Key bindings. Mod is Super on the TTY; nested in another compositor, "auto" is Super
 ## when the host can be asked to pass its shortcuts, else Alt. A binding is an action's
 ## name ("exit", "reload-config", "fast-switcher" and "fast-switcher-backward" (the next

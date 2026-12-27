@@ -7,8 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{IpcError, Value};
 
+mod input_devices;
 mod shortcuts;
 
+pub use input_devices::{InputDevice, InputDevices, InputMapping, InputSetting};
 pub use shortcuts::{Shortcut, ShortcutApp, Shortcuts};
 
 /// The payload of [`Request::Version`](crate::Request::Version).

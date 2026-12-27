@@ -565,6 +565,82 @@
         "server"
       ]
     },
+    "DeviceKind": {
+      "description": "The kinds of devices that settings can be for. A mouse is every device that moves the\npointer and is no touchpad: a trackball and a trackpoint too.",
+      "type": "string",
+      "enum": [
+        "mouse",
+        "touchpad",
+        "tablet",
+        "keyboard"
+      ]
+    },
+    "DeviceRule": {
+      "description": "One `[[input.device]]`: which devices it is for (each key it gives matches), and what it\nsets on them.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "Match the kind of device. `mouse` is every pointing device that is no touchpad.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/DeviceKind"
+            }
+          ]
+        },
+        "name": {
+          "description": "Match the entire name of the device, as `kokectl input-devices` shows it. An asterisk\nmatches any sequence of characters.",
+          "type": "string",
+          "pattern": "^[^\\u0000]+$"
+        },
+        "pointer": {
+          "description": "The settings of `[input.pointer]`.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/PointerOptions"
+            }
+          ]
+        },
+        "product": {
+          "description": "Match the USB or Bluetooth product.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "tablet": {
+          "description": "The settings of `[input.tablet]`.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/TabletOptions"
+            }
+          ]
+        },
+        "touchpad": {
+          "description": "The settings of `[input.touchpad]`.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/TouchpadOptions"
+            }
+          ]
+        },
+        "vendor": {
+          "description": "Match the USB or Bluetooth vendor (0x056a).",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "not": {
+        "properties": {
+          "kind": false,
+          "name": false,
+          "product": false,
+          "vendor": false
+        }
+      }
+    },
     "DisabledAnimation": {
       "type": "string",
       "enum": [
@@ -775,6 +851,13 @@
     "Input": {
       "type": "object",
       "properties": {
+        "device": {
+          "description": "Settings for some of the devices. The first entry that has a setting decides it.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/DeviceRule"
+          }
+        },
         "gestures": {
           "$ref": "#/definitions/Gestures"
         },
@@ -792,7 +875,7 @@
           "$ref": "#/definitions/TabletConfig"
         },
         "touchpad": {
-          "$ref": "#/definitions/TouchpadConfig"
+          "$ref": "#/definitions/TouchpadOptions"
         }
       },
       "additionalProperties": false
@@ -985,6 +1068,30 @@
         "natural_scroll": {
           "type": "boolean",
           "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "PointerOptions": {
+      "description": "Settings of a pointing device, a touchpad too.",
+      "type": "object",
+      "properties": {
+        "accel_profile": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/AccelProfile"
+            }
+          ]
+        },
+        "accel_speed": {
+          "description": "-1 to 1.",
+          "type": "number",
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": -1.0
+        },
+        "natural_scroll": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -1269,7 +1376,7 @@
       ]
     },
     "TabletConfig": {
-      "description": "`[input.tablet]`, for every tablet.",
+      "description": "`[input.tablet]`, for every tablet that no `[[input.device]]` sets otherwise.",
       "type": "object",
       "properties": {
         "area": {
@@ -1337,6 +1444,62 @@
       },
       "additionalProperties": false
     },
+    "TabletOptions": {
+      "description": "The settings an `[[input.device]]` gives a tablet, by the keys of `[input.tablet]`.",
+      "type": "object",
+      "properties": {
+        "area": {
+          "description": "The part of the tablet in use: x, y, width and height, as fractions of the tablet.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 4,
+          "minItems": 4
+        },
+        "buttons": {
+          "description": "The pointer buttons a pen's first, second and third button stand for.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PenButton"
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
+        "display": {
+          "description": "The tablet is a display that turns with its output.",
+          "type": "boolean"
+        },
+        "keep_aspect": {
+          "description": "Cut the part in use to the shape of what it spans.",
+          "type": "boolean"
+        },
+        "left_handed": {
+          "description": "The tablet lies the other way round.",
+          "type": "boolean"
+        },
+        "output": {
+          "description": "What the tablet spans.",
+          "type": "string"
+        },
+        "pressure_range": {
+          "description": "The pressures sent as none and as full, as fractions of the tablet's own.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "relative": {
+          "description": "The tool moves the cursor as a mouse does.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
     "TapButtonMap": {
       "description": "The buttons generated by one-, two- and three-finger taps in that order.",
       "type": "string",
@@ -1370,8 +1533,8 @@
         "curve"
       ]
     },
-    "TouchpadConfig": {
-      "description": "`[input.touchpad]` inherits acceleration and natural scrolling from `[input.pointer]`.\nOther omitted settings restore each touchpad's libinput defaults.",
+    "TouchpadOptions": {
+      "description": "Settings of a touchpad. It takes acceleration and natural scrolling from the pointing\ndevices' settings where these leave them out; every other omitted one is the touchpad's\nown default.",
       "type": "object",
       "properties": {
         "accel_profile": {

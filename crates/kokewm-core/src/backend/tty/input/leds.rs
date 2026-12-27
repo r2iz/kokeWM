@@ -83,12 +83,9 @@ mod tests {
 
     fn device(id: u64, keyboard: bool) -> DeviceInfo {
         DeviceInfo {
-            id: DeviceId(id),
-            name: format!("device {id}"),
             keyboard,
             pointer: !keyboard,
-            touchpad: false,
-            tablet: None,
+            ..DeviceInfo::new(DeviceId(id), &format!("device {id}"))
         }
     }
 

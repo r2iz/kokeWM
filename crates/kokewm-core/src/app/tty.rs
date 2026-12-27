@@ -55,6 +55,7 @@ mod auto_hdr;
 mod callbacks;
 mod changes;
 pub(crate) mod color;
+mod devices;
 mod fd_retry;
 pub(crate) mod hdr;
 pub(crate) mod hdr_toggle;
@@ -424,7 +425,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             .state_mut()
             .start_last_good(cfg.dirs.state.as_deref());
         let started = runtime.now();
-        let input = TtyInput::new(&handle, runtime.state().config().input.devices());
+        let input = TtyInput::new(&handle, runtime.state().config().input.clone());
         runtime.insert_display_source(&handle, |app| &mut app.runtime)?;
         runtime.insert_ui_wakes(&handle)?;
         runtime.insert_screenshot_wake(&handle)?;

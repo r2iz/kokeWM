@@ -16,12 +16,8 @@ impl Desk {
     fn with_tablet() -> Self {
         let mut desk = Self::new();
         desk.fixture.inject(InputEvent::DeviceAdded(DeviceInfo {
-            id: TABLET,
-            name: "a tablet".into(),
-            keyboard: false,
-            pointer: false,
-            touchpad: false,
             tablet: Some(TabletInfo::default()),
+            ..DeviceInfo::new(TABLET, "a tablet")
         }));
         desk.app.take_tablets().expect("the tablets");
         desk.said();

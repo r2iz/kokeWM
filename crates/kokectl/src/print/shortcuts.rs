@@ -5,6 +5,8 @@ use std::fmt::Write as _;
 
 use koke_ipc::reply::{Shortcut, Shortcuts};
 
+use super::printable::{printable, toml_string};
+
 /// Each application's heading in `config.toml` (`[global_shortcuts."APP_ID"]`, with the
 /// comment `# running` while it has its shortcuts bound), then its shortcuts a line each, indented:
 /// `"ID": KEYS (NOTE, NOTE) - DESCRIPTION`. The ids are written as TOML strings, so that they
@@ -69,27 +71,6 @@ fn line(shortcut: &Shortcut) -> String {
         let _ = write!(text, " - {}", printable(&shortcut.description));
     }
     text
-}
-
-/// `text` as a TOML basic string.
-fn toml_string(text: &str) -> String {
-    let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("\"{}\"", printable(&escaped))
-}
-
-/// `text`, an application's, with what does not print (controls, and the marks that turn the
-/// direction of what follows) escaped as TOML does.
-fn printable(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.chars() {
-        let prints = matches!(c, '"' | '\'' | '\\') || c.escape_debug().len() == 1;
-        let _ = match (prints, u32::from(c)) {
-            (true, _) => write!(out, "{c}"),
-            (false, code @ 0..=0xffff) => write!(out, "\\u{code:04x}"),
-            (false, code) => write!(out, "\\U{code:08x}"),
-        };
-    }
-    out
 }
 
 #[cfg(test)]

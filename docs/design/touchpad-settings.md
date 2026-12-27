@@ -39,13 +39,18 @@ send_events = "disabled-on-external-mouse"
    機器の取り外しで記録も破棄し、再接続時は新しい機器として取得し直す。
 2. [device_settings](../../crates/kokewm-core/src/input/device.rs) は
    `accel_profile`、`accel_speed`、`natural_scroll` を `[input.pointer]` から継承し、
-   `[input.touchpad]` の指定で上書きする。タッチパッドに限り、上表の各項目を省略した場合も
-   既定値への復元を要求する。通常のマウスやキーボードに上表の設定は送らない。
+   `[input.touchpad]` の指定で上書きする。機器ごとの `[[input.device]]` に指定があれば、
+   それを優先する（[ADR-049](../adr/0049-input-devices.md)）。タッチパッドに限り、
+   上表の各項目を省略した場合も既定値への復元を要求する。
+   通常のマウスやキーボードに上表の設定は送らない。
 3. [configure](../../crates/kokewm-core/src/backend/tty/input/configure.rs) は、
    各項目に指定値か機器固有の既定値を適用する。既定値のない項目は省略時に送らない。
    このため、設定を削除して再読み込みすると前の指定が解除される。
    機器が対応しない設定があっても他の項目は適用する。たとえば外部マウス連動に
    非対応の機器を代わりに常時無効にすることはない。
+4. [Devices](../../crates/kokewm-core/src/app/tty/devices.rs) は機器ごとの結果を保持する。
+   再読み込みでは設定の変わった機器だけを設定し直す。
+   `kokectl input-devices` で、適用した値と機器が受け付けなかった値を確認できる。
 
 値や型が不正な設定ファイルは[設定の検証](config-schema.md)で拒否し、
 再読み込み前の設定を維持する。ネストしたセッションでは機器の設定はホスト側が管理する。

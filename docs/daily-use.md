@@ -413,7 +413,7 @@ bindings = [
 
 同じ指の本数とジェスチャーの組には 1 つの操作だけを指定します。例えば 4 本指のピンチで Expo を開くには `{ fingers = 4, gesture = "pinch-in", action = "expo" }` を配列に追加します。
 
-`[input.touchpad]` は TTY の機器に共通の設定です。タップ、ドラッグ、クリック方法、外付けマウス接続時の無効化は[機器設定の一覧](design/touchpad-settings.md)を参照してください。Nested モードではホスト側で機器を設定します。ホストが転送するジェスチャーだけが kokeWM に届きます。
+`[input.touchpad]` はすべてのタッチパッドの設定です。1 台だけ変えるには[入力機器ごとの設定](#入力機器ごとの設定)を使います。タップ、ドラッグ、クリック方法、外付けマウス接続時の無効化は[機器設定の一覧](design/touchpad-settings.md)を参照してください。Nested モードではホスト側で機器を設定します。ホストが転送するジェスチャーだけが kokeWM に届きます。
 
 ## ペンタブレット
 
@@ -438,12 +438,62 @@ keep_aspect = true
 | `display` | `true` で液晶タブレットとして扱い、モニターの回転に合わせて座標を回します。割り当て先が 1 台のモニターのときだけ効きます。省略すると機器の情報に従いますが、判別を誤る機種があります。モニターを回したときに向きが合わなければ、`true` か `false` を指定してください。 |
 | `buttons` | タブレットに対応していないアプリで、ペンの 1、2、3 番目のボタンに割り当てる操作です。`left` `right` `middle` `back` `forward` `none` から選びます。デフォルトは `["right", "middle", "back"]` です。対応しているアプリには、この設定によらずペンのボタンがそのまま届きます。ただし `none` にしたボタンでは、ウィンドウの移動やドラッグを始められません。 |
 
-設定はすべてのタブレットに共通です。ストロークの途中で設定やフォーカスが変わっても、範囲はペンを離すまで変わりません。
+`[input.tablet]` はすべてのタブレットの設定です。1 台だけ変えるには[入力機器ごとの設定](#入力機器ごとの設定)を使います。ストロークの途中で設定やフォーカスが変わっても、範囲はペンを離すまで変わりません。
 
 - タブレット本体のボタン、リング、ストリップには対応していません。
 - Nested モードでは、ホストが送るポインターの操作だけが届きます。
 - 3D ビューの操作などでアプリがマウスカーソルを固定している間は、そのアプリの上ではペンを使ってもカーソルは動きません。ペンの操作そのものはアプリに届きます。
 - X11 アプリに筆圧が届くかどうかは `xwayland-satellite` によります。
+
+## 入力機器ごとの設定
+
+`[input.pointer]` `[input.touchpad]` `[input.tablet]` は同じ種類の機器すべての設定です。一部の機器だけ変えるには、`~/.config/kokewm/config.toml` に `[[input.device]]` を追加します。TTY でだけ使えます。
+
+まず、機器の名前と番号を調べます。
+
+```sh
+kokectl input-devices
+```
+
+```text
+name = "Logitech G502"
+  vendor = 0x046d
+  product = 0xc08b
+  # mouse, external
+  accel_profile = "adaptive"
+  accel_speed = 0.0
+  natural_scroll = false
+```
+
+`name` `vendor` `product` の行は、そのまま設定に書けます。その下には、今の設定が並びます。機器が対応していない設定には `not taken` と理由が付きます。タブレットには、割り当てているモニターとその理由も表示します。
+
+```toml
+# このマウスだけ遅くする
+[[input.device]]
+name = "Logitech G502"
+pointer = { accel_speed = -0.5 }
+
+# 板型のタブレットは、フォーカスのあるモニターに割り当てる
+[[input.device]]
+vendor = 0x056a
+kind = "tablet"
+tablet = { output = "focused", keep_aspect = true }
+```
+
+| 項目 | 指定できる値 |
+|---|---|
+| `name` | 機器の名前です。`"Wacom*"` のように `*` で任意の文字列を表せます。大文字と小文字を区別します。 |
+| `vendor` `product` | USB か Bluetooth の番号です。`0x046d` のように書きます。 |
+| `kind` | `mouse` `touchpad` `tablet` `keyboard` のどれかです。`mouse` にはトラックボールとトラックポイントも含みます。 |
+| `pointer` `touchpad` `tablet` | 変える設定です。`[input.pointer]` `[input.touchpad]` `[input.tablet]` と同じ項目を書けます。 |
+
+`name` `vendor` `product` `kind` を 2 つ以上書くと、すべてに当てはまる機器だけが対象です。
+
+1 台に 2 つ以上の `[[input.device]]` が当てはまるときは、項目ごとに、先に書いたほうの値を使います。どこにもない項目は `[input.pointer]` などの値になります。細かい指定を先に、大まかな指定を後に書いてください。
+
+- 1 つの物理的な機器が、キーボードとマウスのように複数の機器として並ぶことがあります。`kind` で絞れます。
+- 名前に `*` が入っている機器は、`vendor` と `product` で選んでください。
+- 起動には libinput 1.28 以降が必要です。
 
 ## VRR と HDR の設定
 
@@ -1335,7 +1385,7 @@ scripts/install-session.sh --rollback --dry-run
 
 - ロールバック前に、戻す先で未対応の設定キーや C# API を使っていないか確認します。設定やポリシーのソースは自動では戻りません。
 - 戻す先の版が対応していない設定は先に削除します。古い版は未対応の項目をエラーとして扱い、起動時にエラーがあるとそのファイル全体を無視してデフォルトの設定で動きます。次の項目は 2026-12 に加わりました。
-  - `config.toml`: `[agent]` `[bell]` `[lease]` `[lock]` `[global_shortcuts]` `[input.tablet]` `[effects.client_blur]` の各セクションと、`[session]` の `restore` が対象です。`[global_shortcuts."アプリの ID"]` も削除します。
+  - `config.toml`: `[agent]` `[bell]` `[lease]` `[lock]` `[global_shortcuts]` `[input.tablet]` `[[input.device]]` `[effects.client_blur]` の各セクションと、`[session]` の `restore` が対象です。`[global_shortcuts."アプリの ID"]` も削除します。
   - `outputs.toml`: `mirror` と `mirror_fallback`。残すと、全モニターのモード、スケール、位置、HDR がデフォルトに戻ります。`kokectl output … mirror … --save` で書いたものも同じです。
 - 切り替え中に中断すると `.switch` に記録が残ります。次のインストールかロールバック時に切り替えを完了します。ロールバックの中断後に再び `--rollback` を実行しても、さらに前のバージョンには戻りません。
 

@@ -29,7 +29,7 @@ use smithay::backend::input::{
 };
 
 use super::configure::{TouchpadDefaults, TouchpadDevice};
-use super::tablet::TabletDevice;
+use super::hardware::HardwareDevice;
 use crate::input::tablet::{TabletInfo, ToolAction, ToolAxes, ToolEvent};
 use crate::input::{
     AxisFrame, DeviceId, DeviceInfo, GestureEvent, InputEvent, KeySource, OutputId,
@@ -78,7 +78,7 @@ impl<D> Default for Translator<D> {
     }
 }
 
-impl<D: Device + TouchpadDevice + TabletDevice> Translator<D> {
+impl<D: Device + TouchpadDevice + HardwareDevice> Translator<D> {
     /// `event` as kokeWM's event, if kokeWM takes it; absolute positions span `absolute`.
     pub(crate) fn translate<B: InputBackend<Device = D>>(
         &mut self,
@@ -226,9 +226,8 @@ impl<D: Device + TouchpadDevice + TabletDevice> Translator<D> {
             | BackendEvent::TouchMotion { .. }
             | BackendEvent::TouchUp { .. }
             | BackendEvent::TouchCancel { .. }
-            | BackendEvent::TouchFrame { .. }
-            | BackendEvent::SwitchToggle { .. }
-            | BackendEvent::Special(_) => return None,
+            | BackendEvent::TouchFrame { .. } => return None,
+            BackendEvent::SwitchToggle { .. } | BackendEvent::Special(_) => return None,
         })
     }
 
@@ -278,22 +277,24 @@ impl<D: Device + TouchpadDevice + TabletDevice> Translator<D> {
         let id = DeviceId(self.next);
         self.next += 1;
         let pointer = device.has_capability(DeviceCapability::Pointer);
+        let tablet = device.has_capability(DeviceCapability::TabletTool);
         let info = DeviceInfo {
-            id,
-            name: device.name(),
+            // Smithay gives the product first.
+            usb_id: device.usb_id().map(|(product, vendor)| (vendor, product)),
+            integration: device.integration(),
+            size_mm: device.size_mm(),
             keyboard: device.has_capability(DeviceCapability::Keyboard),
             pointer,
             touchpad: pointer
                 && (device.has_capability(DeviceCapability::Gesture) || device.supports_tapping()),
-            tablet: device
-                .has_capability(DeviceCapability::TabletTool)
-                .then(|| TabletInfo {
-                    size_mm: device.size_mm(),
-                    // Smithay gives the product first.
-                    usb_id: device.usb_id().map(|(product, vendor)| (vendor, product)),
-                    display: device.is_display(),
-                    syspath: device.syspath(),
-                }),
+            touch: device.has_capability(DeviceCapability::Touch),
+            pad: device.has_capability(DeviceCapability::TabletPad),
+            switch: device.has_capability(DeviceCapability::Switch),
+            tablet: tablet.then(|| TabletInfo {
+                display: device.is_display(),
+                syspath: device.syspath(),
+            }),
+            ..DeviceInfo::new(id, &device.name())
         };
         self.devices.push(Plugged {
             defaults: info.touchpad.then(|| device.touchpad_defaults()),
@@ -360,7 +361,8 @@ mod tests {
     use super::{AbsoluteSpace, SeatButtonCount, Translator};
     use crate::input::tablet::{TabletInfo, ToolAction, ToolAxes, ToolEvent};
     use crate::input::{
-        AxisFrame, AxisSource, DeviceId, DeviceInfo, GestureEvent, InputEvent, KeySource, OutputId,
+        AxisFrame, AxisSource, DeviceId, DeviceInfo, GestureEvent, InputEvent, Integration,
+        KeySource, OutputId,
     };
 
     /// A device of the fake backend: its name and what it can do.
@@ -390,9 +392,13 @@ mod tests {
         }
     }
 
-    impl super::TabletDevice for FakeDevice {
+    impl super::HardwareDevice for FakeDevice {
         fn size_mm(&self) -> Option<[f64; 2]> {
             Some([224.0, 148.0])
+        }
+
+        fn integration(&self) -> Integration {
+            Integration::External
         }
 
         fn is_display(&self) -> bool {
@@ -1261,6 +1267,16 @@ mod tests {
         }
     }
 
+    /// What every device of the fake backend says.
+    fn device(id: u64, name: &str) -> DeviceInfo {
+        DeviceInfo {
+            usb_id: Some((0x056a, 0x0374)),
+            integration: Integration::External,
+            size_mm: Some([224.0, 148.0]),
+            ..DeviceInfo::new(DeviceId(id), name)
+        }
+    }
+
     #[test]
     fn devices_get_new_ids_as_they_come_and_say_what_they_can_do() {
         let mut translator = Translator::default();
@@ -1271,34 +1287,23 @@ mod tests {
         assert_eq!(
             added(&mut translator, keyboard()),
             Some(InputEvent::DeviceAdded(DeviceInfo {
-                id: DeviceId(0),
-                name: "a keyboard".into(),
                 keyboard: true,
-                pointer: false,
-                touchpad: false,
-                tablet: None,
+                ..device(0, "a keyboard")
             }))
         );
         assert_eq!(
             added(&mut translator, mouse()),
             Some(InputEvent::DeviceAdded(DeviceInfo {
-                id: DeviceId(1),
-                name: "a mouse".into(),
-                keyboard: false,
                 pointer: true,
-                touchpad: false,
-                tablet: None,
+                ..device(1, "a mouse")
             }))
         );
         assert_eq!(
             added(&mut translator, touchpad()),
             Some(InputEvent::DeviceAdded(DeviceInfo {
-                id: DeviceId(2),
-                name: "a touchpad".into(),
-                keyboard: false,
                 pointer: true,
                 touchpad: true,
-                tablet: None,
+                ..device(2, "a touchpad")
             }))
         );
         assert_eq!(
@@ -1325,12 +1330,8 @@ mod tests {
         assert_eq!(
             added(&mut translator, mouse()),
             Some(InputEvent::DeviceAdded(DeviceInfo {
-                id: DeviceId(3),
-                name: "a mouse".into(),
-                keyboard: false,
                 pointer: true,
-                touchpad: false,
-                tablet: None,
+                ..device(3, "a mouse")
             })),
             "plugged in again: a new id"
         );
@@ -1345,13 +1346,14 @@ mod tests {
             panic!("no tablet");
         };
         assert_eq!(
-            info.tablet,
-            Some(TabletInfo {
-                size_mm: Some([224.0, 148.0]),
-                usb_id: Some((0x056a, 0x0374)),
-                syspath: None,
-                display: false,
-            }),
+            info,
+            DeviceInfo {
+                tablet: Some(TabletInfo {
+                    syspath: None,
+                    display: false,
+                }),
+                ..device(0, "a tablet")
+            },
             "the vendor first"
         );
         let all = TabletToolCapabilities::all();

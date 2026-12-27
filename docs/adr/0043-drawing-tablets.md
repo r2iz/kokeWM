@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # ADR-043 ペンタブレットの入力
 
-提案。2026-12-24。合成したイベントでのみテストした。実機とアプリでの確認待ち。
+提案。2026-12-24。合成したイベントでのみテストした。実機とアプリでの確認待ち。決定 7 のうち、設定をすべてのタブレットに共通とする部分は [ADR-049](0049-input-devices.md) に置き換えた。
 
 ## 背景
 
@@ -62,7 +62,7 @@ Smithay はツールを `TabletToolDescriptor` の値だけで見分ける。シ
 
 ### 7. 範囲は `[input.tablet]` で決める
 
-すべてのタブレットに共通の設定とする。デフォルトでは、すべての出力を囲む範囲にタブレット全体を割り当てる。出力が 1 つなら、その出力が割り当て先になる。割り当ては論理座標で行うので、スケールの影響は受けない。
+`[input.tablet]` はすべてのタブレットの設定で、`[[input.device]]` でタブレットごとに変えられる（[ADR-049](0049-input-devices.md) の決定 1 と 2）。デフォルトでは、すべての出力を囲む範囲にタブレット全体を割り当てる。出力が 1 つなら、その出力が割り当て先になる。割り当ては論理座標で行うので、スケールの影響は受けない。
 
 液晶タブレットを 1 つの出力に割り当てた場合は、出力の回転に合わせて座標、傾き、回転を変換する。板型のタブレットにはこの変換を適用しない。タブレットの種類はカーネルの `INPUT_PROP_DIRECT` で判断し、`display` で上書きできる。
 
@@ -88,7 +88,7 @@ Nested モードでは、ホストから tablet-v2 を受け取らない。ホ�
 - **初期設定で、フォーカスのあるウィンドウの出力に割り当てる** — 画面 1 枚分の範囲に収まり、縦横比も近くなる。フォーカスが移るたびに範囲が変わり、ほかの出力を指せなくなるため、選択肢に留めた。
 - **`keep_aspect` をデフォルトにする** — 円は正しく描けるが、タブレットの端が使えなくなる。大きさを報告しない機器では効かず、動作もそろわない。
 - **筆圧を曲線で指定する** — Krita、Blender、GIMP には独自の曲線がある。コンポジタでは上下限だけを指定する。
-- **タブレットごとの設定** — 2 台以上を同時に使う例が少ないため見送った。`[input.tablet]` の外に機器名の表を足せば、後から加えられる。
+- **タブレットごとの設定** — 2 台以上を同時に使う例が少ないため見送ったが、2026-12-27 に [ADR-049](0049-input-devices.md) で加えた。板型と液晶タブレットを並べて使うと、割り当て先を分ける必要があるためである。
 - **パッドを kokeWM で実装する** — プロトコルにはモードの切り替えやリングの用途の通知もあり、ツールとは独立している。需要を確かめてから判断する。
 
 ## 結果
@@ -117,7 +117,8 @@ Nested モードでは、ホストから tablet-v2 を受け取らない。ホ�
 - [ツールの振り分けとポインター](../../crates/kokewm-core/src/app/input/tablet.rs)
 - [押下を代理するグラブ](../../crates/kokewm-core/src/app/input/tablet/grab.rs)
 - [座標の割り当て](../../crates/kokewm-core/src/input/tablet/mapping.rs)
-- [libinput のイベントの変換](../../crates/kokewm-core/src/backend/tty/input/tablet.rs)
+- [割り当て先の選び方](../../crates/kokewm-core/src/app/input/mapping.rs)
+- [機器の大きさと種類](../../crates/kokewm-core/src/backend/tty/input/hardware.rs)
 - [設定](../../crates/kokewm-core/src/config/tablet.rs)
 - `third_party/smithay/src/input/tablet` `third_party/smithay/src/wayland/tablet_manager`
 - [tablet-v2](https://wayland.app/protocols/tablet-v2)
