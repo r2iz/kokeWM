@@ -65,6 +65,10 @@ GPU による読み取りと、ディスプレイコントローラーによる�
 
 モニターの共有では、次のフレームと同時にキャプチャするか、保持中のシーンを再エンコードする。ウィンドウの共有では対象だけをオフスクリーンに描く。最小化や非表示でモニターに映っていないときも配信を続けられる。
 
+セッションのロック中は、[ウィンドウの共有](../../crates/kokewm-core/src/app/capture/withheld.rs)に黒を渡し、ロックの前に描いて配っていないフレームを捨てる。[ADR-010](../adr/0010-capture-scheduling.md) の決定 20 を参照。
+
+`[[capture.hide]]` で隠すものがモニターに映っていると、キャプチャはモニターのフレームに乗せず、[隠すものを黒くしたシーン](../../crates/kokewm-core/src/app/capture/redacted.rs)をもう一度描いてエンコードする。共有していないときは何もしない。[ADR-045](../adr/0045-hiding-from-captures.md) を参照。
+
 [`kokectl screenshot window`](../../crates/kokewm-core/src/app/screenshot/window.rs) はウィンドウの装飾と影を含め、背景を透過させた PNG を作成する。IPC は受付時にチケットを返す。画像の読み戻し後、専用スレッドが PNG を書き出すため、メインループはファイルの書き込みを待たない。
 
 ## GPU のデバイスロスト

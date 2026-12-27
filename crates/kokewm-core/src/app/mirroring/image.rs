@@ -71,6 +71,7 @@ impl SourceScene {
         scene.encoded_cursor = None;
         scene.joined_cursor = None;
         scene.captures.clear();
+        scene.redacted.clear();
         Self {
             scene,
             cursor,
@@ -211,6 +212,7 @@ impl MirrorImage {
         let color = SceneColor {
             surfaces: scene.surface_colors.clone(),
             target: self.target,
+            ..SceneColor::default()
         };
         let torn = std::mem::replace(&mut self.torn, true);
         let age = usize::from(self.scene.is_known() && !torn);

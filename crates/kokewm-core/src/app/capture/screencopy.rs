@@ -236,6 +236,14 @@ impl Screencopy {
         again
     }
 
+    /// What the outputs showed until now is not to be seen any more: a copy that rides or is
+    /// drawn is not handed over, but made again.
+    pub(super) fn withdraw(&mut self) {
+        for copy in self.pending.iter_mut().filter_map(|p| p.copy.as_mut()) {
+            copy.stage = Stage::Waiting;
+        }
+    }
+
     pub(super) fn device_lost(&mut self) -> usize {
         self.images.clear();
         let before = self.held();

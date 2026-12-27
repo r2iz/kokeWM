@@ -110,6 +110,7 @@ use smithay::reexports::wayland_server::Display;
 
 use super::State;
 use super::actions::Launcher;
+use super::capture::redacted::DrawnAs;
 use super::cli::{BackendConfig, LaunchConfig, ValidationMode};
 use super::clock::MonotonicClock;
 use super::clock_log;
@@ -1408,6 +1409,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         };
         let result = f(&mut h.hdr, &mut target);
         h.output.presenter_mut().disarm_async_next();
+        let drawn_as = DrawnAs::of(&h.output);
+        self.draw_redacted_captures(id, drawn_as, &scene);
         self.hand_to_mirrors(head, scene, frame);
         Some(result)
     }
@@ -1504,12 +1507,13 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     }
 
     /// The census once the frames of the moment are let go of: the client buffers of the
-    /// completed frames released, the renderer's caches swept of what died, and what the
-    /// sweep let go of destroyed if the GPU is done with it (a retire destroys what earlier
-    /// ones deferred), and the clients' dmabufs told by where they stand now rather than at
-    /// the last idle maintenance. The pause and the comparison after the resume measure it
-    /// the same way.
+    /// completed frames released, the scenes made for the captures alone (ADR-045) and the
+    /// renderer's caches swept of what died, and what the sweep let go of destroyed if the GPU
+    /// is done with it (a retire destroys what earlier ones deferred), and the clients' dmabufs
+    /// told by where they stand now rather than at the last idle maintenance. The pause and the
+    /// comparison after the resume measure it the same way.
     fn settled_census(&mut self) -> CensusSnapshot {
+        self.runtime.let_go_of_redacted_scenes();
         let retire = |app: &mut Self| {
             if let Err(e) = app.runtime.retire() {
                 app.gpu_failed(e);
@@ -2425,6 +2429,22 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         }
         let completed = self.runtime.completed().ok()?;
         Some(self.frames_in_flight.submitted(point, completed))
+    }
+
+    /// Draws the captures of output `id` that something in `snapshot` is hidden from, which the
+    /// output drew as `drawn_as` says (ADR-045), and keeps what they sample.
+    fn draw_redacted_captures(
+        &mut self,
+        id: OutputId,
+        drawn_as: DrawnAs,
+        snapshot: &SceneSnapshot,
+    ) {
+        if snapshot.redacted.is_empty() || self.recovery.blocks_rendering() {
+            return;
+        }
+        for (point, buffers) in (self.runtime).draw_redacted_captures(id, drawn_as, snapshot) {
+            self.hold_until(point, buffers);
+        }
     }
 
     /// Keeps a frame's client buffers until the GPU completes `point`.

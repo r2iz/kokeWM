@@ -438,6 +438,16 @@ impl<R: Renderer> AeroElement<R> {
         }
     }
 
+    /// Whether its draw writes a texture that lives past the frame, from what the scene holds
+    /// under it: a live shader fill's, one for all the scenes it is drawn in.
+    pub(crate) fn writes_shared(&self) -> bool {
+        match self {
+            Self::Glass(_) | Self::BentGlass(_) => false,
+            Self::Fill(e) => e.reads_scene(),
+            Self::Blended(e) => e.writes_shared(),
+        }
+    }
+
     /// Whether it is a backdrop's glass, bent or not: the blur alone, its tint being a shape
     /// of its own.
     pub(crate) fn is_glass(&self) -> bool {

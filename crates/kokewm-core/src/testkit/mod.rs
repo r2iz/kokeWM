@@ -61,6 +61,8 @@ pub mod host_input;
 pub mod input_codes;
 pub mod ledger;
 #[cfg(test)]
+pub(crate) mod locker;
+#[cfg(test)]
 pub(crate) mod log_capture;
 pub mod memfd;
 #[cfg(test)]

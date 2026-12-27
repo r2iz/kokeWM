@@ -533,3 +533,78 @@ fn a_shot_rides_no_frame_of_an_output_changed_since_it_was_asked() {
     assert_eq!(fixture.state().screenshots.in_flight.bytes(), 0);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
+
+/// A lock that begins fails every shot not read back whole yet, as the window shots': its
+/// picture would be the desktop's, or half the lock's. One read back is written, and one asked
+/// for under the lock shows the lock.
+#[test]
+fn a_lock_fails_the_shots_not_read_back() {
+    use crate::testkit::locker::Locker;
+
+    let failed = |reply: Reply<ShotResult>| {
+        let answer = reply.wait_blocking(WAIT).expect("an answer");
+        answer.expect_err("no picture").0
+    };
+    for drawn in [0, 1] {
+        let (mut fixture, _dir) = fixture(2);
+        let mut locker = Locker::connect(&mut fixture);
+        let reply = shoot(&mut fixture, request(ShotKind::Screen, false));
+        let mut drawers = [FakeCaptureDrawer::new(), FakeCaptureDrawer::new()];
+        let sizes = [(1920, 1200), (1280, 800)];
+        for n in 0..drawn {
+            let (w, h) = sizes[n];
+            draw(&mut fixture, n, &mut drawers[n], solid(w, h, [200, 10, 10]));
+        }
+        locker.lock(&mut fixture);
+        let why = failed(reply);
+        assert!(why.contains("locked"), "{drawn} drawn: {why}");
+        assert!(captures(&mut fixture, 1).is_empty(), "it rides no frame");
+    }
+
+    let (mut fixture, _dir) = fixture(1);
+    let mut locker = Locker::connect(&mut fixture);
+    let mut drawer = FakeCaptureDrawer::new();
+    let read = shoot(&mut fixture, request(ShotKind::Screen, false));
+    draw(
+        &mut fixture,
+        0,
+        &mut drawer,
+        solid(1280, 800, [200, 10, 10]),
+    );
+    fixture.state_mut().refresh_published();
+    locker.lock(&mut fixture);
+    let written = read.wait_blocking(WAIT).expect("an answer");
+    written.expect("read back before the lock");
+
+    let under = shoot(&mut fixture, request(ShotKind::Screen, false));
+    let id = fixture.output_ids()[0];
+    let scene = fixture.state_mut().scene_for(id);
+    assert!(scene.lock.is_some(), "it shows the lock");
+    drawer.paint(solid(1280, 800, [0, 0, 0]));
+    assert_eq!(drawer.draw(scene.captures), 1);
+    drawer.complete();
+    fixture.state_mut().refresh_published();
+    let written = under.wait_blocking(WAIT).expect("an answer");
+    written.expect("the lock's picture");
+}
+
+/// Under the lock no shot is of the focused window: the lock's picture cut to its rectangle
+/// would tell where it is and how large.
+#[test]
+fn a_locked_session_has_no_shot_of_the_focused_window() {
+    use crate::testkit::locker::Locker;
+
+    let (mut fixture, _dir) = fixture(1);
+    let mut locker = Locker::connect(&mut fixture);
+    let mut app = fixture.connect().expect("a client");
+    let _toplevel = fixture.map_toplevel(&mut app).expect("a window");
+    fixture.settle(&mut [&mut app]).expect("settled");
+    locker.lock(&mut fixture);
+    let kind = ShotKind::Window {
+        include_frame: false,
+    };
+    let reply = shoot(&mut fixture, request(kind, false));
+    let answer = reply.wait_blocking(Duration::ZERO).expect("an answer");
+    let why = answer.expect_err("no picture").0;
+    assert!(why.contains("locked"), "{why}");
+}

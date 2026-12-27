@@ -69,6 +69,8 @@ use super::scanout::{ScanoutElement, ScanoutShapeElement};
 use super::sky::{SceneSky, SkyElement};
 use super::ui::aero::GlassMap;
 use super::ui::{UiElement, UiPiece, UiUnder, ui_elements};
+use super::withheld::{blacked_out, frame_box};
+use crate::capture::HideFrom;
 use crate::fx::{GhostLook, ShaderSecond, Squeeze, VisualState};
 use crate::geom_bridge::{
     global_point_from_smithay, point_to_smithay, rect_from_smithay, rect_to_smithay,
@@ -130,6 +132,9 @@ pub(crate) struct SceneSnapshot {
     pub(crate) snap_preview: Option<SceneSnapPreview>,
     /// The captures of the output that its frame carries (ADR-010 decision 2); not drawn.
     pub(crate) captures: Vec<crate::output::capture::CaptureEncode>,
+    /// Those that are not shown all of the scene, which another draw of it carries (ADR-045
+    /// decision 3); not drawn by the output.
+    pub(crate) redacted: Vec<super::withheld::RedactedCaptures>,
     /// Names the output's effect elements ([`EffectNamespace`]).
     pub(crate) effects: EffectNamespace,
     /// While kokeWM starts: the black it fades in from ([`SceneLayer::Fade`]).
@@ -862,6 +867,13 @@ impl EffectNamespace {
     pub(super) fn id(self, plain: &Id) -> Id {
         plain.namespaced(self.0)
     }
+
+    /// The id of the black drawn in place of the element `shown` of this namespace, or of a
+    /// plain element (`elements::withheld`). Counted down from the top: no output nor part of
+    /// an overview mode is named there.
+    pub(super) fn withheld(self, shown: &Id) -> Id {
+        shown.namespaced(usize::MAX - self.0)
+    }
 }
 
 /// Where the overview modes' namespaces start: past every output's own.
@@ -875,6 +887,8 @@ pub(crate) const OVERVIEW_PARTS: usize = 256;
 pub(crate) enum CaptureContent {
     /// A window's surfaces (its popups included), its geometry's corner at the offscreen's.
     Window(Window),
+    /// In place of a window that is not to be seen: opaque black, nothing of the window.
+    Withheld,
     /// The cursor's image (a theme's, or a client's surface tree), placed by its `loc`.
     Cursor(SceneCursor),
     /// The picture of a cursor of the policy's (`[capture] policy_cursor = "image"`:
@@ -1033,6 +1047,8 @@ pub(crate) struct SceneGhost {
     /// How its close effect bends, turns or shades it on this frame; `None`: it is drawn over
     /// `drawn` as it is.
     pub(crate) look: Option<GhostLook>,
+    /// From which captures what closed is hidden (ADR-045 decision 5).
+    pub(crate) hidden: Option<HideFrom>,
 }
 
 impl SceneGhost {
@@ -1773,6 +1789,21 @@ impl<R: EffectRenderer + ImportAll> OutputElement<R> {
         matches!(self, Self::Ui(UiElement::Aero(e)) if e.is_glass())
     }
 
+    /// Whether drawing the element leaves something of the scene under it in a texture that the
+    /// other scenes draw too (a decoration's live shader fill).
+    pub(super) fn writes_shared(&self) -> bool {
+        matches!(self, Self::Ui(UiElement::Aero(e)) if e.writes_shared())
+    }
+
+    /// Whether the element is a shadow kokeWM draws.
+    pub(super) fn is_shadow(&self) -> bool {
+        match self {
+            Self::Shape(e) => e.is_shadow(),
+            Self::Ui(UiElement::Shape(e)) => e.is_shadow(),
+            _ => false,
+        }
+    }
+
     /// Whether the element captures what the scene holds under it as it is drawn, asked to by
     /// Smithay (a framebuffer effect) or in its own draw (a user's shader that reads the
     /// backdrop). A cursor captures nothing: whether its tile reads the scene is the frame's to
@@ -1886,67 +1917,82 @@ where
             continue;
         };
         let adapt = color.adapt_of(&ghost.decodes);
-        if let Some(look) = &ghost.look {
-            match ghost_look::elements(r, ghost, look, texture, adapt, out, effects) {
-                Ok(drawn) => elements.extend(drawn),
-                Err(e) => unplaced.push(e),
-            }
-            continue;
-        }
-        let geometry = match out.rect_to_physical(ghost.drawn) {
-            Ok(geometry) => geometry,
-            Err(e) => {
-                unplaced.push(e);
-                continue;
-            }
+        let drawn = match &ghost.look {
+            Some(look) => ghost_look::elements(r, ghost, look, texture, adapt, out, effects),
+            None => upright_ghost(ghost, texture, adapt, out, effects),
         };
-        if geometry.is_empty() {
-            continue;
-        }
-        let src = Rectangle::from_size(ghost.content.to_f64());
-        let clipped = ghost.clip.and_then(|clip| {
-            clipped_ghost(
-                ghost,
-                texture.clone(),
-                clip,
-                out,
-                effects.id(&ghost.id),
-                adapt,
-            )
-        });
-        elements.push(match clipped {
-            Some(plane) => OutputElement::Picture(plane),
-            None => OutputElement::Ghost(
-                GhostElement::new(
-                    effects.id(&ghost.id),
-                    texture,
-                    src,
-                    rect_to_smithay(geometry),
-                    ghost.alpha,
-                )
-                .adapted(adapt),
-            ),
-        });
-        // Its decoration's glasses behind it, under the map they were made for (J-10227).
-        let pieces = ghost
-            .glass
-            .pieces
-            .as_ref()
-            .and_then(|p| p.downcast_ref::<Vec<UiPiece<R::TextureId>>>());
-        if let (Some(map), Some(pieces)) = (ghost.glass.map, pieces) {
-            let under = UiUnder {
-                map: &map.map.homography(),
-                alpha: map.alpha,
-                effects,
-            };
-            elements.extend(
-                ui_elements::<R>(pieces, Some(under))
-                    .into_iter()
-                    .map(OutputElement::Ui),
-            );
+        match drawn {
+            Ok(drawn) if color.withheld.hides_ghost(ghost.key) => {
+                elements.extend(blacked_out(drawn, None, out, effects));
+            }
+            Ok(drawn) => elements.extend(drawn),
+            Err(e) => unplaced.push(e),
         }
     }
     SceneElements { elements, unplaced }
+}
+
+/// The elements of `ghost` on `out`, front to back, its image (`texture`, adapted by `adapt`)
+/// stretched over where it is drawn, through its client's rounded corners if it has some, and
+/// its decoration's glasses behind it; none where nothing of it shows.
+fn upright_ghost<R>(
+    ghost: &SceneGhost,
+    texture: R::TextureId,
+    adapt: Option<OutputAdapt>,
+    out: &OutputFrame,
+    effects: EffectNamespace,
+) -> Result<Vec<OutputElement<R>>, GeomError>
+where
+    R: EffectRenderer + ImportAll,
+    R::TextureId: Clone + 'static,
+{
+    let geometry = out.rect_to_physical(ghost.drawn)?;
+    if geometry.is_empty() {
+        return Ok(Vec::new());
+    }
+    let src = Rectangle::from_size(ghost.content.to_f64());
+    let clipped = ghost.clip.and_then(|clip| {
+        clipped_ghost(
+            ghost,
+            texture.clone(),
+            clip,
+            out,
+            effects.id(&ghost.id),
+            adapt,
+        )
+    });
+    let mut elements = vec![match clipped {
+        Some(plane) => OutputElement::Picture(plane),
+        None => OutputElement::Ghost(
+            GhostElement::new(
+                effects.id(&ghost.id),
+                texture,
+                src,
+                rect_to_smithay(geometry),
+                ghost.alpha,
+            )
+            .adapted(adapt),
+        ),
+    }];
+    // Its decoration's glasses behind it, under the map they were made for (J-10227).
+    let pieces = ghost
+        .glass
+        .pieces
+        .as_ref()
+        .and_then(|p| p.downcast_ref::<Vec<UiPiece<R::TextureId>>>());
+    if let (Some(map), Some(pieces)) = (ghost.glass.map, pieces) {
+        let under = UiUnder {
+            map: &map.map.homography(),
+            alpha: map.alpha,
+            effects,
+        };
+        elements.extend(
+            ui_elements::<R>(pieces, Some(under))
+                .into_iter()
+                .map(OutputElement::Ui),
+        );
+    }
+    Ok(elements)
 }
 
 /// Ghost `ghost`'s image (`texture`) on `out` through its window's client's corners (`clip`,
@@ -2058,7 +2104,11 @@ where
         };
         match placed {
             Ok(placed) => {
-                elements.extend(placed.elements);
+                elements.extend(if color.withheld.hides_window(&w.window) {
+                    blacked_out(placed.elements, frame_box(w, out), out, effects)
+                } else {
+                    placed.elements
+                });
                 unplaced.extend(placed.unplaced);
             }
             Err(e) => unplaced.push(e),
@@ -3505,8 +3555,8 @@ where
         // A layer surface and its popups are adapted as one root, each surface on its own.
         let root = color.layer_surface(&shown.surface);
         match out.snap(shown.loc) {
-            Ok(loc) => elements.extend(
-                shown
+            Ok(loc) => {
+                let surfaces: Vec<_> = shown
                     .surface
                     .render_elements::<WaylandSurfaceRenderElement<R>>(
                         r,
@@ -3515,8 +3565,15 @@ where
                         shown.alpha as f32,
                     )
                     .into_iter()
-                    .map(|e| colored_element(e, &root)),
-            ),
+                    .map(|e| colored_element(e, &root))
+                    .collect();
+                let withheld = color.withheld.hides_tree(shown.surface.wl_surface());
+                elements.extend(if withheld {
+                    blacked_out(surfaces, None, out, scene.effects)
+                } else {
+                    surfaces
+                });
+            }
             Err(e) => unplaced.push(e),
         }
     }
@@ -4216,10 +4273,7 @@ mod tests {
             Transform::Normal,
         )
         .expect("an output frame");
-        let color = super::SceneColor {
-            surfaces: None,
-            target: koke_color::AdaptTarget::sdr(),
-        };
+        let color = super::SceneColor::default();
         let surface = expect_placed(surface_elements(&mut renderer, &snapshot, &out, &color))
             .pop()
             .expect("the window's surface");

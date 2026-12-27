@@ -38,6 +38,11 @@ impl XdgShellHandler for State {
         {
             self.refresh_window_icon(id, &surface);
         }
+        self.capture_names_changed();
+    }
+
+    fn title_changed(&mut self, _surface: ToplevelSurface) {
+        self.capture_names_changed();
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {

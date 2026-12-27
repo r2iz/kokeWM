@@ -47,6 +47,8 @@ pub(crate) struct OutputScene {
     warp: Option<koke_render::Warp>,
     /// The next frame may go in a single pass (`OutputSceneOps::set_single_pass`).
     single_pass: bool,
+    /// The next frame clears it whole first ([`OutputScene::clear_first`]).
+    clear: bool,
 }
 
 impl OutputScene {
@@ -65,6 +67,7 @@ impl OutputScene {
             cursor: None,
             warp: None,
             single_pass: false,
+            clear: false,
         }
     }
 
@@ -136,6 +139,19 @@ impl OutputScene {
     /// told may not.
     pub(crate) fn take_single_pass(&mut self) -> bool {
         std::mem::take(&mut self.single_pass)
+    }
+
+    /// The next frame clears all of the scene before it draws: whatever its memory held is read
+    /// by none of its elements, those that read under what is opaque included (a user's
+    /// shader), where the frame draws nothing.
+    pub(crate) fn clear_first(&mut self) {
+        self.clear = true;
+    }
+
+    /// Whether the frame about to start clears the scene first, taken: a frame that was not
+    /// told need not.
+    pub(crate) fn take_clear(&mut self) -> bool {
+        std::mem::take(&mut self.clear)
     }
 
     /// The next frame shows the cursor over `region` (`None`: no cursor), drawn or not.

@@ -35,6 +35,7 @@ use smithay::reexports::wayland_server::backend::{ClientId, DisconnectReason};
 
 use super::agent::Authority;
 use super::capture::Offscreens;
+use super::capture::redacted::{DrawnAs, RedactedScenes};
 use super::census_curve::{CensusCurve, ProcessUsage};
 use super::census_keys::CLIENTS;
 use super::client::{ClientCaps, ClientSandbox, ClientState};
@@ -80,6 +81,7 @@ use crate::config::{ModContext, PolicyConfig, PolicySource};
 use crate::elements::scene::SceneSnapshot;
 use crate::input::OutputId;
 use crate::vk_smithay::VkRenderer;
+use crate::vk_smithay::frame::is_gpu_busy;
 use crate::vk_smithay::renderer::snapshots::Snapshot;
 use crate::vk_smithay::texture::VkTexture;
 
@@ -103,6 +105,9 @@ const CONFIG_QUIET: Duration = Duration::from_millis(50);
 /// How long the supervised services wait for the D-Bus faces' names (m3-plan 3 の 17).
 const PORTAL_READY_DEADLINE: Duration = Duration::from_secs(2);
 
+/// The captures without what is hidden from them were not drawn.
+const REDACTED_NOT_DRAWN: &str = "drawing the captures something is hidden from failed";
+
 /// Gives the loop data's runtime to the event sources the runtime registers.
 pub(super) type RuntimeOf<D> = fn(&mut D) -> &mut Runtime;
 
@@ -114,6 +119,9 @@ pub(crate) struct Runtime {
     /// The offscreens of the captures of windows and of the cursor's own image (ADR-010
     /// decision 5), of `vk`'s device.
     offscreens: Offscreens,
+    /// The scenes the outputs' captures show while something is hidden from them (ADR-045),
+    /// of `vk`'s device.
+    redacted: RedactedScenes,
     /// The windows' raw layers, of `vk`'s generation (ADR-003's M4 addendum, 4).
     layers: WindowLayers,
     /// The layers each output's latest frame samples as its crossfades' new contents, named
@@ -230,6 +238,7 @@ impl Runtime {
             state,
             vk,
             offscreens: Offscreens::new(&census),
+            redacted: RedactedScenes::new(&census),
             layers: WindowLayers::default(),
             frame_layers: BTreeMap::new(),
             thumbnails: Thumbnails::default(),
@@ -1105,6 +1114,7 @@ impl Runtime {
             }
         }
         self.offscreens.sweep();
+        self.redacted.sweep(self.clock.now());
         self.offscreens
             .follow_frame_shares(&self.state.frame_shares());
         self.layers.sweep();
@@ -1168,6 +1178,65 @@ impl Runtime {
         self.state.send_ui_text_requests();
         holds.extend(self.take_offscreen_inputs());
         holds
+    }
+
+    /// Draws the captures of output `id` that are not shown all of `snapshot`, which the output
+    /// drew as `drawn_as` says: once for each audience something is hidden from (ADR-045). No
+    /// work at all when there is none. Returns what
+    /// [`draw_offscreen_captures`](Self::draw_offscreen_captures) does. The captures of a draw
+    /// that failed are drawn again: with the next frame if the GPU was busy, else after a
+    /// while.
+    pub(crate) fn draw_redacted_captures(
+        &mut self,
+        id: OutputId,
+        drawn_as: DrawnAs,
+        snapshot: &SceneSnapshot,
+    ) -> Vec<(GpuPoint, Vec<Buffer>)> {
+        // The output's frame found the device lost: the recovery comes, and the captures ask
+        // again.
+        if self.completed().is_err() {
+            return Vec::new();
+        }
+        let mut holds = Vec::with_capacity(snapshot.redacted.len());
+        let mut skipped = false;
+        for captures in &snapshot.redacted {
+            let now = self.clock.now();
+            let drawn = (self.redacted).draw(&mut self.vk, (id, drawn_as), snapshot, captures, now);
+            if drawn.is_ok() {
+                self.state.redacted_captures_drawn(id, captures.audience);
+            }
+            match drawn {
+                Ok(Some(work)) => {
+                    self.state.effects_snapshots_recorded(work.point, None);
+                    holds.push((work.point, work.client_buffers));
+                }
+                Ok(None) => skipped = true,
+                Err(e) => {
+                    let error = e.error.with_causes();
+                    if is_gpu_busy(&e.error)
+                        || !self.state.redacted_captures_failed(id, captures.audience)
+                    {
+                        tracing::debug!(%error, "{REDACTED_NOT_DRAWN}");
+                    } else {
+                        tracing::warn!(%error, "{REDACTED_NOT_DRAWN}");
+                    }
+                    if let Some(point) = e.hold_point(self.last_submitted()) {
+                        holds.push((point, e.client_buffers));
+                    }
+                }
+            }
+        }
+        // As for the offscreens: imports may have staged uploads without a submission.
+        if skipped {
+            self.flush_uploads();
+        }
+        holds
+    }
+
+    /// Lets go of the scenes [`draw_redacted_captures`](Self::draw_redacted_captures) keeps:
+    /// the next captures that need one draw it anew.
+    pub(crate) fn let_go_of_redacted_scenes(&mut self) {
+        self.redacted.clear();
     }
 
     /// The offscreen draws koke-render dropped since the last call (a submission could not
@@ -1330,6 +1399,7 @@ impl Runtime {
         self.state.capture_device_lost();
         self.state.end_ghosts();
         self.offscreens.clear();
+        self.redacted.clear();
         self.layers.new_generation();
         self.frame_layers.clear();
         self.thumbnails.clear();
@@ -1416,6 +1486,7 @@ impl Runtime {
     fn maintain(&mut self) -> Result<(), GpuError> {
         self.offscreens.sweep();
         self.overlays.sweep(&self.state);
+        self.redacted.sweep(self.clock.now());
         sweep_pictures(
             &self.state,
             &mut self.vk,
@@ -1692,6 +1763,7 @@ impl Runtime {
         self.thumbnails.clear();
         self.overlays.clear();
         self.offscreens.sweep();
+        self.redacted.clear();
         self.vk.sweep_caches();
         let gpu = gpu.and_then(|()| self.completions.settle(&self.clock, EXIT_GPU_TIMEOUT));
         self.state.let_go_of_client_dmabufs_at_exit();
@@ -1718,6 +1790,7 @@ impl Runtime {
         clients: Result<(), CensusCheckFailed>,
     ) -> ExitChecks {
         self.offscreens.clear();
+        self.redacted.clear();
         self.layers.clear();
         self.thumbnails.clear();
         self.overlays.clear();

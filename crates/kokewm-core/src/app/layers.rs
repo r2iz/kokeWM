@@ -562,6 +562,11 @@ impl State {
         })
     }
 
+    /// The layer surface `surface` (a tree's root) is, or is a popup of.
+    pub(super) fn panel_of(&self, surface: &WlSurface) -> Option<LayerSurface> {
+        Some(self.layer_of(&self.layer_root(surface)?)?.1)
+    }
+
     /// The layer surface's surface `surface` is, or that of the layer surface whose popup
     /// it is.
     fn layer_root(&self, surface: &WlSurface) -> Option<WlSurface> {

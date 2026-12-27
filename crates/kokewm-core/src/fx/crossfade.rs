@@ -541,6 +541,12 @@ impl<G> Fx<G> {
         }
     }
 
+    /// Whether a crossfade of window `id` is seeded or runs: it shows the window's old
+    /// contents.
+    pub(crate) fn crossfades(&self, id: WindowId) -> bool {
+        self.crossfades.holds(id)
+    }
+
     /// The image of window `id`'s old contents while its crossfade runs.
     pub(crate) fn crossfade_image(&self, id: WindowId) -> Option<&G> {
         self.crossfades.running.get(&id)?.image.as_ref()

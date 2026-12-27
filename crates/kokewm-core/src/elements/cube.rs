@@ -40,6 +40,7 @@ use super::scene::{
     SceneWindow, SceneWindowLayer, SurfaceElement, SurfacePlane, plane_map, popup_elements,
 };
 use super::sky::SkyElement;
+use super::withheld::blacked_out;
 use crate::geom_bridge::{
     global_point_from_smithay, point_to_smithay, rect_from_smithay, rect_to_smithay,
     render_scale_to_smithay,
@@ -160,7 +161,11 @@ where
                         }
                     }
                 }
-                elements.extend(parts);
+                elements.extend(if color.withheld.hides_window(&w.window) {
+                    blacked_out(parts, None, out, ns)
+                } else {
+                    parts
+                });
             }
             Err(e) => unplaced.push(e),
         }
@@ -189,14 +194,19 @@ where
                     layer_on_face(layer, loc, out, place, tint, ns, &root)
                 })
                 .flatten();
-            match layered {
-                Some(layer) => elements.push(OutputElement::Picture(layer)),
-                None => elements.extend(
-                    surfaces
-                        .into_iter()
-                        .filter_map(|e| surface_element(e, scale, place, tint, ns, &root)),
-                ),
-            }
+            let parts = match layered {
+                Some(layer) => vec![OutputElement::Picture(layer)],
+                None => surfaces
+                    .into_iter()
+                    .filter_map(|e| surface_element(e, scale, place, tint, ns, &root))
+                    .collect(),
+            };
+            let withheld = color.withheld.hides_tree(shown.surface.wl_surface());
+            elements.extend(if withheld {
+                blacked_out(parts, None, out, ns)
+            } else {
+                parts
+            });
         }
     }
     if let (Some(fill_id), Some(clip)) = (face.fill, place.clip) {

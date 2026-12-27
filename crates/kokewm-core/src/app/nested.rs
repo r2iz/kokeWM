@@ -49,6 +49,7 @@ use smithay::reexports::wayland_server::Display;
 use super::State;
 use super::actions::{self, Launcher};
 use super::agent::Authority;
+use super::capture::redacted::DrawnAs;
 use super::cli::{BackendConfig, LaunchConfig, ValidationMode};
 use super::clock_log;
 use super::control::{BackendControl, ConfigureMode, ControlError};
@@ -81,6 +82,7 @@ use crate::backend::nested::host::{
 use crate::backend::nested::host_input::PointerSpace;
 use crate::backend::nested::{HostError, HostEvent, HostPresentation, NestedWindowConfig};
 use crate::config::ModContext;
+use crate::elements::scene::SceneSnapshot;
 use crate::input::OutputId;
 use crate::output::configure::{DesiredColor, HeadId, KmsStep, Power};
 use crate::output::nested::NestedPresenter;
@@ -840,6 +842,7 @@ impl NestedApp {
             output.scene_mut(),
             result.as_ref().err(),
         );
+        let drawn_as = DrawnAs::of(output);
         let now = self.runtime.now();
         let mut in_flight = None;
         let mut submitted = None;
@@ -938,6 +941,9 @@ impl NestedApp {
         {
             self.runtime.state_mut().lock_frame_shown(self.output_id);
         }
+        if kind != PresentResultKind::Failed {
+            self.draw_redacted_captures(self.output_id, drawn_as, &snapshot);
+        }
         let decision = self.driver.after_present(kind, &plan, now);
         if kind == PresentResultKind::Failed
             && self.driver.consecutive_failures() > MAX_CONSECUTIVE_FAILURES
@@ -960,6 +966,22 @@ impl NestedApp {
         self.stats.as_ref()?;
         let completed = self.runtime.completed().ok()?;
         Some(self.frames_in_flight.submitted(point, completed))
+    }
+
+    /// Draws the captures of output `id` that something in `snapshot` is hidden from, which the
+    /// output drew as `drawn_as` says (ADR-045), and keeps what they sample.
+    fn draw_redacted_captures(
+        &mut self,
+        id: OutputId,
+        drawn_as: DrawnAs,
+        snapshot: &SceneSnapshot,
+    ) {
+        if snapshot.redacted.is_empty() || self.recovery.blocks_rendering() {
+            return;
+        }
+        for (point, buffers) in (self.runtime).draw_redacted_captures(id, drawn_as, snapshot) {
+            self.hold_until(point, buffers);
+        }
     }
 
     /// Keeps a frame's client buffers until the GPU completes `point`.

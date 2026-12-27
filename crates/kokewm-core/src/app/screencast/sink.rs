@@ -729,6 +729,22 @@ impl CastSink {
         ended
     }
 
+    /// What its source showed until now is not to be seen any more: the frames that ride or
+    /// are drawn are not queued, and neither is a cursor's image asked for before; their
+    /// buffers are free again and drawn whole. What the consumer holds already stays its own.
+    pub(super) fn withdraw(&mut self) {
+        let riding = self.riding.take().map(|r| (r.lease, r.buffer));
+        let drawn = std::mem::take(&mut self.drawn);
+        for (lease, buffer) in riding
+            .into_iter()
+            .chain(drawn.into_iter().map(|d| (d.lease, d.buffer)))
+        {
+            self.ring.returned(lease, None);
+            self.forget(buffer);
+        }
+        self.forget_cursor_image();
+    }
+
     /// What the buffer `id` shows is unknown.
     fn forget(&mut self, id: BufferId) {
         if let Some(buffer) = self.buffers.iter_mut().find(|b| b.id == id) {

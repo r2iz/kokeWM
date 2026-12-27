@@ -56,6 +56,7 @@ use super::State;
 use super::census_keys::DRAGS;
 use super::input::micros;
 use super::interactive::CarryEnd;
+use crate::capture::HideFrom;
 use crate::elements::scene::SceneSurface;
 use crate::geom_bridge::{global_point_f64_from_smithay, global_point_from_smithay};
 
@@ -69,6 +70,9 @@ pub(super) struct Drag {
     /// The user's release ends the drag, which carries windows, and its client did not hear of
     /// the drop yet ([`SharedSource::cancel`]).
     released: Arc<AtomicBool>,
+    /// From which captures its icon is hidden: as the window or the panel it started from was
+    /// (ADR-045).
+    hidden: Option<HideFrom>,
     _counted: Tracked,
 }
 
@@ -147,6 +151,7 @@ impl WaylandDndGrabHandler for State {
             source,
             data_source,
             released,
+            hidden: self.surface_hidden(&origin),
             _counted: self.census.track(DRAGS),
         });
         self.show_pointer_surfaces();
@@ -247,6 +252,11 @@ impl State {
                 pointer.y() + f64::from(icon.offset.y()),
             ),
         })
+    }
+
+    /// From which captures the icon of the drag in progress is hidden.
+    pub(super) fn drag_hidden(&self) -> Option<HideFrom> {
+        self.drag.as_ref()?.hidden
     }
 
     /// The surface of the drag's icon, for its frame callbacks.

@@ -30,6 +30,7 @@ pub(crate) mod sky;
     )
 )]
 pub(crate) mod ui;
+pub(crate) mod withheld;
 
 #[cfg(all(test, feature = "testkit"))]
 mod tests;

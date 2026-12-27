@@ -26,7 +26,7 @@ use super::blur_status::{BlurStatus, output_blur};
 use super::decorations::{self, Mapped, ShowsDecorations};
 use super::shell;
 use crate::app::State;
-use crate::app::census_keys::CAPTURE_OFFSCREENS;
+use crate::app::census_keys::{CAPTURE_OFFSCREENS, CAPTURE_REDACTED_SCENES};
 use crate::app::color::report::SurfaceRole;
 use crate::app::config::ReloadError;
 use crate::app::control::ControlError;
@@ -661,10 +661,15 @@ fn captures(state: &mut State) -> reply::Captures {
         })
         .collect();
     let snapshot = state.census.snapshot();
-    let buffer_bytes = [CAPTURE_BUFFERS, CAPTURE_READBACK, CAPTURE_OFFSCREENS]
-        .into_iter()
-        .map(|key| snapshot.bytes(key))
-        .sum();
+    let buffer_bytes = [
+        CAPTURE_BUFFERS,
+        CAPTURE_READBACK,
+        CAPTURE_OFFSCREENS,
+        CAPTURE_REDACTED_SCENES,
+    ]
+    .into_iter()
+    .map(|key| snapshot.bytes(key))
+    .sum();
     reply::Captures {
         sessions,
         buffer_bytes,

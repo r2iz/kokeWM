@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The captures drawn on offscreens of their own (ADR-010 decision 5): a window's, at the
-//! scale its session started at, and the cursor's own image (a cursor session's). The app
+//! scale its session started at (black in place of one withheld), and the cursor's own image
+//! (a cursor session's). The app
 //! asks for a frame of one ([`OffscreenCapture`], from `State::offscreen_captures`); the
 //! runtime keeps the offscreens and draws those frames ([`Offscreens`]).
 //!
@@ -19,6 +20,9 @@
 //!   output's is (only what changed in it is drawn again), whose frames encode into their
 //!   captures only; when nothing changed, its captures are encoded from it as it is
 //!   (decision 3).
+//! - The black in place of a withheld window is such a scene too, with nothing in it: a
+//!   capture that turns to it or back to its window changes offscreens, so that its next frame
+//!   is drawn whole, and its buffers keep nothing of what they showed.
 //!
 //! An offscreen lives while its session keeps its key, and at most until the device is lost:
 //! the runtime drops them all then (ADR-021), and the next frame draws a new one whole.
@@ -69,7 +73,7 @@ pub(crate) struct OffscreenWork {
 
 impl OffscreenWork {
     /// Captures encoded from an offscreen as it is: they sample no client buffer.
-    fn captures(point: GpuPoint) -> Self {
+    pub(super) fn captures(point: GpuPoint) -> Self {
         Self {
             point,
             client_buffers: Vec::new(),
@@ -159,7 +163,7 @@ struct Entry {
     _tracked: Tracked,
 }
 
-/// The scene of the cursor's own image.
+/// The scene of the cursor's own image, or of the black in place of a withheld window.
 #[derive(Debug)]
 struct SceneOffscreen {
     scene: OutputScene,
@@ -170,7 +174,7 @@ struct SceneOffscreen {
 
 #[derive(Debug)]
 enum EntryKind {
-    /// The cursor's own image: a scene of its own.
+    /// The cursor's own image, or a withheld window's black: a scene of its own.
     Scene(Box<SceneOffscreen>),
     /// A window's: encoded from the window's raw layer.
     Layer {
@@ -322,7 +326,9 @@ impl Offscreens {
             }
             (
                 EntryKind::Layer { .. },
-                CaptureContent::Cursor(_) | CaptureContent::PolicyCursor { .. },
+                CaptureContent::Withheld
+                | CaptureContent::Cursor(_)
+                | CaptureContent::PolicyCursor { .. },
             ) => {
                 unreachable!("`entry` keeps an entry only for the kind of content it was made for")
             }
@@ -361,7 +367,9 @@ impl Offscreens {
                 },
                 0,
             ),
-            CaptureContent::Cursor(_) | CaptureContent::PolicyCursor { .. } => {
+            CaptureContent::Withheld
+            | CaptureContent::Cursor(_)
+            | CaptureContent::PolicyCursor { .. } => {
                 let scene = vk.create_output_scene(size).map_err(render_error)?;
                 let pixels =
                     u64::from(size.w().unsigned_abs()) * u64::from(size.h().unsigned_abs());
@@ -467,11 +475,11 @@ fn follow_layer(
     *seen = Some((dressing, now, at));
 }
 
-/// Draws the cursor's image `content` on its offscreen `scene` (with its `damage` tracker
-/// and `overlays`), of `out`: what changed in it (all of it, for a new one), `captures`
-/// encoded in the same submission; or, when nothing changed, `captures` encoded from the
-/// offscreen as it is. A cursor surface is drawn in its color as an SDR output shows it (the
-/// cursor's captures are SDR content, encoded with the clip).
+/// Draws the cursor's image `content`, or a withheld window's black, on its offscreen `scene`
+/// (with its `damage` tracker and `overlays`), of `out`: what changed in it (all of it, for a
+/// new one), `captures` encoded in the same submission; or, when nothing changed, `captures`
+/// encoded from the offscreen as it is. A cursor surface is drawn in its color as an SDR
+/// output shows it (the cursor's captures are SDR content, encoded with the clip).
 #[expect(
     clippy::too_many_arguments,
     reason = "the parts of one offscreen and its job"
@@ -500,14 +508,14 @@ fn draw_scene(
         .cloned()
         .collect();
     view.ride(captures);
+    let ground = match content {
+        CaptureContent::Withheld => Color32F::BLACK,
+        CaptureContent::Window(_)
+        | CaptureContent::Cursor(_)
+        | CaptureContent::PolicyCursor { .. } => Color32F::TRANSPARENT,
+    };
     let mut framebuffer = VkFramebuffer::offscreen(size);
-    let rendered = damage.render_output(
-        &mut view,
-        &mut framebuffer,
-        age,
-        &elements,
-        Color32F::TRANSPARENT,
-    );
+    let rendered = damage.render_output(&mut view, &mut framebuffer, age, &elements, ground);
     // The captures no frame carried: from the offscreen as it is.
     let rest = view.capture_rest();
     match rendered {
@@ -589,7 +597,7 @@ impl Undressings {
 }
 
 /// A failure to draw an offscreen before anything was submitted.
-fn render_error(e: impl std::error::Error + Send + Sync + 'static) -> FrameError {
+pub(super) fn render_error(e: impl std::error::Error + Send + Sync + 'static) -> FrameError {
     FrameError {
         error: PresentError::Render(Box::new(e)),
         client_buffers: Vec::new(),

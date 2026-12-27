@@ -754,7 +754,7 @@ impl Effects {
 }
 
 /// Whether `failed` failed because the images of its blur could not be allocated.
-fn out_of_blur_images(failed: &FrameError) -> bool {
+pub(in crate::app) fn out_of_blur_images(failed: &FrameError) -> bool {
     match &failed.error {
         crate::output::PresentError::Render(e) => {
             crate::vk_smithay::frame::is_blur_allocation_failure(&**e)

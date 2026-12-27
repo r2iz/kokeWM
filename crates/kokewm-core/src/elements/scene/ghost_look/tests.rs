@@ -143,6 +143,7 @@ fn drawn(case: Case) -> Drawn {
             visual: case.visual,
             area: area(),
         }),
+        hidden: None,
     }
     .with_glasses(
         glasses.clone(),

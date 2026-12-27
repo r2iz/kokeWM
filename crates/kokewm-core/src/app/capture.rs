@@ -70,20 +70,30 @@
 //!   and once when it came to rest, though no client commits and no output draws the window
 //!   (`motion`; judgment-log 144.7): [`State::follow_frame_motion`] tells that window's shares
 //!   alone.
+//! - From the request to lock the session until the unlock, a window's captures show black in
+//!   its place, and nothing drawn before the lock is delivered (`withheld`; ADR-010 decision
+//!   20).
+//! - What a `[[capture.hide]]` rule matches (`hidden`; ADR-045) is black in the captures it is
+//!   hidden from: a window's own, and an output's, which then rides on another draw of the
+//!   output's scene (`redacted`).
 
 mod area;
 mod captured;
 mod copy_sink;
 mod dest_wait;
+mod drawn_names;
+mod hidden;
 mod indicator;
 mod motion;
 mod offscreen;
+pub(in crate::app) mod redacted;
 mod screencopy;
 mod session_log;
 mod shared;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
 mod tone;
+mod withheld;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
@@ -127,6 +137,7 @@ pub(crate) use self::indicator::Badge;
 use self::indicator::CaptureIndicator;
 use self::motion::FrameMotion;
 pub(crate) use self::offscreen::{CaptureFrame, OffscreenCapture, OffscreenKey, Offscreens};
+use self::redacted::RedactedWaits;
 use self::screencopy::Screencopy;
 use self::session_log::LoggedSession;
 use self::shared::SharedWindows;
@@ -134,15 +145,17 @@ pub(crate) use self::tone::CaptureColor;
 #[cfg(all(test, feature = "gpu-tests"))]
 pub(crate) use self::tone::TONE_HOLD;
 use self::tone::{CaptureTones, ToneSource};
+pub(super) use self::withheld::WindowView;
 use super::State;
 use super::census_keys::{CAPTURE_FRAMES, CAPTURE_SESSIONS};
 use super::client::{ClientCaps, ClientProcess, ClientWarning, first_warning_of};
 use super::color::{HdrContent, planned_colors};
 use super::output_planes::either;
-use crate::capture::{CaptureScheduler, CursorMode, Due, Pacing, SinkId};
+use crate::capture::{Audience, CaptureScheduler, CursorMode, Due, HideFrom, Pacing, SinkId};
 use crate::config::{PolicyCursorCapture, WindowDecorationCapture};
 use crate::drm_modifiers::I915_4_TILED;
 use crate::elements::scene::{CaptureContent, SceneSnapshot};
+use crate::elements::withheld::{RedactedCaptures, Withheld};
 use crate::geom_bridge::transform_to_smithay;
 use crate::input::OutputId;
 use crate::output::capture::{CaptureDest, CaptureEncode, CaptureTone};
@@ -256,6 +269,41 @@ impl<S> Drop for Held<S> {
     }
 }
 
+impl<S> Held<S> {
+    /// Its frame under way is not delivered but drawn again ([`CopySink::withdraw`]).
+    fn withdraw(&mut self, scheduler: &mut CaptureScheduler<Paced>) {
+        if self.sink.withdraw() {
+            scheduler.ask(self.sink.id);
+            self.seen = None;
+        }
+    }
+}
+
+/// The captures of an output's next frame.
+#[derive(Debug, Default)]
+pub(crate) struct CapturePlan {
+    /// The frame carries them: they are shown what its display is.
+    pub(crate) riding: Vec<CaptureEncode>,
+    /// Another draw of the scene carries them (`redacted`), for each audience that something
+    /// in it is hidden from.
+    pub(crate) redacted: Vec<RedactedCaptures>,
+}
+
+impl CapturePlan {
+    /// Adds `captures` for `audience`, which are not shown what is `withheld`.
+    fn add(&mut self, audience: Audience, withheld: Withheld, captures: Vec<CaptureEncode>) {
+        if withheld.is_empty() {
+            self.riding.extend(captures);
+        } else if !captures.is_empty() {
+            self.redacted.push(RedactedCaptures {
+                audience,
+                withheld,
+                captures,
+            });
+        }
+    }
+}
+
 /// The capture globals, the sessions and their sinks.
 pub(crate) struct Capture {
     output_sources: OutputCaptureSourceState,
@@ -291,6 +339,10 @@ pub(crate) struct Capture {
     shared: SharedWindows,
     /// The motion of the decorations the shares of windows' frames show (`motion`).
     motion: FrameMotion,
+    /// The windows a picture may still show former contents of that a rule hid (`hidden`).
+    pictured: Vec<(WindowId, HideFrom)>,
+    /// The captures that wait since their scene could not be drawn (`redacted`).
+    redacted_waits: RedactedWaits,
     /// A test's stand-in for every frame's buffer's fences: frames wait until it is
     /// readable ([`State::hold_capture_frames_on`]).
     #[cfg(test)]
@@ -332,6 +384,8 @@ impl Capture {
             indicator: CaptureIndicator::default(),
             shared: SharedWindows::default(),
             motion: FrameMotion::default(),
+            pictured: Vec::new(),
+            redacted_waits: RedactedWaits::default(),
             #[cfg(test)]
             hold: None,
             #[cfg(test)]
@@ -616,7 +670,8 @@ impl State {
 
     /// Where the cursor's hotspot is in the buffers of `key`'s source (a toplevel's at
     /// `scale`), after the source's transform; `None` while the pointer is not on the source
-    /// (on no output, off the output, off the shown window).
+    /// (on no output, off the output, off the shown window), and on a window whose captures are
+    /// not shown it.
     pub(super) fn cursor_position(
         &self,
         key: SourceKey,
@@ -637,6 +692,7 @@ impl State {
                 let tip = frame.snap(at).ok()?;
                 Some((tip.x(), tip.y()).into())
             }
+            SourceKey::Toplevel(_) if self.cursor_withheld(key) => None,
             SourceKey::Toplevel(id) => {
                 let window = self.toplevel_list.window(id)?;
                 let frame = self.windows.shown_at(window)?;
@@ -989,16 +1045,14 @@ impl State {
 
     /// The captures of output `id` that its next frame carries (ADR-010 decision 2): the
     /// frames of its sessions that are due and wait to ride, screencopies and screenshots' parts
-    /// (`app::screenshot`), each encoded as the output's `scene` asks ([`CaptureColor`]). A
+    /// (`app::screenshot`), each encoded as the output's `scene` asks ([`CaptureColor`]); those
+    /// that something in it is hidden from apart ([`CapturePlan`]). A
     /// frame that carries none still follows the tone the output's captures hold (J-2951's
     /// R-1). Under `[capture] policy_cursor = "embed"`, a frame whose scene shows a cursor of
     /// the policy's has its metadata casts draw it in (judgment-log 140).
-    pub(crate) fn capture_plan(
-        &mut self,
-        id: OutputId,
-        scene: &SceneSnapshot,
-    ) -> Vec<CaptureEncode> {
+    pub(crate) fn capture_plan(&mut self, id: OutputId, scene: &SceneSnapshot) -> CapturePlan {
         let now = self.clock.now();
+        self.forget_former_contents();
         let key = Paced::Frames(SourceKey::Output(id));
         // The output draws a frame: its paced sinks take what it shows at their deadlines
         // (a frame that shows nothing new is answered `Unchanged`).
@@ -1009,16 +1063,53 @@ impl State {
             if self.capture.tones.holds(ToneSource::Output(id)) {
                 self.output_capture_color(id, scene, now);
             }
-            return Vec::new();
+            return CapturePlan::default();
         }
         let color = self.output_capture_color(id, scene, now);
+        let mut plan = CapturePlan::default();
+        if let Some(withheld) = self.withheld_now(id, Audience::Share, scene) {
+            let shares = self.shares_plan(id, scene, due, color);
+            plan.add(Audience::Share, withheld, shares);
+        }
+        if self.screenshots_wait_on(id)
+            && let Some(withheld) = self.withheld_now(id, Audience::Shot, scene)
+        {
+            let shots = self.screenshot_plan(id, color.tone);
+            plan.add(Audience::Shot, withheld, shots);
+        }
+        plan
+    }
+
+    /// What of output `id`'s `scene` its captures for `audience` are not shown; `None` while
+    /// they wait since a draw without it failed (`redacted`).
+    fn withheld_now(
+        &self,
+        id: OutputId,
+        audience: Audience,
+        scene: &SceneSnapshot,
+    ) -> Option<Withheld> {
+        let withheld = self.withheld_from(audience, scene);
+        let waits = !withheld.is_empty() && self.capture.redacted_waits.wait((id, audience));
+        (!waits).then_some(withheld)
+    }
+
+    /// The frames of output `id`'s `due` sinks and its screencopies that its `scene` is encoded
+    /// into with `color`.
+    fn shares_plan(
+        &mut self,
+        id: OutputId,
+        scene: &SceneSnapshot,
+        due: Vec<(SinkId, Due)>,
+        color: CaptureColor,
+    ) -> Vec<CaptureEncode> {
+        let now = self.clock.now();
         // The policy's cursor drawn for this very frame: a metadata cast draws it in.
         let embeds = self.config().capture.policy_cursor == PolicyCursorCapture::Embed
             && scene.cursor_decoration.is_some();
         // What the frames drawn now are told (E1-04: not what the output has once they
         // completed).
         let transform = self.source_transform(SourceKey::Output(id));
-        let mut plan = Vec::new();
+        let mut shares = Vec::new();
         for (sink_id, due) in due {
             let Some(held) = self
                 .capture
@@ -1026,19 +1117,18 @@ impl State {
                 .iter_mut()
                 .find(|h| h.sink.id == sink_id)
             else {
-                plan.extend(self.ride_cast(sink_id, due, now, color, embeds));
+                shares.extend(self.ride_cast(sink_id, due, now, color, embeds));
                 continue;
             };
             held.sink.set_transform(transform);
-            plan.extend(held.sink.ride(now, due == Due::Always, color));
+            shares.extend(held.sink.ride(now, due == Due::Always, color));
         }
-        plan.extend(self.screenshot_plan(id, color.tone));
-        plan.extend(
+        shares.extend(
             self.capture
                 .screencopy
                 .plan(id, &self.outputs, color.tone, now),
         );
-        plan
+        shares
     }
 
     /// The sources' captures stay tone mapped for `hold` after they stopped showing HDR
@@ -1120,29 +1210,29 @@ impl State {
             let Some(window) = self.source_window(held.key) else {
                 continue;
             };
-            let Some(record) = self.windows.get(window) else {
-                continue;
-            };
-            let content = CaptureContent::Window(record.window().clone());
             let (Some(size), Some(scale)) = (
                 self.source_size(held.key, held.scale),
                 self.session_scale(held.key, held.scale),
             ) else {
                 continue;
             };
-            let color = self.window_capture_color(window, now);
-            let frame = self.capture_frame(window, scale);
+            let Some(view) = self.window_view(window, scale, now) else {
+                continue;
+            };
             jobs.extend(offscreen_job(
                 &due,
                 held,
-                (size, scale, content, frame),
-                (changes, color),
+                (size, scale, view.content, view.frame),
+                (changes, view.color),
                 now,
             ));
         }
         self.capture.sessions = sessions;
         let mut sessions = std::mem::take(&mut self.capture.cursor_sessions);
         for held in &mut sessions {
+            if self.cursor_withheld(held.key) {
+                continue;
+            }
             let Some(scale) = self.session_scale(held.key, held.scale) else {
                 continue;
             };

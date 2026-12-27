@@ -284,7 +284,8 @@ impl VrrRuleSettings {
     }
 }
 
-fn reject_nul(pattern: &str, _: &()) -> garde::Result {
+/// A pattern with a NUL matches no name a client can say.
+pub(super) fn reject_nul(pattern: &str, _: &()) -> garde::Result {
     if pattern.contains('\0') {
         return Err(garde::Error::new("a NUL character cannot be used"));
     }

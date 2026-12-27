@@ -73,11 +73,12 @@ use self::sink::{CastNews, CastSink, Ride};
 pub(crate) use self::stream::CastStream;
 pub(crate) use self::stream::{CastStreams, PipeWireStreams};
 use super::State;
-use super::capture::{CaptureColor, CaptureMark, OffscreenCapture, OffscreenKey, Paced, SourceKey};
+use super::capture::{
+    CaptureColor, CaptureMark, OffscreenCapture, OffscreenKey, Paced, SourceKey, WindowView,
+};
 use super::census_keys::SCREENCAST_CASTS;
 use super::env_import::SessionKind;
 use crate::capture::{CursorMode, Due, Pacing, SinkId};
-use crate::elements::scene::CaptureContent;
 use crate::input::OutputId;
 use crate::output::capture::CaptureEncode;
 use crate::wm::WindowId;
@@ -689,6 +690,15 @@ impl State {
         }
     }
 
+    /// What the casts drew or asked for until now is not queued any more, and is drawn again
+    /// ([`Self::withdraw_captures`]).
+    pub(super) fn withdraw_casts(&mut self) {
+        for cast in &mut self.screencast.casts {
+            cast.sink.withdraw();
+            cast.asked = None;
+        }
+    }
+
     /// The device was lost: the casts abandon the frames drawn on it and negotiate again.
     pub(super) fn casts_device_lost(&mut self) -> usize {
         self.screencast.generation += 1;
@@ -770,7 +780,6 @@ impl State {
         let (key, scale, asked, sink) = (cast.key, cast.scale, cast.asked, cast.sink.id);
         let offscreen = cast.offscreen.clone()?;
         let window = self.source_window(key)?;
-        let content = CaptureContent::Window(self.windows.get(window)?.window().clone());
         let size = self.source_size(key, scale)?;
         let scale = self.session_scale(key, scale)?;
         if cast.sink.size() != Some(size) {
@@ -790,7 +799,11 @@ impl State {
         if due == Due::Changed && asked == Some(changes) {
             return None;
         }
-        let color = self.window_capture_color(window, now);
+        let WindowView {
+            content,
+            frame,
+            color,
+        } = self.window_view(window, scale, now)?;
         // A window's offscreen has no cursor tile: its metadata cast keeps the plain cursor.
         let encode = self.ride_cast(sink, due, now, color, false)?;
         self.screencast.casts[index].asked = Some(changes);
@@ -799,7 +812,7 @@ impl State {
             size,
             scale,
             content,
-            frame: self.capture_frame(window, scale),
+            frame,
             captures: vec![encode],
         })
     }
@@ -807,7 +820,8 @@ impl State {
     /// When the capture engine is to run next (a paced sink's deadline, a cast's new size,
     /// the end of a capture tone's hold, `app::capture`'s `tone`, the next turn of a shared
     /// window's Captured look, `app::capture`'s `shared`, the next follow of a moving
-    /// decoration that a share of its window's frame shows, `app::capture`'s `motion`, the next
+    /// decoration that a share of its window's frame shows, `app::capture`'s `motion`, the end
+    /// of a wait of captures something is hidden from, `app::capture`'s `redacted`, the next
     /// step of a window shot, `app::screenshot`'s `window`): the backends wake the loop then
     /// and call [`Self::capture_deadline_passed`]. A deadline the last wake did not move on
     /// (nothing was drawn) is [`WAKE_AGAIN`] after it; a look's turn, a decoration's motion and
@@ -827,8 +841,8 @@ impl State {
     }
 
     /// When the capture engine's own work is due (a paced sink's deadline, a cast's new size,
-    /// a tone's hold's end; [`WAKE_AGAIN`] after a wake that did not move it on): the
-    /// capture deadline but for a shared window's look.
+    /// a tone's hold's end, the end of a wait since a draw that failed; [`WAKE_AGAIN`] after a
+    /// wake that did not move it on): the capture deadline but for a shared window's look.
     fn paced_capture_deadline(&self) -> Option<MonoTime> {
         let offers = self
             .screencast
@@ -842,6 +856,7 @@ impl State {
             .into_iter()
             .chain(offers)
             .chain(self.capture.tones().deadline())
+            .chain(self.redacted_captures_deadline())
             .min();
         next.map(|next| match self.screencast.woken {
             Some(woken) if next <= woken => woken.checked_add(WAKE_AGAIN).unwrap_or(woken),
@@ -860,6 +875,7 @@ impl State {
         }
         self.screencast.woken = Some(now);
         self.capture.tones_mut().woke(now);
+        self.redacted_captures_due(now);
         self.offer_due(now);
         self.redraw_moved();
     }

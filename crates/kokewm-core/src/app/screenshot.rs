@@ -373,6 +373,9 @@ impl State {
                     .and_then(|size| Rect::new(Point::new(area.x, area.y), size).ok())
                     .ok_or_else(|| ShotError("the area is past the desktop's coordinates".into()))?
             }
+            ShotKind::Window { .. } if self.session_locked() => {
+                return Err(ShotError("the session is locked".into()));
+            }
             ShotKind::Window { include_frame } => self.focused_window_rect(include_frame)?,
         };
         wanted
@@ -684,6 +687,21 @@ impl State {
             shot.answer.send(Err(ShotError(
                 "the window went before its picture was drawn".into(),
             )));
+        }
+    }
+
+    /// The session begins to lock: every shot not read back whole fails (its picture would be
+    /// the desktop's, or part of it the lock's), as the window shots do; one read back is
+    /// written. A shot asked for from now on shows the lock.
+    pub(super) fn screenshots_locked(&mut self) {
+        self.window_shots_locked();
+        for shot in std::mem::take(&mut self.screenshots.pending) {
+            if shot.answer.is_abandoned() {
+                continue;
+            }
+            let why = "the session locked before the screen was drawn";
+            tracing::warn!(why, "a screenshot failed");
+            shot.answer.send(Err(ShotError(why.into())));
         }
     }
 

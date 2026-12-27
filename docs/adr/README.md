@@ -52,6 +52,7 @@
 | [ADR-042](0042-remote-desktop-and-input-capture.md) | リモート操作と入力の持ち出し | 提案。実際のアプリでの確認待ち |
 | [ADR-043](0043-drawing-tablets.md) | ペンタブレットの入力 | 提案。実機とアプリでの確認待ち |
 | [ADR-044](0044-drm-lease-for-vr-headsets.md) | VR ヘッドセットと DRM リース | 提案。実機での確認待ち |
+| [ADR-045](0045-hiding-from-captures.md) | 共有から隠すルール | 提案。実際の共有での確認待ち |
 | [ADR-046](0046-gamma-control.md) | 夜間モードと `wlr-gamma-control` | 提案。実機での確認待ち |
 | [ADR-047](0047-policy-overlays-and-messages.md) | ポリシーが一時的に出すオーバーレイと `kokectl` からのメッセージ | 提案。実際の画面での確認待ち |
 | [ADR-048](0048-output-color-correction.md) | 出力の色の補正 | 提案。実機での確認待ち |
