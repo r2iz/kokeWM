@@ -148,9 +148,10 @@ pub enum Request {
     PolicyRestart,
     /// Sends the policy the message `name` with `body`: text whose meaning is the policy's own,
     /// at most 64 bytes of a name without control characters and 4096 of a body
-    /// (`bad_request`). Answered once it is sent, whatever the policy makes of it; `refused`
-    /// when no policy process decides now or too many came in the last second, `unsupported`
-    /// by one of a contract without messages.
+    /// (`bad_request`). Answered once the connection to the policy process took it, whatever the
+    /// policy makes of it; `refused` when no policy process decides now, when the connection
+    /// broke, or when too many came in the last second, `unsupported` by one of a contract
+    /// without messages.
     PolicyMessage {
         /// What it is about.
         name: String,

@@ -233,8 +233,10 @@ pub(crate) trait PolicyPort {
     /// [`poll`](Self::poll).
     fn request(&mut self, kind: RequestKind, world: &World, now: MonoTime) -> RequestId;
 
-    /// Tells the policy of `ev`, which `world` already shows.
-    fn notify(&mut self, ev: Event, world: &World);
+    /// Tells the policy of `ev`, which `world` already shows. Returns whether it is on its way
+    /// to the policy, which has not handled it yet: not if no policy answers, if its version of
+    /// the contract has no such event, or if its connection broke.
+    fn notify(&mut self, ev: Event, world: &World) -> bool;
 
     /// Adds what the policy decided by `now` (when the port received it) and was not
     /// added before to `out`, in the order it decided. `now` never goes back.
@@ -1161,16 +1163,17 @@ impl State {
         }
     }
 
-    /// Tells the policy of `event`, which needs no window of the world.
-    pub(super) fn tell_policy_event(&mut self, event: Event) {
+    /// Tells the policy of `event`, which needs no window of the world. Returns whether it is on
+    /// its way to the policy ([`PolicyPort::notify`]).
+    pub(super) fn tell_policy_event(&mut self, event: Event) -> bool {
         let world = self.policy_world();
-        self.notify_policy(event, &world);
+        self.notify_policy(event, &world)
     }
 
-    fn notify_policy(&mut self, event: Event, world: &World) {
+    fn notify_policy(&mut self, event: Event, world: &World) -> bool {
         #[cfg(test)]
         self.policy.record(&event);
-        self.policy.port.notify(event, world);
+        self.policy.port.notify(event, world)
     }
 
     /// Follows a change of the windows whose focus was `before`

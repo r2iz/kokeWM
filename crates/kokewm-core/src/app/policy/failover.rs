@@ -273,13 +273,15 @@ impl<P: PolicyPort, F: Policy> PolicyPort for Failover<P, F> {
     }
 
     /// The fallback learns of `ev` too (it keeps its own interaction state); its commands
-    /// are applied only while the primary does not answer.
-    fn notify(&mut self, ev: Event, world: &World) {
+    /// are applied only while the primary does not answer. The policy that is told of `ev` is
+    /// the primary alone.
+    fn notify(&mut self, ev: Event, world: &World) -> bool {
         self.follow_primary();
         let commands = self.fallback.notify(world, &ev);
         if self.primary_answering {
-            self.primary.notify(ev, world);
-        } else if !commands.is_empty() {
+            return self.primary.notify(ev, world);
+        }
+        if !commands.is_empty() {
             self.stead.push_back((
                 self.latest,
                 Decision::Commands {
@@ -288,6 +290,7 @@ impl<P: PolicyPort, F: Policy> PolicyPort for Failover<P, F> {
                 },
             ));
         }
+        false
     }
 
     /// Goes through the deadlines that passed by `now` in order, each with what the primary
@@ -537,8 +540,9 @@ mod tests {
             id
         }
 
-        fn notify(&mut self, ev: Event, _world: &World) {
+        fn notify(&mut self, ev: Event, _world: &World) -> bool {
             self.notified.push(ev);
+            true
         }
 
         fn poll(&mut self, now: MonoTime, out: &mut Vec<Decision>) {
