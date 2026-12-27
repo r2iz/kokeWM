@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `[[input.device]]` (ADR-049): settings for the devices of a name, of a maker and model, or
-//! of a kind, over those of `[input.pointer]`, `[input.touchpad]` and `[input.tablet]`.
+//! of a kind, over those of `[input.pointer]`, `[input.touchpad]`, `[input.tablet]` and
+//! `[input.touch]`.
 //!
 //! Every entry for a device applies. A setting comes from the first of them in the file that
 //! has it, then from the section, then from the default.
@@ -10,6 +11,7 @@ use serde::Deserialize;
 
 use super::pattern::{NamePattern, no_nul};
 use super::tablet::{TabletConfig, TabletOptions};
+use super::touch::{TouchConfig, TouchOptions};
 use super::{InputConfig, Problem, validate_section, wire};
 use crate::input::device::{
     Calibration, DeviceSettings, Level, PointerOptions, TouchpadOptions, device_settings,
@@ -57,6 +59,10 @@ pub(crate) struct DeviceRule {
     #[garde(skip)]
     #[serde(deserialize_with = "wire::table")]
     tablet: TabletOptions,
+    /// The settings of `[input.touch]`.
+    #[garde(skip)]
+    #[serde(deserialize_with = "wire::table")]
+    touch: TouchOptions,
 }
 
 fn not_empty(pattern: &NamePattern, context: &()) -> garde::Result {
@@ -93,10 +99,11 @@ impl DeviceRule {
     /// The keys of the settings it gives that no device of its kind takes.
     fn useless(&self) -> impl Iterator<Item = &'static str> {
         let taken: &[&str] = match self.kind {
-            None => &["pointer", "touchpad", "tablet", "calibration"],
+            None => &["pointer", "touchpad", "tablet", "touch", "calibration"],
             Some(DeviceKind::Mouse) => &["pointer"],
             Some(DeviceKind::Touchpad | DeviceKind::Keyboard) => &["pointer", "touchpad"],
             Some(DeviceKind::Tablet) => &["tablet", "calibration"],
+            Some(DeviceKind::Touchscreen) => &["touch", "calibration"],
         };
         // A touchpad takes only some of the pointer's settings.
         let pointers_only = matches!(self.kind, Some(DeviceKind::Touchpad))
@@ -105,6 +112,7 @@ impl DeviceRule {
             ("pointer", self.pointer != PointerOptions::default()),
             ("touchpad", self.touchpad != TouchpadOptions::default()),
             ("tablet", self.tablet != TabletOptions::default()),
+            ("touch", self.touch != TouchOptions::default()),
             ("calibration", self.calibration.is_some()),
         ]
         .into_iter()
@@ -117,6 +125,7 @@ impl DeviceRule {
         let path = format!("input.device[{index}]");
         validate_section(&path, self, problems);
         self.tablet.validate(&format!("{path}.tablet"), problems);
+        self.touch.validate(&format!("{path}.touch"), problems);
         problems.extend(self.useless().map(|key| Problem {
             path: format!("{path}.{key}"),
             message: "a device of this kind takes no such settings".into(),
@@ -169,6 +178,15 @@ impl InputConfig {
                 rule.tablet.over(below)
             })
     }
+
+    /// What `device` is set to as a touch screen.
+    pub(crate) fn touch_settings(&self, device: &DeviceInfo) -> TouchConfig {
+        self.rules_for(device)
+            .rev()
+            .fold(self.touch.clone(), |below, (_, rule)| {
+                rule.touch.over(below)
+            })
+    }
 }
 
 #[cfg(test)]
@@ -204,6 +222,14 @@ mod tests {
         }
     }
 
+    fn touch_screen(name: &str) -> DeviceInfo {
+        DeviceInfo {
+            usb_id: Some((0x056a, 0x0391)),
+            touch: true,
+            ..DeviceInfo::new(DeviceId(1), name)
+        }
+    }
+
     fn entries_for(config: &Config, device: &DeviceInfo) -> Vec<usize> {
         config.input.rules_for(device).map(|(i, _)| i).collect()
     }
@@ -226,6 +252,8 @@ mod tests {
             name = "*Cintiq*"
             [[input.device]]
             kind = "keyboard"
+            [[input.device]]
+            kind = "touchscreen"
             "#,
         )
         .expect("valid");
@@ -241,6 +269,7 @@ mod tests {
             (tablet("Wacom Cintiq 16 Pen"), &[0, 4]),
             (tablet("Wacom Intuos Pro M Pen"), &[0]),
             (with_a_trackpoint, &[5]),
+            (touch_screen("Wacom Cintiq 16 Finger"), &[0, 6]),
             (DeviceInfo::new(DeviceId(1), "without an id"), &[]),
         ] {
             assert_eq!(entries_for(&config, &device), entries, "{}", device.name);
@@ -333,6 +362,35 @@ mod tests {
     }
 
     #[test]
+    fn a_touch_screen_takes_its_entries_over_the_section() {
+        let config = parse(
+            r#"
+            [input.touch]
+            output = "DP-1"
+
+            [[input.device]]
+            name = "*Cintiq*"
+            touch = { output = "DP-2" }
+            [[input.device]]
+            kind = "touchscreen"
+            touch = { output = "layout", enabled = false }
+            calibration = [0, -1, 1, 1, 0, 0]
+            "#,
+        )
+        .expect("valid");
+        let cintiq = touch_screen("Wacom Cintiq 16 Finger");
+        let set = config.input.touch_settings(&cintiq);
+        assert_eq!((set.enabled, set.output.as_str()), (false, "DP-2"));
+        let turned = Calibration([0.0, -1.0, 1.0, 1.0, 0.0, 0.0]);
+        let set = config.input.device_settings(&cintiq);
+        assert_eq!(set.calibration, Some(turned));
+        let set = config
+            .input
+            .touch_settings(&touch_screen("ELAN Touchscreen"));
+        assert_eq!((set.enabled, set.output.as_str()), (false, "layout"));
+    }
+
+    #[test]
     fn a_tablet_is_calibrated_by_the_first_entry_that_does() {
         let config = parse(
             r#"
@@ -419,6 +477,18 @@ mod tests {
                 "kind = 'touchpad'\ntablet = { left_handed = true }",
                 &["input.device[1].tablet"],
             ),
+            (
+                "kind = 'tablet'\ntouch = { enabled = false }",
+                &["input.device[1].touch"],
+            ),
+            (
+                "kind = 'touchscreen'\ntouch = { output = '' }",
+                &["input.device[1].touch.output"],
+            ),
+            (
+                "kind = 'touchscreen'\npointer = { accel_speed = 0 }",
+                &["input.device[1].pointer"],
+            ),
         ] {
             let text = format!("[[input.device]]\nname = 'fine'\n[[input.device]]\n{entry}");
             let Err(ConfigError::Invalid(problems)) = parse(&text) else {
@@ -451,7 +521,7 @@ mod tests {
         let Err(ConfigError::Invalid(problems)) = parse(text) else {
             panic!("it was taken");
         };
-        for kind in ["mouse", "touchpad", "tablet", "keyboard"] {
+        for kind in ["mouse", "touchpad", "tablet", "touchscreen", "keyboard"] {
             assert!(problems[0].message.contains(kind), "{problems:?}");
         }
     }

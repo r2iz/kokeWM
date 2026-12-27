@@ -24,6 +24,7 @@ mod pattern;
 #[cfg(test)]
 mod schema_tests;
 pub(crate) mod tablet;
+pub(crate) mod touch;
 mod vrr;
 mod watch;
 mod wire;
@@ -252,6 +253,7 @@ pub(crate) struct InputConfig {
     pub(crate) pointer: PointerOptions,
     pub(crate) touchpad: TouchpadOptions,
     pub(crate) tablet: tablet::TabletConfig,
+    pub(crate) touch: touch::TouchConfig,
     /// `[[input.device]]`, in the file's order.
     pub(crate) devices: Vec<device::DeviceRule>,
 }
@@ -264,6 +266,7 @@ impl Default for InputConfig {
             pointer: PointerOptions::default().or_defaults(),
             touchpad: TouchpadOptions::default(),
             tablet: tablet::TabletConfig::default(),
+            touch: touch::TouchConfig::default(),
             devices: Vec::new(),
         }
     }

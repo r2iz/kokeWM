@@ -255,6 +255,11 @@ pub(crate) fn handle(state: &mut State, event: InputEvent) {
 }
 
 fn handle_from(state: &mut State, event: InputEvent, origin: Origin) {
+    if let InputEvent::Touch(frame) = &event
+        && !touch::uses(state, frame.screen)
+    {
+        return;
+    }
     state.input.user_down.follow(&event, origin);
     state.idle_input(&event);
     state.redraw_input();
@@ -414,9 +419,10 @@ pub(crate) fn repeat(state: &mut State, now: MonoTime) {
 }
 
 impl State {
-    /// The configuration changed: the drawing tablets follow it.
-    pub(crate) fn tablets_configured(&mut self) {
+    /// The configuration changed: the drawing tablets and the touch screens follow it.
+    pub(crate) fn placed_devices_configured(&mut self) {
         tablet::configured(self);
+        touch::configured(self);
     }
 
     /// The connected monitors changed: the devices with a picture under them find their own.
@@ -425,14 +431,19 @@ impl State {
         touch::monitors_changed(self);
     }
 
-    /// Whether a tool touches a drawing tablet.
-    pub(crate) fn a_tool_touches(&self) -> bool {
-        self.input.tablets.touches()
+    /// Whether a tool touches a drawing tablet, or a finger a touch screen.
+    pub(crate) fn a_tool_or_finger_touches(&self) -> bool {
+        self.input.tablets.touches() || self.input.touches.touches()
     }
 
     /// What device `id` is as a drawing tablet, if it is one.
-    pub(crate) fn tablet_report(&self, id: DeviceId) -> Option<report::TabletReport> {
+    pub(crate) fn tablet_report(&self, id: DeviceId) -> Option<report::PlaceReport> {
         tablet::report(self, id)
+    }
+
+    /// What device `id` is as a touch screen, if it is one.
+    pub(crate) fn touch_report(&self, id: DeviceId) -> Option<report::PlaceReport> {
+        touch::report(self, id)
     }
 
     /// What the input (and the policy's `Spawn`) asked of the backend since the last call,

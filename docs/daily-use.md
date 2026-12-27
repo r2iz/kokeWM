@@ -455,6 +455,24 @@ bindings = [
 
 画面のキーボードは内蔵していません。wvkbd などのアプリを使ってください。モニターの回転には自動で追従しますが、本体の向きに合わせて回転する機能はありません。
 
+### タッチパネルの割り当て
+
+タッチパネルは、液晶タブレットと同じ手がかりで自分のモニターに割り当てます。手がかりがなければ、内蔵パネル、出力が 1 つならその出力、どちらでもなければすべてのモニターを合わせた範囲の順に選びます。当てはまるモニターが 2 つ以上あるときも、すべてのモニターを合わせた範囲です。割り当て先のモニターが消えている間は、指を無視します。消灯した画面に触れると、画面が点くだけで、その指は何も押しません。
+
+別のモニターで反応するときは、`kokectl input-devices` で割り当て先と理由を確認し、`output` で指定してください。タッチパネルが複数あるときは、[入力機器ごとの設定](#入力機器ごとの設定)を使います。
+
+```toml
+[[input.device]]
+name = "ELAN*"
+kind = "touchscreen"
+touch = { output = "eDP-1" }
+```
+
+| `[input.touch]` の項目 | 指定できる値 |
+|---|---|
+| `enabled` | `false` にすると、指を使いません。自動ロックや消灯までの時間も、その指では延びません。デフォルトは `true` です。 |
+| `output` | `"auto"`（デフォルト）、`"layout"`（すべてのモニター）、`"focused"`、`"DP-2"` のような端子名です。意味は[ペンタブレット](#ペンタブレット)の `output` と同じです。 |
+
 ## ペンタブレット
 
 接続するだけで使えます。Krita、Blender、GTK 4 のアプリなど、タブレットに対応したアプリには、筆圧、傾き、消しゴム、ペンのボタンをそのまま渡します。対応していないアプリ、ウィンドウの枠、パネル、Expo、ロック画面では、ペンがマウスの代わりになります。ペン先を押し当てると左クリックになります。ペン先やボタンで触れたウィンドウは、クリックしたときと同じようにフォーカスを得て前面に出ます。
@@ -489,7 +507,7 @@ keep_aspect = true
 
 ## 入力機器ごとの設定
 
-`[input.pointer]` `[input.touchpad]` `[input.tablet]` は同じ種類の機器すべての設定です。一部の機器だけ変えるには、`~/.config/kokewm/config.toml` に `[[input.device]]` を追加します。TTY でだけ使えます。
+`[input.pointer]` `[input.touchpad]` `[input.tablet]` `[input.touch]` は同じ種類の機器すべての設定です。一部の機器だけ変えるには、`~/.config/kokewm/config.toml` に `[[input.device]]` を追加します。TTY でだけ使えます。
 
 まず、機器の名前と番号を調べます。
 
@@ -507,14 +525,17 @@ name = "Logitech G502"
   natural_scroll = false
 ```
 
-`name` `vendor` `product` の行は、そのまま設定に書けます。その下には、今の設定が並びます。機器が対応していない設定には `not taken` と理由が付きます。タブレットには、割り当てているモニターとその理由も表示します。
+`name` `vendor` `product` の行は、そのまま設定に書けます。その下には、今の設定が並びます。機器が対応していない設定には `not taken` と理由が付きます。タブレットとタッチパネルには、割り当てているモニターとその理由も表示します。
 
 | 理由 | 意味 |
 |---|---|
 | `as configured` | `output` で指定したとおりです。 |
-| `its own monitor` | 液晶タブレットのモニターが決まりました。`:` や `,` の後が決め手です。 |
+| `its own monitor` | 機器自身のモニターが決まりました。`:` や `,` の後が決め手です。 |
 | `its own monitor is off` | モニターは分かりましたが、無効になっているか、点灯できていません。 |
-| `no monitor is known to be its own` | 液晶タブレットのモニターだと言える手がかりがありません。`output` で指定してください。 |
+| `nothing (its monitor is off)` | 割り当て先のモニターが消えているので、指を無視しています。 |
+| `the built-in panel, for no monitor is known to be its own` | タッチパネルのモニターだと言える手がかりがないので、内蔵パネルを選びました。 |
+| `the only output` | 同じく手がかりがなく、出力が 1 つだけなので、そこを選びました。 |
+| `no monitor is known to be its own` | 機器自身のモニターだと言える手がかりがありません。`output` で指定してください。 |
 | `more than one monitor may be its own` | 当てはまるモニターが 2 つ以上あります。`output` で指定してください。 |
 | `it has no screen of its own` | 板型のタブレットです。液晶タブレットなのにこう出るときは `display = true` を指定してください。 |
 
@@ -535,9 +556,9 @@ tablet = { output = "focused", keep_aspect = true }
 |---|---|
 | `name` | 機器の名前です。`"Wacom*"` のように `*` で任意の文字列を表せます。大文字と小文字を区別します。 |
 | `vendor` `product` | USB か Bluetooth の番号です。`0x046d` のように書きます。 |
-| `kind` | `mouse` `touchpad` `tablet` `keyboard` のどれかです。`mouse` にはトラックボールとトラックポイントも含みます。 |
-| `calibration` | ペン先と表示のずれを直す行列です。[ペン先と表示のずれを直す](#ペン先と表示のずれを直す)を参照してください。 |
-| `pointer` `touchpad` `tablet` | 変える設定です。`[input.pointer]` `[input.touchpad]` `[input.tablet]` と同じ項目を書けます。 |
+| `kind` | `mouse` `touchpad` `tablet` `touchscreen` `keyboard` のどれかです。`mouse` にはトラックボールとトラックポイントも含みます。 |
+| `calibration` | ペン先や指と、表示のずれを直す行列です。[ペン先と表示のずれを直す](#ペン先と表示のずれを直す)を参照してください。 |
+| `pointer` `touchpad` `tablet` `touch` | 変える設定です。`[input.pointer]` `[input.touchpad]` `[input.tablet]` `[input.touch]` と同じ項目を書けます。 |
 
 `name` `vendor` `product` `kind` を 2 つ以上書くと、すべてに当てはまる機器だけが対象です。
 
@@ -583,7 +604,7 @@ pointer = { accel_profile = { custom = { motion = { step = 2, points = [0, 2, 6,
 
 ### ペン先と表示のずれを直す
 
-液晶タブレットで、割り当て先のモニターは正しいのにペン先とカーソルが少しずれるときは、`calibration` で直します。`kokectl input-devices` の `calibration` が `not taken` になる機器では使えません。
+液晶タブレットで、割り当て先のモニターは正しいのにペン先とカーソルが少しずれるときは、`calibration` で直します。`kokectl input-devices` の `calibration` が `not taken` になる機器では使えません。タッチパネルのずれも同じ行列で直します。指ではカーソルが出ないので、`q` には、お絵描きアプリなどで指の跡が付いた位置を測ってください。
 
 1. モニターを回転していない状態に戻し、`calibration = [1, 0, 0, 0, 1, 0]` を設定して読み直します。以後の値は、画面の左上を原点として右と下に測ります。
 2. 画面の左上寄りと右下寄りに点を 1 つずつ決め、ペン先をまっすぐ当てます。それぞれ、ペン先の位置 `p` とカーソルの位置 `q` を定規で測ります（mm）。

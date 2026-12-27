@@ -5,6 +5,7 @@
 mod ends;
 mod native;
 mod places;
+mod screens;
 
 use koke_geom::{OutputFrame, Point, Rect, Scale120, Size, Transform};
 use smithay::reexports::wayland_server::protocol::wl_seat::Capability;

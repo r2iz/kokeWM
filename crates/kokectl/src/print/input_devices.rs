@@ -83,6 +83,9 @@ fn spans(mapping: &InputMapping) -> String {
         "own-unknown" => "no monitor is known to be its own: set output",
         "own-ambiguous" => "more than one monitor may be its own: set output",
         "no-screen" => "it has no screen of its own",
+        "likely-built-in" => "the built-in panel, for no monitor is known to be its own",
+        "only-output" => "the only output",
+        "dark" => return "nothing (its monitor is off)".into(),
         // A newer kokeWM's.
         other => return format!("{on} ({})", printable(other)),
     };
@@ -194,6 +197,33 @@ mod tests {
             left_out: 0,
         };
         assert!(input_devices(&list).ends_with("# spans DP-2 (a-new-one)\n"));
+    }
+
+    #[test]
+    fn a_touch_screen_whose_monitor_is_off_spans_nothing() {
+        let spans = |output: Option<&str>, reason: &str| {
+            let device = InputDevice {
+                mapping: Some(InputMapping {
+                    output: output.map(Into::into),
+                    reason: reason.into(),
+                }),
+                ..InputDevice::default()
+            };
+            let list = InputDevices {
+                devices: vec![device],
+                left_out: 0,
+            };
+            let text = input_devices(&list);
+            text.lines().last().expect("a line").to_owned()
+        };
+        assert_eq!(
+            spans(None, "dark"),
+            "  # spans nothing (its monitor is off)"
+        );
+        assert_eq!(
+            spans(Some("eDP-1"), "only-output"),
+            "  # spans eDP-1 (the only output)"
+        );
     }
 
     /// What a device says is no other line and turns nothing around on a terminal.

@@ -119,6 +119,8 @@ struct Input {
     touchpad: TouchpadOptions,
     #[serde(deserialize_with = "table")]
     tablet: tablet::TabletConfig,
+    #[serde(deserialize_with = "table")]
+    touch: touch::Settings,
     /// Settings for some of the devices. The first entry that has a setting decides it.
     #[serde(deserialize_with = "tables")]
     device: Vec<device::DeviceRule>,
@@ -359,6 +361,7 @@ impl Input {
             pointer: self.pointer.or_defaults(),
             touchpad: self.touchpad,
             tablet: self.tablet,
+            touch: self.touch.into_config(problems),
             devices: self.device,
             keyboard: self
                 .keyboard

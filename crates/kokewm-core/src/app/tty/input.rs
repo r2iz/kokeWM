@@ -164,12 +164,13 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         self.take_device_changes();
     }
 
-    /// Sets the devices again whose settings the configuration changed, once no tool touches
-    /// a tablet.
+    /// Sets the devices again whose settings the configuration changed, once no tool and no
+    /// finger touches any.
     pub(super) fn follow_device_config(&mut self) {
         let TtyInput { seat, devices, .. } = &mut self.input;
         let state = self.runtime.state();
-        devices.follow(&state.config().input, state.a_tool_touches(), seat.as_mut());
+        let touches = state.a_tool_or_finger_touches();
+        devices.follow(&state.config().input, touches, seat.as_mut());
     }
 
     /// The seat's devices and their settings.

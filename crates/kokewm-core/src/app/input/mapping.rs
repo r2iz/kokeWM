@@ -58,6 +58,12 @@ pub(super) enum Why {
     Unsure(Unsure),
     /// It has no picture under it.
     NoScreen,
+    /// Fingers touch it, and no monitor is known to be its own but the machine has a panel.
+    Panel,
+    /// Fingers touch it, and there is no other output.
+    OnlyOutput,
+    /// Fingers touch it, and the monitor under them shows nothing.
+    Dark,
 }
 
 impl Why {
@@ -75,6 +81,9 @@ impl Why {
             Self::Unsure(Unsure::NoneKnown) => "own-unknown",
             Self::Unsure(Unsure::Several) => "own-ambiguous",
             Self::NoScreen => "no-screen",
+            Self::Panel => "likely-built-in",
+            Self::OnlyOutput => "only-output",
+            Self::Dark => "dark",
         }
     }
 }
@@ -104,6 +113,44 @@ impl<'a> Span<'a> {
             name => Self::on(state, name).map_or((Self::Layout, Why::NotConnected), |span| {
                 (span, Why::Configured)
             }),
+        }
+    }
+
+    /// What a touch screen spans whose `output` the configuration says, and whose own monitor
+    /// is `own`: none while what it is on is off. Where no monitor is known to be its own, it is likely
+    /// the machine's panel; a finger is never meant for every output.
+    pub(super) fn of_touch_screen(
+        state: &'a State,
+        output: &str,
+        own: &OwnScreen,
+    ) -> (Option<Self>, Why) {
+        let (mut span, mut why) = Self::of(state, output, Some(own));
+        if let Why::Unsure(Unsure::NoneKnown) = why
+            && let Some(likely) = Self::likely(state)
+        {
+            (span, why) = likely;
+        }
+        match (why, &span) {
+            (Why::OwnIsOff, _) => (None, Why::Dark),
+            (_, Self::Output(entry)) if !entry.lit => (None, Why::Dark),
+            _ => (Some(span), why),
+        }
+    }
+
+    /// The machine's panel, or else the only output there is.
+    fn likely(state: &'a State) -> Option<(Self, Why)> {
+        let mut panels = (state.heads.connected().iter())
+            .map(|head| &head.identity)
+            .filter(|monitor| monitor.is_built_in());
+        if let (Some(panel), None) = (panels.next(), panels.next())
+            && let Some(span) = Self::on(state, &panel.connector)
+        {
+            return Some((span, Why::Panel));
+        }
+        let mut outputs = state.outputs.iter();
+        match (outputs.next(), outputs.next()) {
+            (Some((_, only)), None) => Some((Self::Output(only), Why::OnlyOutput)),
+            _ => None,
         }
     }
 

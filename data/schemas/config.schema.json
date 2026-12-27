@@ -633,6 +633,7 @@
         "mouse",
         "touchpad",
         "tablet",
+        "touchscreen",
         "keyboard"
       ]
     },
@@ -681,6 +682,14 @@
           "allOf": [
             {
               "$ref": "#/definitions/TabletOptions"
+            }
+          ]
+        },
+        "touch": {
+          "description": "The settings of `[input.touch]`.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/TouchOptions"
             }
           ]
         },
@@ -1043,6 +1052,9 @@
         },
         "tablet": {
           "$ref": "#/definitions/TabletConfig"
+        },
+        "touch": {
+          "$ref": "#/definitions/Touch"
         },
         "touchpad": {
           "$ref": "#/definitions/TouchpadOptions"
@@ -1728,6 +1740,38 @@
         "duration_ms",
         "curve"
       ]
+    },
+    "Touch": {
+      "description": "`[input.touch]` as written: for every touch screen that no `[[input.device]]` sets\notherwise.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Use the fingers on the screen.",
+          "type": "boolean",
+          "default": true
+        },
+        "output": {
+          "description": "What the screen spans: `auto` (its own monitor where kokeWM is sure which that is, else\nthe built-in panel, else the only output, else every output), `layout` (every output),\n`focused` (the output of the window with the focus), or an output by its connector's\nname (every output while it is away).",
+          "type": "string",
+          "default": "auto"
+        }
+      },
+      "additionalProperties": false
+    },
+    "TouchOptions": {
+      "description": "The settings an `[[input.device]]` gives a touch screen, by the keys of `[input.touch]`.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Use the fingers on the screen.",
+          "type": "boolean"
+        },
+        "output": {
+          "description": "What the screen spans.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
     },
     "TouchpadOptions": {
       "description": "Settings of a touchpad. It takes acceleration and natural scrolling from the pointing\ndevices' settings where these leave them out; every other omitted one is the touchpad's\nown default.",

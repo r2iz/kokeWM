@@ -22,13 +22,14 @@ pub(crate) struct SettingReport {
     pub(crate) refused: Option<String>,
 }
 
-/// A drawing tablet's place on the desktop, and its settings, which are the app's own.
+/// The place on the desktop of a drawing tablet or a touch screen, and its settings, which are
+/// the app's own.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct TabletReport {
+pub(crate) struct PlaceReport {
     /// The connector of the output it spans; every output without one.
     pub(crate) output: Option<String>,
     /// Why, in a word.
     pub(crate) why: &'static str,
-    /// The keys and values of `[input.tablet]`.
+    /// The keys and values of `[input.tablet]` or `[input.touch]`.
     pub(crate) settings: Vec<(&'static str, String)>,
 }

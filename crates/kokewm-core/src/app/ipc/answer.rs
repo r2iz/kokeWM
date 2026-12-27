@@ -3691,7 +3691,13 @@ mod tests {
             lid: true,
             ..DeviceInfo::new(DeviceId(3), "a lid")
         };
-        (target.fixture).inject(InputEvent::DeviceAdded(tablet.clone()));
+        let panel = DeviceInfo {
+            touch: true,
+            ..DeviceInfo::new(DeviceId(4), "a panel")
+        };
+        for placed in [&tablet, &panel] {
+            (target.fixture).inject(InputEvent::DeviceAdded(placed.clone()));
+        }
         let refused = Some("the device does not support it".to_owned());
         target.devices = vec![
             DeviceReport {
@@ -3712,6 +3718,11 @@ mod tests {
                 info: lid,
                 settings: Vec::new(),
                 switches: vec![(Switch::Lid, true)],
+            },
+            DeviceReport {
+                info: panel,
+                settings: Vec::new(),
+                switches: Vec::new(),
             },
         ];
         let devices = list(&mut target);
@@ -3753,6 +3764,9 @@ mod tests {
                 .map(|s| s.value.clone())
         };
         assert_eq!(output(&devices[1]).as_deref(), Some("\"away\""));
+        assert_eq!(devices[3].kinds, ["touchscreen"]);
+        assert_eq!(devices[3].mapping, mapping(None, "own-unknown"));
+        assert_eq!(output(&devices[3]).as_deref(), Some("\"auto\""));
 
         let second = (target.state_mut().outputs.iter()).nth(1).unwrap();
         let second = second.1.output.name();

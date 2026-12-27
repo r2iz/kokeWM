@@ -71,6 +71,7 @@ impl DeviceInfo {
             DeviceKind::Mouse => self.pointer && !self.touchpad,
             DeviceKind::Touchpad => self.touchpad,
             DeviceKind::Tablet => self.tablet.is_some(),
+            DeviceKind::Touchscreen => self.touch,
             DeviceKind::Keyboard => self.keyboard,
         }
     }
@@ -85,6 +86,7 @@ pub(crate) enum DeviceKind {
     Mouse,
     Touchpad,
     Tablet,
+    Touchscreen,
     Keyboard,
 }
 
@@ -162,7 +164,7 @@ mod tests {
 
     #[test]
     fn a_device_may_be_of_more_than_one_kind() {
-        use DeviceKind::{Keyboard, Mouse, Tablet, Touchpad};
+        use DeviceKind::{Keyboard, Mouse, Tablet, Touchpad, Touchscreen};
         let device = || DeviceInfo::new(DeviceId(1), "a device");
         for (device, kinds) in [
             (device(), &[][..]),
@@ -196,8 +198,15 @@ mod tests {
                 },
                 &[Tablet],
             ),
+            (
+                DeviceInfo {
+                    touch: true,
+                    ..device()
+                },
+                &[Touchscreen],
+            ),
         ] {
-            let of: Vec<_> = [Mouse, Touchpad, Tablet, Keyboard]
+            let of: Vec<_> = [Mouse, Touchpad, Tablet, Touchscreen, Keyboard]
                 .into_iter()
                 .filter(|&kind| device.is(kind))
                 .collect();

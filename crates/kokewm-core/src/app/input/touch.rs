@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Fingers on the touch screens (ADR-050).
 //!
-//! - The seat has fingers while a touch screen is plugged in.
+//! - The seat has fingers while a touch screen that is used is plugged in.
 //! - A finger is its client's from when it comes down on one of the client's surfaces until
 //!   it goes up, wherever it goes and whatever moves, if the client takes the fingers
 //!   (wl_touch). A surface that goes leaves its finger to nobody.
-//! - A finger's place is that on the screen's own output, as the screen lay when the finger
-//!   came down.
+//! - A finger's place is that on the screen's own output, or what `[input.touch]` says, as the
+//!   screen lay when the finger came down.
 //! - What ends a touch early ([`cancel`], [`reset`]) takes the fingers back from every client
 //!   at once. A finger that is still there does nothing more: only one that comes down is
 //!   anybody's.
@@ -22,9 +22,11 @@ use koke_time::Clock;
 use smithay::reexports::wayland_server::Resource;
 
 use self::client::{Held, Unframed};
-use super::mapping::{OwnScreen, Span, screen_of};
+use super::mapping::{OwnScreen, Span, Why, screen_of};
+use super::report::PlaceReport;
 use super::{State, micros};
 use crate::app::client::{UserAction, note_user_action};
+use crate::config::touch::TouchConfig;
 use crate::input::constraint::onto_desktop;
 use crate::input::tablet::mapping::{Fit, Space};
 use crate::input::touch::{FingerAction, FingerChange, TouchFrame};
@@ -41,6 +43,8 @@ pub(super) struct Touches {
 
 struct Screen {
     info: DeviceInfo,
+    /// What the configuration says of it.
+    settings: TouchConfig,
     /// Its monitor among those connected.
     own: OwnScreen,
 }
@@ -85,31 +89,61 @@ pub(super) fn plugged(state: &mut State, info: &DeviceInfo) {
     if !info.touch {
         return;
     }
-    if state.input.touches.screens.is_empty() {
-        client::offer(state);
-    }
     let screen = Screen {
         info: info.clone(),
+        settings: state.config().input.touch_settings(info),
         own: screen_of(state, info),
     };
     state.input.touches.screens.insert(info.id, screen);
+    offer_or_withdraw(state);
+}
+
+/// The seat has fingers while a touch screen that is used is there.
+fn offer_or_withdraw(state: &mut State) {
+    let screens = &state.input.touches.screens;
+    let used = screens.values().any(|screen| screen.settings.enabled);
+    match (used, state.seat.seat.get_touch().is_some()) {
+        (true, false) => client::offer(state),
+        (false, true) => client::withdraw(state),
+        _ => {}
+    }
+}
+
+/// The configuration changed: each screen follows it from the next finger on, and the fingers
+/// on one that is no longer used are taken back.
+pub(super) fn configured(state: &mut State) {
+    let mut screens = std::mem::take(&mut state.input.touches.screens);
+    for screen in screens.values_mut() {
+        screen.settings = state.config().input.touch_settings(&screen.info);
+    }
+    let unused: Vec<DeviceId> = (screens.iter())
+        .filter(|(_, screen)| !screen.settings.enabled)
+        .map(|(id, _)| *id)
+        .collect();
+    state.input.touches.screens = screens;
+    for id in unused {
+        forget_fingers_on(state, id);
+    }
+    offer_or_withdraw(state);
+}
+
+/// Takes the fingers back if one is on `screen`, whose fingers nobody hears of any more.
+fn forget_fingers_on(state: &mut State, screen: DeviceId) {
+    let on = |finger: &Finger| finger.name.screen == screen;
+    if state.input.touches.fingers.iter().any(on) {
+        cancel(state);
+        state.input.touches.fingers.retain(|finger| !on(finger));
+    }
 }
 
 /// Device `id` went, with the fingers on it.
 pub(super) fn unplugged(state: &mut State, id: DeviceId) {
-    let touches = &state.input.touches;
-    if !touches.screens.contains_key(&id) {
+    if !state.input.touches.screens.contains_key(&id) {
         return;
     }
-    if (touches.fingers.iter()).any(|finger| finger.name.screen == id) {
-        cancel(state);
-    }
-    let touches = &mut state.input.touches;
-    touches.fingers.retain(|finger| finger.name.screen != id);
-    touches.screens.remove(&id);
-    if touches.screens.is_empty() {
-        client::withdraw(state);
-    }
+    forget_fingers_on(state, id);
+    state.input.touches.screens.remove(&id);
+    offer_or_withdraw(state);
 }
 
 /// The connected monitors changed: a screen may have found its own, or lost it.
@@ -121,11 +155,16 @@ pub(super) fn monitors_changed(state: &mut State) {
     state.input.touches.screens = screens;
 }
 
+/// Whether the fingers on `screen` are used: if not, they are no input of the user's.
+pub(super) fn uses(state: &State, screen: DeviceId) -> bool {
+    let screen = state.input.touches.screens.get(&screen);
+    screen.is_some_and(|screen| screen.settings.enabled)
+}
+
 /// Handles `frame`: see the module documentation.
 pub(super) fn handle(state: &mut State, frame: &TouchFrame) {
     let (screen, time_us) = (frame.screen, frame.time_us);
-    if !state.input.touches.screens.contains_key(&screen) {
-        tracing::debug!(id = screen.0, "dropping the fingers of no touch screen");
+    if !uses(state, screen) {
         return;
     }
     for &FingerChange { slot, action } in &frame.changes {
@@ -150,12 +189,15 @@ pub(super) fn handle(state: &mut State, frame: &TouchFrame) {
 }
 
 fn down(state: &mut State, name: Name, at: [f64; 2], time_us: u64) {
-    let Some(laid) = laid(state, name.screen) else {
+    let Some((laid, connector)) = laid(state, name.screen) else {
         return;
     };
     let Some(at) = place(state, &laid, at) else {
         return;
     };
+    if connector.is_none() && is_dark(state, at) {
+        return;
+    }
     let id = state.input.touches.free_id();
     let held = land(state, id, at, time_us);
     let finger = Finger {
@@ -165,6 +207,12 @@ fn down(state: &mut State, name: Name, at: [f64; 2], time_us: u64) {
         held,
     };
     state.input.touches.fingers.push(finger);
+}
+
+/// Whether the output at `at` shows nothing.
+fn is_dark(state: &State, at: Point<f64, GlobalLogical>) -> bool {
+    let mut dark = state.outputs.iter().filter(|(_, entry)| !entry.lit);
+    dark.any(|(_, entry)| entry.frame.logical_rect().to_f64().contains_point(at))
 }
 
 /// Gives finger `id`, which comes down at `at`, to the client there if it takes fingers.
@@ -240,11 +288,30 @@ pub(super) fn reset(state: &mut State) {
     state.input.touches.fingers.clear();
 }
 
-/// Where `screen` is on the desktop now: none without an output.
-fn laid(state: &State, screen: DeviceId) -> Option<Space> {
+impl Screen {
+    fn span<'a>(&self, state: &'a State) -> (Option<Span<'a>>, Why) {
+        Span::of_touch_screen(state, &self.settings.output, &self.own)
+    }
+}
+
+/// Where `screen` is on the desktop now, as its settings say, and the connector of the output
+/// it is on if it is on one: none without an output.
+fn laid(state: &State, screen: DeviceId) -> Option<(Space, Option<String>)> {
     let screen = state.input.touches.screens.get(&screen)?;
-    let (span, _) = Span::of(state, "auto", Some(&screen.own));
-    span.space(state, Fit::WHOLE, screen.info.size_mm, true)
+    let span = screen.span(state).0?;
+    let laid = span.space(state, Fit::WHOLE, screen.info.size_mm, true)?;
+    Some((laid, span.connector().map(ToOwned::to_owned)))
+}
+
+/// What `kokectl input-devices` tells of touch screen `id`: what it spans, and its settings.
+pub(super) fn report(state: &State, id: DeviceId) -> Option<PlaceReport> {
+    let screen = state.input.touches.screens.get(&id)?;
+    let (span, why) = screen.span(state);
+    Some(PlaceReport {
+        output: span.and_then(|span| span.connector()).map(Into::into),
+        why: why.word(),
+        settings: screen.settings.written(),
+    })
 }
 
 /// Where a finger at `at` of a screen that lies at `laid` is, on what the outputs show.

@@ -26,8 +26,8 @@ pub struct InputDevice {
     /// Its USB or Bluetooth product.
     #[serde(default)]
     pub product: Option<u32>,
-    /// What it is: `mouse`, `touchpad`, `tablet` and `keyboard`, which `kind` of
-    /// `[[input.device]]` matches, and `touch`, `tablet-pad` and `switch`.
+    /// What it is: `mouse`, `touchpad`, `tablet`, `touchscreen` and `keyboard`, which `kind` of
+    /// `[[input.device]]` matches, and `tablet-pad` and `switch`.
     pub kinds: Vec<String>,
     /// `internal` (a part of the machine) or `external`, if it is known.
     #[serde(default)]
@@ -83,7 +83,10 @@ pub struct InputMapping {
     ///   `own-built-in` (both are parts of the machine), `own-maker` or `own-size`;
     /// - every output, for its own monitor is off (`own-off`), none is known to be its own
     ///   (`own-unknown`) or more than one may be (`own-ambiguous`), or it has no screen
-    ///   (`no-screen`).
+    ///   (`no-screen`);
+    /// - for a touch screen of which no monitor is known to be its own: the panel of the machine
+    ///   (`likely-built-in`) or the only output (`only-output`);
+    /// - nothing, though no output is given: a touch screen whose monitor is off (`dark`).
     ///
     /// Later versions may have more.
     pub reason: String,

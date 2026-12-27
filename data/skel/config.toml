@@ -97,13 +97,21 @@
 #pressure_range = [0.0, 1.0]
 #buttons = ["right", "middle", "back"]
 
+## The touch screens: whether their fingers are used, and what they span ("auto" (its own
+## monitor, if kokeWM is sure which that is; else the built-in panel, else the only output,
+## else every output), "layout", "focused" or an output's name, as for the tablets):
+#[input.touch]
+#enabled = true
+#output = "auto"
+
 ## Settings for some of the devices: `kokectl input-devices` lists them with their names and
 ## numbers. An entry is for the devices that match all of name (`*`: any characters), vendor,
-## product and kind ("mouse", "touchpad", "tablet" or "keyboard") it gives, and sets the keys
-## of [input.pointer], [input.touchpad] and [input.tablet] on them. calibration corrects where
-## a pen display points: [a, b, c, d, e, f] turns the place x, y (from 0 to 1) into
-## a*x + b*y + c, d*x + e*y + f, in place of udev's LIBINPUT_CALIBRATION_MATRIX. Of the
-## entries for a device, the first that has a setting decides it, before the sections above:
+## product and kind ("mouse", "touchpad", "tablet", "touchscreen" or "keyboard") it gives, and
+## sets the keys of [input.pointer], [input.touchpad], [input.tablet] and [input.touch] on
+## them. calibration corrects where a pen display or a touch screen points: [a, b, c, d, e, f]
+## turns the place x, y (from 0 to 1) into a*x + b*y + c, d*x + e*y + f, in place of udev's
+## LIBINPUT_CALIBRATION_MATRIX. Of the entries for a device, the first that has a setting
+## decides it, before the sections above:
 ##   [[input.device]]
 ##   name = "Logitech G502"
 ##   pointer = { accel_speed = -0.5 }

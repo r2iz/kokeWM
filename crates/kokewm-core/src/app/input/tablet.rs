@@ -45,7 +45,7 @@ use self::grab::ToolGrab;
 use self::tool::{Down, Near, Place, Tool, axis_frame, send_contact, send_leave};
 use super::control::{self, Stage};
 use super::mapping::{OwnScreen, Span, Why, screen_of};
-use super::report::TabletReport;
+use super::report::PlaceReport;
 use super::{Origin, State, TOOLS, micros, pointer};
 use crate::app::client::{self, UserAction};
 use crate::app::focus::{FocusTarget, Hit};
@@ -1011,10 +1011,10 @@ fn laid(state: &State, tablet: DeviceId) -> Option<Space> {
 }
 
 /// What `kokectl input-devices` tells of tablet `id`: what it spans, and its settings.
-pub(super) fn report(state: &State, id: DeviceId) -> Option<TabletReport> {
+pub(super) fn report(state: &State, id: DeviceId) -> Option<PlaceReport> {
     let tablet = state.input.tablets.plugged.get(&id)?;
     let (span, why) = tablet.span(state);
-    Some(TabletReport {
+    Some(PlaceReport {
         output: span.connector().map(ToOwned::to_owned),
         why: why.word(),
         settings: tablet.settings.written(),

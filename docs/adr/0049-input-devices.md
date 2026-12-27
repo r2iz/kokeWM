@@ -19,11 +19,11 @@
 |---|---|
 | `name` | 名前全体。`*` は任意の文字列に当たる。大文字と小文字を区別する |
 | `vendor`、`product` | USB または Bluetooth の番号 |
-| `kind` | `mouse`、`touchpad`、`tablet`、`keyboard` |
+| `kind` | `mouse`、`touchpad`、`tablet`、`touchscreen`、`keyboard` |
 
 `mouse` はタッチパッド以外のポインターで、トラックボールとトラックポイントを含む。トラックポイント付きのキーボードのように、2 つの種類に当たる機器もある。
 
-設定は `pointer`、`touchpad`、`tablet` の表に、`[input.pointer]`、`[input.touchpad]`、`[input.tablet]` と同じキーで書く。
+設定は `pointer`、`touchpad`、`tablet`、`touch` の表に、`[input.pointer]`、`[input.touchpad]`、`[input.tablet]`、`[input.touch]` と同じキーで書く。
 
 選ぶキーが 1 つもない項目と、`kind` の機器が使わない表を持つ項目（`kind = "tablet"` の `touchpad` など）は、書き間違いとして設定の検証で拒否する。
 
@@ -47,7 +47,7 @@
 
 ### 4. 機器の一覧は `kokectl input-devices` で見る
 
-接続中の機器について、名前と番号、種類、内蔵か外付けか、当たった項目の番号、設定した値、機器が受け付けなかった値とその理由を表示する。タブレットには割り当て先とその理由も付ける。`--json` で機械向けの出力にする。
+接続中の機器について、名前と番号、種類、内蔵か外付けか、当たった項目の番号、設定した値、機器が受け付けなかった値とその理由を表示する。タブレットとタッチパネルには割り当て先とその理由も付ける。`--json` で機械向けの出力にする。
 
 一覧は TTY のバックエンドが持つ。機器を設定した結果を知っているのはバックエンドだけだからである。Nested と Headless、VT を離れている間は空になる。
 
@@ -84,7 +84,7 @@ libinput は、起動時と VT への復帰時に見つけた機器を、読み�
 
 モニターが変わるたびに選び直す。ミラーになっているモニター、回転、スケール、ペンが触れている間の扱いは、`output` に名前を書いたときと同じである（[ADR-043](0043-drawing-tablets.md) の決定 7）。
 
-判断は [own_screen](../../crates/kokewm-core/src/input/own_screen.rs) にまとめた。タブレットに依存しないので、タッチパネルにも使える。
+判断は [own_screen](../../crates/kokewm-core/src/input/own_screen.rs) にまとめた。タブレットに依存しないので、タッチパネルにも使う（[ADR-050](0050-touch-screens.md) の決定 5）。
 
 ### 7. 位置補正は行列で書き、libinput に適用させる
 

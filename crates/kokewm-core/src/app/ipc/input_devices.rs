@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `kokectl input-devices` (ADR-049): the backend's devices with what each took, the entries of
-//! the configuration that are for them, and what the drawing tablets span.
+//! the configuration that are for them, and what the drawing tablets and the touch screens span.
 
 use koke_ipc::reply;
 
@@ -29,7 +29,7 @@ fn device(state: &State, report: DeviceReport) -> reply::InputDevice {
         settings,
         switches,
     } = report;
-    let tablet = state.tablet_report(info.id);
+    let place = (state.tablet_report(info.id)).or_else(|| state.touch_report(info.id));
     let mut settings: Vec<_> = settings
         .into_iter()
         .map(|setting| reply::InputSetting {
@@ -38,8 +38,8 @@ fn device(state: &State, report: DeviceReport) -> reply::InputDevice {
             refused: setting.refused,
         })
         .collect();
-    let of_tablet = tablet.iter().flat_map(|tablet| &tablet.settings);
-    settings.extend(of_tablet.map(|(key, value)| reply::InputSetting {
+    let of_place = place.iter().flat_map(|place| &place.settings);
+    settings.extend(of_place.map(|(key, value)| reply::InputSetting {
         key: (*key).into(),
         value: value.clone(),
         refused: None,
@@ -65,9 +65,9 @@ fn device(state: &State, report: DeviceReport) -> reply::InputDevice {
                 on,
             })
             .collect(),
-        mapping: tablet.map(|tablet| reply::InputMapping {
-            output: tablet.output,
-            reason: tablet.why.into(),
+        mapping: place.map(|place| reply::InputMapping {
+            output: place.output,
+            reason: place.why.into(),
         }),
     }
 }
@@ -77,8 +77,8 @@ fn kinds(info: &DeviceInfo) -> impl Iterator<Item = &'static str> {
         ("mouse", info.is(DeviceKind::Mouse)),
         ("touchpad", info.is(DeviceKind::Touchpad)),
         ("tablet", info.is(DeviceKind::Tablet)),
+        ("touchscreen", info.is(DeviceKind::Touchscreen)),
         ("keyboard", info.is(DeviceKind::Keyboard)),
-        ("touch", info.touch),
         ("tablet-pad", info.pad),
         ("switch", info.lid || info.tablet_mode),
     ]
