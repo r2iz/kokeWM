@@ -40,9 +40,9 @@ use std::time::Duration;
 use koke_dbus::logind::SleepDelay;
 use koke_time::{Clock, MonoTime};
 
-use super::State;
 use super::input_capture::CaptureEnd;
 use super::power::PowerAsk;
+use super::{State, input};
 use crate::output::configure::HeadId;
 
 /// How long the machine waits for the outputs at most: well under logind's default
@@ -132,6 +132,7 @@ impl State {
     /// starts, and the outputs go off at once.
     pub(crate) fn prepare_for_sleep(&mut self, delay: SleepDelay) {
         self.end_capture(CaptureEnd::Interrupted);
+        input::forget_touches(self);
         let now = self.clock.now();
         if !delay.holds()
             && self
@@ -271,6 +272,8 @@ impl State {
     /// longer matters), and the sleep is over.
     pub(crate) fn resumed_from_sleep(&mut self) {
         self.sleep.waiting = None;
+        // One that landed after the announcement.
+        input::forget_touches(self);
         self.sleep_is_over("logind");
     }
 

@@ -327,7 +327,7 @@ impl State {
 
 /// Whether input `event` is the user's activity: a physical or remote key (excluding
 /// input method handback), the pointer's motion (relative too), buttons and scrolls,
-/// touchpad gestures, and a tablet's tool. A nested host's keyboard entering, the pointer
+/// touchpad gestures, a tablet's tool, and fingers. A nested host's keyboard entering, the pointer
 /// leaving or a reset at a pause is not.
 fn is_activity(event: &InputEvent) -> bool {
     match event {
@@ -339,6 +339,7 @@ fn is_activity(event: &InputEvent) -> bool {
         | InputEvent::PointerButton { .. }
         | InputEvent::PointerAxis(_)
         | InputEvent::Tablet(_)
+        | InputEvent::Touch(_)
         | InputEvent::Gesture(_)
         | InputEvent::DeviceGesture(..) => true,
         InputEvent::KeyboardReset { .. }

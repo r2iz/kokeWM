@@ -83,6 +83,7 @@ mod shortcuts;
 mod tablet;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
+mod touch;
 mod virtual_pointer;
 // The window under the pointer as the policy hears of it (judgment-log 147).
 #[cfg(all(test, feature = "testkit"))]
@@ -166,6 +167,7 @@ pub(super) struct InputState {
     /// What the policy was told of the window under the pointer (`hover`).
     hover: hover::Hover,
     tablets: tablet::Tablets,
+    touches: touch::Touches,
 }
 
 impl Default for InputState {
@@ -191,6 +193,7 @@ impl Default for InputState {
             decoration_given: None,
             hover: hover::Hover::default(),
             tablets: tablet::Tablets::default(),
+            touches: touch::Touches::default(),
         }
     }
 }
@@ -277,6 +280,7 @@ fn hold_or_dispatch(state: &mut State, event: InputEvent, origin: Origin) {
     let moves = match &event {
         InputEvent::PointerMotion { .. } | InputEvent::PointerMotionAbsolute { .. } => true,
         InputEvent::Tablet(event) => event.only_moves(),
+        InputEvent::Touch(frame) => frame.only_moves(),
         _ => false,
     };
     let direct = match &event {
@@ -323,6 +327,7 @@ fn hold_or_dispatch(state: &mut State, event: InputEvent, origin: Origin) {
         } | InputEvent::PointerButton { pressed: true, .. }
             | InputEvent::VirtualButton { pressed: true, .. }
     ) || matches!(&event, InputEvent::Tablet(event) if event.presses())
+        || matches!(&event, InputEvent::Touch(frame) if frame.presses())
     {
         state.activation_input_went_down();
     }
@@ -417,6 +422,7 @@ impl State {
     /// The connected monitors changed: the devices with a picture under them find their own.
     pub(crate) fn monitors_changed(&mut self) {
         tablet::monitors_changed(self);
+        touch::monitors_changed(self);
     }
 
     /// Whether a tool touches a drawing tablet.
@@ -517,6 +523,17 @@ pub(super) fn cancel_gesture(state: &mut State) {
     gestures::cancel(state);
 }
 
+/// Takes the fingers on the touch screens back from the clients.
+pub(super) fn cancel_touches(state: &mut State) {
+    touch::cancel(state);
+}
+
+/// Takes the fingers on the touch screens back, which may go up without a word: the machine
+/// sleeps, or did.
+pub(super) fn forget_touches(state: &mut State) {
+    touch::forget(state);
+}
+
 fn dispatch(state: &mut State, event: InputEvent, origin: Origin) {
     if control::intercept(state, &event, origin, control::Stage::Dispatch) {
         return;
@@ -524,6 +541,7 @@ fn dispatch(state: &mut State, event: InputEvent, origin: Origin) {
     if matches!(event, InputEvent::PointerReset | InputEvent::PointerLeft) {
         gestures::cancel(state);
         tablet::reset(state);
+        touch::reset(state);
     }
     if matches!(
         event,
@@ -617,8 +635,9 @@ fn dispatch(state: &mut State, event: InputEvent, origin: Origin) {
         InputEvent::PointerLeft => pointer::left(state),
         InputEvent::PointerReset => pointer::reset(state),
         InputEvent::Tablet(event) => tablet::handle(state, &event, control::Stage::Dispatch),
+        InputEvent::Touch(frame) => touch::handle(state, &frame),
         // The backend sets its devices up; the app only logs them, and tells the clients of
-        // the tablets.
+        // the tablets and of the touch screens.
         InputEvent::DeviceAdded(info) => {
             tracing::info!(
                 id = info.id.0,
@@ -631,6 +650,7 @@ fn dispatch(state: &mut State, event: InputEvent, origin: Origin) {
                 "input device added"
             );
             tablet::plugged(state, &info);
+            touch::plugged(state, &info);
         }
         InputEvent::DeviceRemoved(id) => {
             if state
@@ -642,6 +662,7 @@ fn dispatch(state: &mut State, event: InputEvent, origin: Origin) {
                 gestures::cancel(state);
             }
             tablet::unplugged(state, id);
+            touch::unplugged(state, id);
             tracing::info!(id = id.0, "input device removed");
         }
         InputEvent::Switch(turned) => tracing::info!(?turned, "a laptop's switch"),

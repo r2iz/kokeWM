@@ -35,7 +35,7 @@ pub struct DeviceKinds {
 }
 
 impl DeviceKinds {
-    /// Every kind kokeWM has (no touchscreen).
+    /// Every kind a session has (no touchscreen).
     pub const ALL: Self = Self {
         keyboard: true,
         pointer: true,

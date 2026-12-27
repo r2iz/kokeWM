@@ -9,7 +9,8 @@
 //! (`identity`), what each is set to (`device`) and which monitor is its own (`own_screen`),
 //! what a motion does while a client constrains the pointer (`constraint`), the keysyms of a
 //! virtual keyboard's own keymap (`own_keymap`) and which changes of the window under the
-//! pointer the policy is told of (`hover`), and the drawing tablets' tools (`tablet`).
+//! pointer the policy is told of (`hover`), the drawing tablets' tools (`tablet`) and the
+//! fingers on the touch screens (`touch`).
 //!
 //! Dependencies go one way: the backends make these events, the app consumes them, and this
 //! module knows neither.
@@ -35,6 +36,7 @@ pub(crate) mod shortcut_keys;
 pub(crate) mod switch;
 pub(crate) mod table;
 pub(crate) mod tablet;
+pub(crate) mod touch;
 
 use koke_geom::{GlobalLogical, OutputLogical, Point};
 use koke_time::MonoTime;
@@ -181,6 +183,8 @@ pub(crate) enum InputEvent {
     PointerAxis(AxisFrame),
     /// A drawing tablet's tool.
     Tablet(Box<tablet::ToolEvent>),
+    /// The fingers on a touch screen.
+    Touch(touch::TouchFrame),
     /// A seat-wide gesture, as received from a nested host.
     Gesture(GestureEvent),
     /// A physical touchpad's gesture. Two devices can overlap on the same seat.

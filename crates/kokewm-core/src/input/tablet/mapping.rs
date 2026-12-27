@@ -19,6 +19,13 @@ pub(crate) struct Fit {
 }
 
 impl Fit {
+    /// All of the device onto all of what it spans.
+    pub(crate) const WHOLE: Self = Self {
+        area: [0.0, 0.0, 1.0, 1.0],
+        keep_aspect: false,
+        left_handed: false,
+    };
+
     /// This fit of a tablet whose screen shows what it is laid onto in `picture` of itself
     /// alone (x, y, width and height, as fractions), black around it.
     pub(crate) fn within(self, picture: [f64; 4]) -> Self {

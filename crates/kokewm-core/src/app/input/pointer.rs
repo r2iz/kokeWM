@@ -27,7 +27,7 @@ use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::SERIAL_COUNTER;
 
-use super::{Origin, State, micros, tablet};
+use super::{Origin, State, micros, tablet, touch};
 use crate::app::client::{self, UserAction};
 use crate::app::decoration::part_cursor;
 use crate::app::focus::{FocusTarget, Hit};
@@ -878,10 +878,12 @@ impl State {
     /// Takes the pointer's grab away (a click, a move or resize, a popup's, a drag): the
     /// screen locked or an overview mode opened, which own the pointer from then on. A move
     /// or resize this ends is no drop (a move's snap does nothing), a drag is cancelled, and
-    /// the buttons still down go up for no client. [`Self::repoint`] then gives the pointer
+    /// the buttons still down go up for no client; the tools and the fingers go from their
+    /// clients. [`Self::repoint`] then gives the pointer
     /// to what is under it.
     pub(crate) fn end_pointer_grab(&mut self) {
         tablet::leave_clients(self);
+        touch::cancel(self);
         if self.input.control.moving.is_some() {
             // Clear the press through its own grab before a lock or pick takes focus.
             reset(self);

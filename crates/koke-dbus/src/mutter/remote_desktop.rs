@@ -498,7 +498,7 @@ impl RemoteSessionFace {
         self.input(&header, RemoteInput::MotionAbsolute { cast, x, y })
     }
 
-    /// Refused, as the touch calls below: kokeWM has no touchscreen.
+    /// Refused, as the touch calls below: a session has no touchscreen.
     fn notify_touch_down(
         &self,
         _stream: &str,
@@ -649,7 +649,9 @@ impl RemoteSessionFace {
             .table()
             .check(self.id, caller(header))
             .map_err(refused)?;
-        Err(fdo::Error::NotSupported("kokeWM has no touchscreen".into()))
+        Err(fdo::Error::NotSupported(
+            "a session has no touchscreen".into(),
+        ))
     }
 
     /// Checks that a property is read by the session's owner, or (without a header) by

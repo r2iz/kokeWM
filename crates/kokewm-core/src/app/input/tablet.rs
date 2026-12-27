@@ -981,9 +981,9 @@ impl State {
                     .is_some_and(|on| same(&on)))
     }
 
-    /// The origin of `surface`, which a tool at `at` touches, wherever the tool is: none
-    /// while the surface is not shown, or the tool is off the plane of its turned window.
-    fn touched_origin(
+    /// The origin of `surface`, which a tool or a finger at `at` touches, wherever that is:
+    /// none while the surface is not shown, or `at` is off the plane of its turned window.
+    pub(super) fn touched_origin(
         &self,
         surface: &WlSurface,
         at: Point<f64, GlobalLogical>,

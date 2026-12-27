@@ -412,6 +412,7 @@ impl State {
     /// the pointer to what is under it, and the activations that waited go on.
     fn lock_ended(&mut self) {
         input::cancel_gesture(self);
+        input::cancel_touches(self);
         tracing::info!("session unlocked");
         self.lock.surfaces.clear();
         self.lock.presented.clear();

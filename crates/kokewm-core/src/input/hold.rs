@@ -22,7 +22,8 @@ pub(crate) enum Origin {
 /// Holds input events in order, [`HOLD_CAPACITY`] at most. A pointer motion that follows a
 /// held motion of the same kind (a device's, a relative one that does not move the pointer,
 /// an absolute one on the same output) joins it instead of taking a place, and so does a
-/// tablet's tool that only moves on (`ToolEvent::absorb`).
+/// tablet's tool or the fingers on a touch screen that only move on (`ToolEvent::absorb`,
+/// `TouchFrame::absorb`).
 #[derive(Debug, Default)]
 pub(crate) struct HoldQueue {
     events: VecDeque<(InputEvent, Origin)>,
@@ -88,6 +89,12 @@ impl HoldQueue {
                 }
                 InputEvent::Tablet(next)
             }
+            (Some(InputEvent::Touch(last)), InputEvent::Touch(next)) => {
+                if last.absorb(&next) {
+                    return Ok(());
+                }
+                InputEvent::Touch(next)
+            }
             (_, ev) => ev,
         };
         if self.events.len() == HOLD_CAPACITY {
@@ -114,6 +121,7 @@ impl HoldQueue {
                 InputEvent::PointerMotion { .. }
                     | InputEvent::PointerMotionAbsolute { .. }
                     | InputEvent::Tablet(_)
+                    | InputEvent::Touch(_)
             )
         })
     }
@@ -166,6 +174,7 @@ mod tests {
 
     use super::{HOLD_CAPACITY, HoldQueue};
     use crate::input::tablet::{ToolAction, ToolAxes, ToolEvent};
+    use crate::input::touch::{FingerAction, FingerChange, TouchFrame};
     use crate::input::{DeviceId, InputEvent, KeySource, OutputId};
 
     fn key(n: u32, pressed: bool) -> InputEvent {
@@ -231,6 +240,55 @@ mod tests {
                 tool(ToolAction::Tip(false), 9999)
             ]
         );
+    }
+
+    fn fingers(screen: u64, changes: &[(i32, FingerAction)], time_us: u64) -> InputEvent {
+        let change = |&(slot, action)| FingerChange { slot, action };
+        InputEvent::Touch(TouchFrame {
+            screen: DeviceId(screen),
+            changes: changes.iter().map(change).collect(),
+            time_us,
+        })
+    }
+
+    #[test]
+    fn fingers_that_move_on_take_one_place() {
+        let at = |x: f64| [x, 0.5];
+        let mut queue = HoldQueue::default();
+        let down = fingers(
+            1,
+            &[
+                (0, FingerAction::Down(at(0.1))),
+                (1, FingerAction::Down(at(0.2))),
+            ],
+            0,
+        );
+        queue.push(down.clone()).expect("room");
+        for (slot, x, time_us) in [(0, 0.3, 1), (1, 0.4, 2), (0, 0.5, 3)] {
+            let moves = fingers(1, &[(slot, FingerAction::Motion(at(x)))], time_us);
+            queue.push(moves).expect("room");
+        }
+        let elsewhere = fingers(2, &[(0, FingerAction::Motion(at(0.9)))], 4);
+        queue.push(elsewhere.clone()).expect("room");
+        let up = fingers(
+            1,
+            &[(0, FingerAction::Up), (1, FingerAction::Motion(at(0.6)))],
+            5,
+        );
+        queue.push(up.clone()).expect("room");
+        assert!(queue.pointer_motion_pending());
+
+        let held: Vec<InputEvent> = queue.drain().map(|(event, _)| event).collect();
+
+        let moved = fingers(
+            1,
+            &[
+                (0, FingerAction::Motion(at(0.5))),
+                (1, FingerAction::Motion(at(0.4))),
+            ],
+            3,
+        );
+        assert_eq!(held, [down, moved, elsewhere, up]);
     }
 
     #[test]
