@@ -208,7 +208,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let wishes = driven.wishes.changed_many(&changes);
         // A change of a monitor's VRR mode TESTs the VRR it would ask (J-4050).
         let vrr = self.vrr_asks_of(&wishes);
-        self.test_wishes(&driven, &wishes, &[], &vrr)
+        let retried = self.refused_but_needed(&driven, &wishes);
+        self.test_wishes(&driven, &wishes, &retried, &vrr)
     }
 
     /// TESTs what a change to `wishes` would configure, the app wanting and the heads
@@ -316,6 +317,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 })
             })
             .collect();
+        self.test_covered(driven, wishes, vrr)?;
         Ok(TestedOutputs { outputs })
     }
 }

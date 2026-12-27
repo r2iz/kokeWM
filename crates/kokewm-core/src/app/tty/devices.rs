@@ -86,6 +86,10 @@ impl Devices {
         }
     }
 
+    pub(super) fn has_a_lid(&self) -> bool {
+        self.set.values().any(|set| set.info.lid)
+    }
+
     /// Whether `switch` of any device is on.
     pub(super) fn is_on(&self, switch: Switch) -> bool {
         self.set.values().any(|set| set.on.contains(&switch))

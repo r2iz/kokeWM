@@ -71,6 +71,11 @@ impl<A> TtyInput<A> {
     pub(super) fn is_lid_closed(&self) -> bool {
         self.devices.is_on(Switch::Lid)
     }
+
+    /// Whether there is a lid, and it is open.
+    pub(super) fn is_lid_open(&self) -> bool {
+        self.devices.has_a_lid() && !self.is_lid_closed()
+    }
 }
 
 impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: VtSwitch + 'static>

@@ -39,7 +39,8 @@
 //! wanted, so no hotplug or reload brings it back.
 //!
 //! A `test` TESTs what the change would configure, as `kokectl output test` does, and
-//! changes nothing.
+//! changes nothing. What either asks of a panel under the closed lid is TESTed as if it were
+//! open ([`TtyApp::test_covered`]).
 //!
 //! The change is synchronous: the loop reads no input until it ends, so its log line tells
 //! how long it held the loop (`held_us`: its TEST, its turns, its steps and a put-back; each
@@ -93,6 +94,11 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             Ok(candidate) => candidate,
             Err(refusal) => return HeadsChangeOutcome::Refused(refusal),
         };
+        let driven = self.colors_as_driven();
+        let tested = self.test_covered(&driven, &candidate.wishes, &candidate.vrr);
+        if let Err(e) = tested {
+            return HeadsChangeOutcome::Refused(test_refusal(e));
+        }
         let (shown, desired) = (self.shown.clone(), self.desired.clone());
         let target = refused_kept_off(
             self.configured.heads(),

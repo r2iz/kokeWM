@@ -81,7 +81,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 "{POWER_ASKED}"
             );
         }
-        let refused = self.power_monitors(&asks);
+        // A client is told of no output but those that show something, and asks each by itself: it
+        // cannot say that it puts off them all.
+        let refused = self.power_monitors(&asks, true);
         if let Err(e) = &refused {
             tracing::warn!(%e, "the heads cannot be powered as asked");
         }
@@ -99,6 +101,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 .state_mut()
                 .power_answered(head, PowerAnswer::Refused);
         }
+        self.follow_lid();
     }
 
     /// `BackendControl::set_power`: powers `head` on or off (nothing if it already is).

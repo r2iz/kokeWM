@@ -99,7 +99,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let identity = self.monitor_of(&change.output)?;
         self.follow_driven_colors();
         let wishes = self.wishes.changed(&identity, change.settings);
-        let refused = self.want(wishes).map_err(|e| self.refusal(e))?;
+        let refused = self.want_changed(wishes)?;
         if !refused.is_empty() {
             return Err(OutputChangeError::StepsRefused(refused));
         }
@@ -163,7 +163,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             .flat_map(|monitor| asks.iter().map(|&ask| (monitor.clone(), ask)))
             .collect();
         let refused = self
-            .power_monitors(&monitors)
+            .power_monitors(&monitors, change.outputs == OutputSet::All)
             .map_err(|e| self.refusal(e))?;
         if !refused.is_empty() {
             return Err(OutputChangeError::StepsRefused(refused));
@@ -178,15 +178,21 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// Returns the steps the backend refused, which are not wanted (see [`Self::want`]; a
     /// monitor's refused power by the last on asked of it, [`OutputWishes::kept_power`]).
     /// kokectl's `power_outputs` (asks in so many words), and the state's asks (the DPMS
-    /// timeout, input, logind's sleep, output-power clients; `carry_out_power`).
+    /// timeout, input, logind's sleep, output-power clients; `carry_out_power`). Asks that
+    /// `may_be_of_all` outputs, not of the monitors they name, may leave none on
+    /// ([`OutputWishes::dark_as_asked`]).
     pub(super) fn power_monitors(
         &mut self,
         asks: &[(HeadIdentity, PowerAsk)],
+        may_be_of_all: bool,
     ) -> Result<Vec<RefusedOutputStep>, ConfigureOutputsError> {
         self.follow_driven_colors();
         let heads = self.configured.heads();
-        let wishes = self.wishes.powered_many(asks, heads, &self.shown);
-        self.want_asked(wishes, asks)
+        let mut wishes = self.wishes.powered_many(asks, heads, &self.shown);
+        if may_be_of_all && asks.iter().any(|(_, ask)| *ask == PowerAsk::ExternalOff) {
+            wishes = wishes.dark_as_asked(heads);
+        }
+        self.want_asked(wishes, asks, &[])
     }
 
     /// Why a change was not carried out, for kokectl: a refusal of the rules names the
@@ -271,6 +277,10 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             on_refused,
         };
         let configured = configure(&shown, target, &rules, &mut backend);
+        if let Ok(configured) = &configured {
+            self.last_lit
+                .lit(self.configured.heads(), &configured.shown);
+        }
         if let Err(ConfigureOutputsError::Modes(ControlError::Configure(refused))) = &configured {
             match refused {
                 ConfigureError::RollbackFailed { off, .. } => {
@@ -461,14 +471,14 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             self.wishes = wishes;
             return;
         }
-        match self.want(wishes) {
+        match self.want_changed(wishes) {
             Ok(_refused) => tracing::info!("outputs.toml reloaded"),
             Err(e) => {
                 self.reload_waits_for_lease = !self.kms.leased_crtcs().is_empty()
                     && matches!(
                         e,
-                        ConfigureOutputsError::Modes(ControlError::Configure(
-                            ConfigureError::NoCrtc(_)
+                        OutputChangeError::Refused(ConfigureOutputsError::Modes(
+                            ControlError::Configure(ConfigureError::NoCrtc(_))
                         ))
                     );
                 tracing::warn!(
@@ -494,25 +504,58 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         &mut self,
         wishes: OutputWishes,
     ) -> Result<Vec<RefusedOutputStep>, ConfigureOutputsError> {
-        self.want_asked(wishes, &[])
+        self.want_asked(wishes, &[], &[])
+    }
+
+    /// [`Self::want`] of `wishes` the user changed (kokectl, `outputs.toml`): what they ask of a
+    /// panel under the closed lid is TESTed first ([`Self::test_covered`]), and the heads KMS
+    /// refused are tried again as they are wanted now if nothing would show the desktop
+    /// otherwise.
+    pub(super) fn want_changed(
+        &mut self,
+        wishes: OutputWishes,
+    ) -> Result<Vec<RefusedOutputStep>, OutputChangeError> {
+        let driven = self.colors_as_driven();
+        let vrr = self.vrr_asks_of(&wishes);
+        self.test_covered(&driven, &wishes, &vrr)?;
+        let retried = self.refused_but_needed(&driven, &wishes);
+        self.want_asked(wishes, &[], &retried)
+            .map_err(|e| self.refusal(e))
+    }
+
+    /// The heads KMS refused, if none but them would show the desktop for `wishes`.
+    pub(super) fn refused_but_needed(
+        &self,
+        driven: &DrivenColors,
+        wishes: &OutputWishes,
+    ) -> Vec<HeadId> {
+        let heads = self.configured.heads();
+        let desired = self.wanted(wishes, &driven.shown);
+        if refused_kept_off(heads, &desired, &driven.desired, &driven.shown, &[]).has_a_desktop() {
+            return Vec::new();
+        }
+        driven.desired.unlit_in(&driven.shown).collect()
     }
 
     /// [`Self::want`] of `wishes`, which `asks` (each monitor's power asks, in order) made of
     /// the wishes now: a monitor's power the backend refused is unwished by the last on
     /// asked of it ([`Self::unwish_refused_asks`]), and no head's power waits for a mode the
-    /// app wants and KMS refused, or was busy for ([`DesiredOutputs::power_alone`]).
+    /// app wants and KMS refused, or was busy for ([`DesiredOutputs::power_alone`]). The heads
+    /// of `retried` are tried again if KMS refused them.
     fn want_asked(
         &mut self,
         wishes: OutputWishes,
         asks: &[(HeadIdentity, PowerAsk)],
+        retried: &[HeadId],
     ) -> Result<Vec<RefusedOutputStep>, ConfigureOutputsError> {
-        let mut desired = self.wanted(&wishes, &self.shown);
         let power_alone = !asks.is_empty();
-        if power_alone {
-            desired = desired.power_alone(&self.desired);
-        }
+        let desired = if power_alone {
+            self.wanted_powered(&wishes).power_alone(&self.desired)
+        } else {
+            self.wanted(&wishes, &self.shown)
+        };
         let heads = self.configured.heads();
-        let mut target = refused_kept_off(heads, &desired, &self.desired, &self.shown, &[]);
+        let mut target = refused_kept_off(heads, &desired, &self.desired, &self.shown, retried);
         if power_alone {
             target = target.power_alone(&self.shown);
         }

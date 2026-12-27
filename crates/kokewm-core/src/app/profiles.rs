@@ -151,6 +151,15 @@ pub(crate) struct ModeSpec {
 const REFRESH_TOLERANCE_MHZ: u32 = 500;
 
 impl ModeSpec {
+    /// `mode` by its size and refresh.
+    pub(crate) fn of(mode: Mode) -> Self {
+        Self {
+            width: mode.size.w(),
+            height: mode.size.h(),
+            refresh_mhz: Some(mode.refresh_mhz),
+        }
+    }
+
     /// The mode of `modes` it names: of its size, the one with the nearest refresh if that is
     /// within half a hertz, or the fastest if it names no refresh.
     fn pick(&self, modes: &[Mode]) -> Option<Mode> {

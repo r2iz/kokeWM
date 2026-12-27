@@ -9,9 +9,10 @@ use koke_geom::{Framebuffer, Point, Scale120, Size};
 use super::OutputWishes;
 use crate::app::power::PowerAsk;
 use crate::app::profiles::file::{ProfilesError, load};
-use crate::app::profiles::{OutputSettings, Overrides, Profiles};
+use crate::app::profiles::{ModeSpec, OutputSettings, Overrides, Profiles};
 use crate::output::configure::{
-    ColorOverrides, DesiredColor, DesiredOutput, Head, HeadId, HeadIdentity, Mode, Power, Shows,
+    ColorOverrides, DesiredColor, DesiredOutput, DesiredOutputs, Head, HeadId, HeadIdentity, Mode,
+    Power, Shows,
 };
 use crate::output::vrr::VrrMode;
 
@@ -1208,8 +1209,132 @@ fn a_closed_lid_leaves_the_panel_on_if_no_other_monitor_would_show_the_desktop()
     unlit.cannot_light(BTreeSet::from([DP2]));
     assert_eq!(on(&unlit, heads), [EDP1, DP2], "it cannot be lit");
 
-    let asleep = wishes.powered(dp2, PowerAsk::IdleOff);
-    assert_eq!(on(&asleep, heads), [DP2], "off for a while only");
+    for ask in [PowerAsk::IdleOff, PowerAsk::SleepOff] {
+        let away = wishes.powered(dp2, ask);
+        assert_eq!(on(&away, heads), [DP2], "off for a while only: {ask:?}");
+    }
+}
+
+/// A monitor put off by the user, or by a program, shows no desktop until it is asked on again.
+#[test]
+fn a_monitor_put_off_from_outside_does_not_stand_in_for_the_panel() {
+    let heads = laptop();
+    let dp2 = &heads[1].identity;
+    let mut wishes = OutputWishes::default().powered(dp2, PowerAsk::ExternalOff);
+    wishes.cover_panels(true);
+    assert_eq!(on(&wishes, &heads[..2]), [EDP1, DP2]);
+    assert!(wishes.covered(&heads[..2]).is_empty());
+    assert_eq!(on(&wishes, &heads), [DP2, DP4], "DP-4 shows it");
+
+    let idle_too = wishes.powered(dp2, PowerAsk::IdleOff);
+    assert_eq!(on(&idle_too, &heads[..2]), [EDP1, DP2]);
+    let woken = idle_too.powered(dp2, PowerAsk::Wake);
+    assert_eq!(on(&woken, &heads[..2]), [EDP1, DP2], "still off");
+    let back = idle_too.powered(dp2, PowerAsk::ExplicitOn);
+    assert_eq!(on(&back, &heads[..2]), [DP2]);
+}
+
+/// Every output was put off at once: that is to show nothing, not to show the desktop on a panel
+/// nobody sees. It stands until one of them is asked something, or goes.
+#[test]
+fn a_monitor_put_off_from_outside_shows_no_desktop() {
+    let heads = laptop();
+    let wishes = OutputWishes::new(None, Profiles::default(), Overrides::default());
+    let shown = wishes.desired(&heads[..1]);
+    let monitor = &heads[0].identity;
+    assert!(wishes.is_desktop_shown(&heads, &shown));
+    for ends_by_itself in [PowerAsk::IdleOff, PowerAsk::SleepOff] {
+        let off = wishes.powered(monitor, ends_by_itself);
+        assert!(off.is_desktop_shown(&heads, &shown), "{ends_by_itself:?}");
+        let off = off.powered(monitor, PowerAsk::ExternalOff);
+        assert!(!off.is_desktop_shown(&heads, &shown), "{ends_by_itself:?}");
+    }
+    assert!(!wishes.is_desktop_shown(&heads, &DesiredOutputs::default()));
+}
+
+#[test]
+fn outputs_put_off_all_at_once_leave_a_covered_panel_off() {
+    let heads = laptop();
+    let [dp2, dp4] = [1, 2].map(|i: usize| heads[i].identity.clone());
+    let mut lid = OutputWishes::default();
+    lid.cover_panels(true);
+    let shown = lid.desired(&heads);
+    let off = |asks: &[&HeadIdentity]| {
+        let asks: Vec<_> = (asks.iter())
+            .map(|&monitor| (monitor.clone(), PowerAsk::ExternalOff))
+            .collect();
+        lid.powered_many(&asks, &heads, &shown)
+    };
+    let one_by_one = off(&[&dp2, &dp4]);
+    assert_eq!(on(&one_by_one, &heads), [EDP1, DP2, DP4]);
+    let all = one_by_one.dark_as_asked(&heads);
+    assert_eq!(on(&all, &heads), [DP2, DP4]);
+    assert_eq!(on(&all, &heads[..2]), [EDP1, DP2], "DP-4 went");
+    let one = off(&[&dp2]).dark_as_asked(&heads);
+    assert_eq!(on(&one, &heads[..2]), [EDP1, DP2], "DP-4 was on then");
+
+    let again = |ask| [(dp2.clone(), ask)];
+    let later = all.powered_many(&again(PowerAsk::IdleOff), &heads, &shown);
+    assert_eq!(
+        on(&later, &heads),
+        [DP2, DP4],
+        "the timeout says nothing new"
+    );
+    let later = all.powered_many(&again(PowerAsk::ExplicitOn), &heads, &shown);
+    assert_eq!(on(&later, &heads), [DP2, DP4], "DP-2 is on");
+    let later = later.powered_many(&again(PowerAsk::ExternalOff), &heads, &shown);
+    assert_eq!(on(&later, &heads), [EDP1, DP2, DP4], "that one alone");
+
+    let mut opened = all.clone();
+    opened.cover_panels(false);
+    opened.cover_panels(true);
+    assert_eq!(on(&opened, &heads), [EDP1, DP2, DP4], "it was opened since");
+}
+
+/// A head that could not be lit as wanted is wanted as it was lit: over the profile until the
+/// session ends, never saved, and only until it is asked otherwise.
+#[test]
+fn a_kept_mode_is_wanted_until_asked_again_and_never_saved() {
+    let dir = scratch();
+    let slow = Mode {
+        size: Size::new(1920, 1200).expect("a size"),
+        refresh_mhz: 60_000,
+    };
+    let fast = Mode {
+        refresh_mhz: 120_000,
+        ..slow
+    };
+    let mut panel = laptop().remove(0);
+    panel.modes = vec![fast, slow];
+    let id = panel.identity.clone();
+    let heads = [panel];
+    let in_mode = |mode: Mode| OutputSettings {
+        mode: Some(ModeSpec::of(mode)),
+        ..OutputSettings::default()
+    };
+    let asked = OutputWishes::new(
+        Some(dir.path().into()),
+        Profiles::default(),
+        Overrides::default(),
+    )
+    .changed(
+        &id,
+        OutputSettings {
+            hdr: Some(true),
+            ..in_mode(fast)
+        },
+    );
+
+    let kept = asked.kept_lit(&id, slow, DesiredColor::Sdr);
+    let want = wanted(&kept, &heads, EDP1);
+    assert_eq!((want.mode, want.color), (slow, DesiredColor::Sdr));
+    kept.save(&id, &heads).expect("saved");
+    let saved = load(dir.path()).expect("readable").expect("a file");
+    let profile = saved.for_head(&id).unwrap_or_default();
+    assert_eq!((profile.mode, profile.hdr), (None, None));
+
+    let again = kept.changed(&id, in_mode(fast));
+    assert_eq!(wanted(&again, &heads, EDP1).mode, fast);
 }
 
 #[test]
