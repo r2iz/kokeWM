@@ -75,6 +75,7 @@ fn an_installed_kokewm_builds_the_policy_source() {
             ("KOKE_POLICY_WATCH", "1"),
             ("KOKE_POLICY_NOTIFY", "0"),
         ]),
+        restart_vars: vars(&[("KOKE_POLICY_RETRY", "1")]),
         source: PolicySource::Directory,
         builds_source: true,
     };
@@ -148,6 +149,7 @@ fn a_policy_path_does_not_enable_a_source_build() {
         let host = host(&config.policy, &dirs).unwrap().unwrap();
         assert!(!host.builds_source);
         assert_eq!(host.vars, vars(&[STATUS]));
+        assert_eq!(host.restart_vars, []);
     }
 }
 
@@ -196,6 +198,7 @@ fn a_host_without_state_or_cache_builds_no_source() {
         Ok(Some(PolicyHost {
             argv: strings(&["dotnet", "Koke.Policy.Launcher.dll"]),
             vars: vars(&[STATUS]),
+            restart_vars: Vec::new(),
             source: PolicySource::Directory,
             builds_source: false,
         }))
@@ -231,6 +234,7 @@ fn builtin_builds_nothing_and_none_runs_nothing() {
         Ok(Some(PolicyHost {
             argv: strings(&LAUNCHER),
             vars: vars(&[STATUS]),
+            restart_vars: Vec::new(),
             source: PolicySource::Builtin,
             builds_source: false,
         }))

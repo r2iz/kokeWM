@@ -103,9 +103,17 @@ static class MarkerRules
     public static MarkerState TrialFailed(MarkerState s, string hash, string? stillOnTrial = null) =>
         Quarantine(s, hash) with { Pending = stillOnTrial == hash ? null : stillOnTrial };
 
-    /// <summary>The generation of <paramref name="hash"/> has run long enough: its source is the last good one.</summary>
-    public static MarkerState Promoted(MarkerState s, string hash) =>
-        s with { LastGood = hash, Pending = s.Pending == hash ? null : s.Pending, Crashes = s.Crashes.Remove(hash) };
+    /// <summary>
+    /// The generation of <paramref name="hash"/> has run long enough: its source is the last good
+    /// one, and put aside no more, if it was (the user had it tried again: issue #65).
+    /// </summary>
+    public static MarkerState Promoted(MarkerState s, string hash) => s with
+    {
+        LastGood = hash,
+        Pending = s.Pending == hash ? null : s.Pending,
+        Quarantined = s.Quarantined.Remove(hash),
+        Crashes = s.Crashes.Remove(hash),
+    };
 
     /// <summary>kokeWM closed the session (or the host restarts itself): the run ended well, a compile in it too.</summary>
     public static MarkerState EndedWell(MarkerState s) =>

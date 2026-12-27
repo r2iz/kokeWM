@@ -8,7 +8,7 @@
 //! too, and the host's restart for it is no failure; a session that ends while a source is
 //! on trial does not put it aside. Told its places as the runtime tells them
 //! (`app::policy_host`), the host builds each save of its source and says so in its status
-//! file.
+//! file, and a restart the user asks for tries a source put aside again (issue #65).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -19,13 +19,13 @@ use tempfile::TempDir;
 
 use std::ffi::OsStr;
 
-use super::{Harness, POLICY};
+use super::{Harness, POLICY, host_exit};
 use crate::app::client::ClientCaps;
 use crate::app::dirs::{Dirs, InstallLayout};
 use crate::app::launch::test_child::Mode;
 use crate::app::policy::remote::POLICY_FD_ENV;
 use crate::app::policy_host::{launcher_argv, policy_host};
-use crate::app::services::{ServiceHost as _, ServiceLink};
+use crate::app::services::{ServiceHost as _, ServiceLink, ServiceSpec};
 use crate::app::supervisor::RestartMode;
 use crate::config::PolicyConfig;
 
@@ -38,6 +38,7 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// A launcher's places: the policy's source, its state and its cache.
 struct Places {
     dir: TempDir,
+    state: PathBuf,
 }
 
 impl Places {
@@ -47,7 +48,49 @@ impl Places {
         let source = dir.path().join("policy");
         std::fs::create_dir(&source).unwrap();
         std::fs::write(source.join("Policy.cs"), text).unwrap();
-        Self { dir }
+        let state = dir.path().join("state");
+        Self { dir, state }
+    }
+
+    /// The places of a session's host (`app::policy_host`), whose configuration directory holds
+    /// a source of one file, `text`, and the session's supervised launcher.
+    fn of_session(text: &str) -> (Self, Harness) {
+        let mut places = Self::of(text);
+        let dirs = Dirs {
+            config: Some(places.dir.path().to_owned()),
+            state: Some(places.path("state")),
+            cache: Some(places.path("cache")),
+            runtime: Some(places.path("runtime")),
+            layout: InstallLayout::default(),
+        };
+        places.state = places.path("state/policy");
+        let dll = std::env::var(LAUNCHER).expect("KOKE_TEST_POLICY_HOST names the launcher's dll");
+        let config = PolicyConfig {
+            host: Some(vec!["dotnet".into(), dll]),
+            ..PolicyConfig::default()
+        };
+        let host = policy_host(&config, &dirs, OsStr::new("wayland-test"))
+            .unwrap()
+            .expect("a host");
+        let env = [("DOTNET_EnableDiagnostics".into(), "0".into())]
+            .into_iter()
+            .chain(std::env::var_os("TMPDIR").map(|tmp| ("TMPDIR".into(), tmp)));
+        let mut harness = Harness::with_vars(Mode::Wait, ClientCaps::NONE, env);
+        let spec = ServiceSpec {
+            argv: host.argv,
+            restart: RestartMode::Eager,
+            link: ServiceLink::Channel { env: POLICY_FD_ENV },
+            sockets: Vec::new(),
+            check: None,
+            vars: host.vars,
+            restart_vars: host.restart_vars,
+            exit: host_exit,
+        };
+        harness
+            .services()
+            .add(&mut harness.host, POLICY, spec)
+            .unwrap();
+        (places, harness)
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -56,7 +99,7 @@ impl Places {
 
     /// The markers' lines (ADR-023 decision 8), as the host left them.
     fn markers(&self) -> Vec<String> {
-        std::fs::read_to_string(self.path("state").join("state"))
+        std::fs::read_to_string(self.state.join("state"))
             .unwrap_or_default()
             .lines()
             .map(str::to_owned)
@@ -183,6 +226,91 @@ fn a_source_that_outgrew_the_memory_is_put_aside_without_a_failure() {
     harness.pump_for(Duration::from_secs(3));
     assert_eq!(harness.pid(POLICY), Some(second), "no restart follows");
     assert_eq!(harness.host.services().unwrap().failures(POLICY), 0);
+}
+
+/// Restarts the policy host as `kokectl policy restart` does, and pumps until the next one runs;
+/// returns its pid.
+fn restart(harness: &mut Harness) -> Pid {
+    let before = harness.pid(POLICY);
+    harness
+        .services()
+        .restart(&mut harness.host, POLICY)
+        .unwrap();
+    harness.pump_within(PATIENCE, "the restart started no host", |h| {
+        h.pid(POLICY).is_some_and(|pid| Some(pid) != before)
+    });
+    harness.pid(POLICY).unwrap()
+}
+
+/// The hash of the source of `places` that is put aside.
+fn put_aside(places: &Places) -> Option<String> {
+    places
+        .markers()
+        .iter()
+        .find_map(|line| line.strip_prefix("quarantined "))
+        .map(str::to_owned)
+}
+
+/// Issue #65: a source that hung once (an overloaded machine, say) is put aside, and the host
+/// kokeWM starts by itself runs without it. The restart the user asks for tries it again,
+/// unchanged, and once it passed its trial it is the last good one, put aside no more.
+#[test]
+#[ignore = "needs the C# launcher: scripts/check-cs.sh builds it and runs this test"]
+fn a_restart_asked_for_brings_back_a_source_that_hung_once() {
+    let flag = tempfile::tempdir().unwrap();
+    let (places, mut harness) = Places::of_session(&source(
+        "HangsOnce",
+        &format!(
+            "const string Flag = @\"{}\";\n\
+             if (!File.Exists(Flag)) {{ File.WriteAllText(Flag, \"\"); Thread.Sleep(Timeout.Infinite); }}\n\
+             return new PolicyBuilder().Bind(\"Mod+Shift+F11\", c => {{ }}).Build();",
+            flag.path().join("hung").display()
+        ),
+        "",
+    ));
+    let first = harness.pid(POLICY).expect("started at once");
+    next_host_serves(&mut harness, first);
+    let hash = put_aside(&places).expect("the source is put aside");
+    harness.pump_for(Duration::from_secs(2));
+    assert!(
+        places.markers().contains(&"running builtin".to_owned()),
+        "the host kokeWM started by itself runs without it: {:?}",
+        places.markers()
+    );
+
+    restart(&mut harness);
+    assert_eq!(last_good_of(&mut harness, &places), hash);
+    assert_eq!(put_aside(&places), None, "{:?}", places.markers());
+    assert_eq!(harness.host.services().unwrap().failures(POLICY), 0);
+}
+
+/// Issue #65: a source that hangs again as the restart the user asked for tries it is put aside
+/// again after that one try: the next host kokeWM starts by itself serves on without it.
+#[test]
+#[ignore = "needs the C# launcher: scripts/check-cs.sh builds it and runs this test"]
+fn a_restart_asked_for_tries_a_source_that_hangs_once_only() {
+    let out = tempfile::tempdir().unwrap();
+    let tries = out.path().join("tries");
+    let (places, mut harness) = Places::of_session(&source(
+        "Hangs",
+        &format!(
+            "File.AppendAllText(@\"{}\", \"x\");\nThread.Sleep(Timeout.Infinite);\nreturn null!;",
+            tries.display()
+        ),
+        "",
+    ));
+    let first = harness.pid(POLICY).expect("started at once");
+    next_host_serves(&mut harness, first);
+    let hash = put_aside(&places).expect("the source is put aside");
+
+    let asked = restart(&mut harness);
+    next_host_serves(&mut harness, asked);
+    let next = harness.pid(POLICY);
+    harness.pump_for(Duration::from_secs(3));
+    assert_eq!(harness.pid(POLICY), next, "the next host serves on");
+    assert_eq!(put_aside(&places), Some(hash));
+    assert_eq!(std::fs::read_to_string(&tries).unwrap(), "xx");
+    assert_eq!(harness.host.services().unwrap().failures(POLICY), 1);
 }
 
 /// A16: a session that ends (kokeWM exits, and its host with it) while a source is on trial

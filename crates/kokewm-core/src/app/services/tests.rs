@@ -167,6 +167,7 @@ impl Harness {
             check: None,
             // As the runtime's.
             vars: Vec::new(),
+            restart_vars: Vec::new(),
             exit: if svc == POLICY { host_exit } else { plain_exit },
         };
         self.services().add(&mut self.host, svc, spec).unwrap();
@@ -182,6 +183,7 @@ impl Harness {
             sockets: Vec::new(),
             check: Some(Box::new(check)),
             vars: Vec::new(),
+            restart_vars: Vec::new(),
             exit: plain_exit,
         };
         self.services().add(&mut self.host, svc, spec).unwrap();
@@ -200,6 +202,7 @@ impl Harness {
             sockets: vec![OwnedFd::from(listener)],
             check: None,
             vars: Vec::new(),
+            restart_vars: Vec::new(),
             exit: plain_exit,
         };
         self.services()
@@ -567,6 +570,7 @@ fn a_service_is_told_its_own_variables() {
         sockets: Vec::new(),
         check: None,
         vars: vec![("KOKE_TEST_OWN".into(), "mine".into())],
+        restart_vars: vec![("KOKE_TEST_OWN".into(), "restarted".into())],
         exit: plain_exit,
     };
     harness
@@ -593,6 +597,64 @@ fn a_service_is_told_its_own_variables() {
     assert_eq!(harness.report(own).as_deref(), Some("mine"));
     assert_eq!(harness.report(other).as_deref(), Some("unset"));
     assert_eq!(harness.report(program).as_deref(), Some("unset"));
+}
+
+/// Issue #65: only the instance that a restart someone asked for starts is told so. The first,
+/// and the ones started again after a failure, or as the process asked for it (75), are not.
+#[test]
+fn only_an_asked_for_restart_tells_its_instance_so() {
+    let mut harness = Harness::new(Mode::Wait, ClientCaps::NONE);
+    // Exits with the status in `end` once it is there.
+    let script = r#"
+        cd "$KOKEWM_TEST_CHILD_OUT"
+        printf '%s' "${KOKE_TEST_ASKED-unset}" > ".$$" && mv ".$$" "$$"
+        while ! [ -e end ]; do sleep 0.02; done
+        status=$(cat end)
+        rm end
+        exit "$status"
+    "#;
+    let spec = ServiceSpec {
+        argv: ["/bin/sh", "-c", script].map(String::from).into(),
+        restart: RestartMode::Eager,
+        link: ServiceLink::Display,
+        sockets: Vec::new(),
+        check: None,
+        vars: Vec::new(),
+        restart_vars: vec![("KOKE_TEST_ASKED".into(), "yes".into())],
+        exit: host_exit,
+    };
+    harness
+        .services()
+        .add(&mut harness.host, STARTUP, spec)
+        .unwrap();
+    let next_report = |harness: &mut Harness, before: Option<Pid>| {
+        let mut told = None;
+        harness.pump_until("the next instance did not report", |h| {
+            told = h
+                .pid(STARTUP)
+                .filter(|&pid| Some(pid) != before)
+                .and_then(|pid| Some((pid, h.report(pid)?)));
+            told.is_some()
+        });
+        told.unwrap()
+    };
+    let (mut before, told) = next_report(&mut harness, None);
+    assert_eq!(told, "unset");
+    for status in ["1", "75"] {
+        harness
+            .services()
+            .restart(&mut harness.host, STARTUP)
+            .unwrap();
+        let (asked, told) = next_report(&mut harness, Some(before));
+        assert_eq!(told, "yes");
+
+        let end = harness.out.path().join("end");
+        std::fs::write(end.with_extension("new"), status).unwrap();
+        std::fs::rename(end.with_extension("new"), &end).unwrap();
+        let (again, told) = next_report(&mut harness, Some(asked));
+        assert_eq!(told, "unset", "nobody asked for the restart after {status}");
+        before = again;
+    }
 }
 
 /// A binding's program runs once with the services' environment (the test child acts only
