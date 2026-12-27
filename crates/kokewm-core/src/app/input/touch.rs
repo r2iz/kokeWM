@@ -33,7 +33,7 @@ use self::hand::Hand;
 pub(super) use self::hand::gives_lead;
 use self::together::Together;
 use super::control::{Stage, pressed_by_touch};
-use super::mapping::{Laid, OwnScreen, Span, Why, screen_of};
+use super::mapping::{Laid, OwnScreen, Span, Why};
 use super::report::PlaceReport;
 use super::{State, micros, tablet};
 use crate::app::activation::PressKind;
@@ -115,7 +115,7 @@ pub(super) fn plugged(state: &mut State, info: &DeviceInfo) {
     let screen = Screen {
         info: info.clone(),
         settings: state.config().input.touch_settings(info),
-        own: screen_of(state, info),
+        own: OwnScreen::of_touch_screen(state, info),
     };
     state.input.touches.screens.insert(info.id, screen);
     follow_gestures(state);
@@ -203,7 +203,7 @@ pub(super) fn unplugged(state: &mut State, id: DeviceId) {
 pub(super) fn monitors_changed(state: &mut State) {
     let mut screens = std::mem::take(&mut state.input.touches.screens);
     for screen in screens.values_mut() {
-        screen.own = screen_of(state, &screen.info);
+        screen.own.look(state, &screen.info);
     }
     state.input.touches.screens = screens;
 }
@@ -319,8 +319,8 @@ fn lands(
 
 /// Whether the output at `at` shows nothing.
 fn is_dark(state: &State, at: Point<f64, GlobalLogical>) -> bool {
-    let mut dark = state.outputs.iter().filter(|(_, entry)| !entry.lit);
-    dark.any(|(_, entry)| entry.frame.logical_rect().to_f64().contains_point(at))
+    let on = state.output_at(at).and_then(|id| state.outputs.get(id));
+    on.is_some_and(|entry| !entry.lit)
 }
 
 /// Gives finger `id`, which comes down at `at`, to the client there if it takes fingers.

@@ -81,14 +81,14 @@ fn spans(mapping: &InputMapping) -> String {
         "own-model" => "its own monitor, by the model in its name",
         "own-built-in" => "its own monitor: both are parts of the machine",
         "own-maker" => "its own monitor: the only one of its maker",
-        "own-size" => "its own monitor: the only one of its size",
-        "own-off" => "its own monitor is off",
+        "own-off" => "its own monitor is off or not connected",
         "own-unknown" => "no monitor is known to be its own: set output",
         "own-ambiguous" => "more than one monitor may be its own: set output",
         "no-screen" => "it has no screen of its own",
         "likely-built-in" => "the built-in panel, for no monitor is known to be its own",
-        "only-output" => "the only output",
+        "only-output" => "the only monitor that may be its own",
         "dark" => return "nothing (its monitor is off)".into(),
+        "away" => return "nothing (its monitor is not connected)".into(),
         // A newer kokeWM's.
         other => return format!("{on} ({})", printable(other)),
     };
@@ -205,7 +205,7 @@ mod tests {
     }
 
     #[test]
-    fn a_touch_screen_whose_monitor_is_off_spans_nothing() {
+    fn a_touch_screen_whose_monitor_is_off_or_away_spans_nothing() {
         let spans = |output: Option<&str>, reason: &str| {
             let device = InputDevice {
                 mapping: Some(InputMapping {
@@ -226,8 +226,12 @@ mod tests {
             "  # spans nothing (its monitor is off)"
         );
         assert_eq!(
+            spans(None, "away"),
+            "  # spans nothing (its monitor is not connected)"
+        );
+        assert_eq!(
             spans(Some("eDP-1"), "only-output"),
-            "  # spans eDP-1 (the only output)"
+            "  # spans eDP-1 (the only monitor that may be its own)"
         );
     }
 

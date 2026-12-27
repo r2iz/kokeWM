@@ -241,6 +241,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 connector,
                 source: h.id,
                 frame,
+                lit: true,
             });
             self.runtime.state_mut().mirror_shows(id, view);
             if behind {

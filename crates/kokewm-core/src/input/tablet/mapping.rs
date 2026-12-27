@@ -6,6 +6,7 @@
 use koke_geom::{GlobalLogical, Point, Rect, Transform};
 
 use super::ToolAxes;
+use crate::input::constraint::clamp;
 
 /// How the user lays a tablet onto the desktop.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -87,7 +88,8 @@ impl Space {
     }
 
     /// Where `at` of the tablet is on the desktop: a point outside the part in use is at the
-    /// edge of what it spans. None for no point at all (a device may report anything).
+    /// edge of what it spans, whose own right and bottom edges are the next one's. None for no
+    /// point at all (a device may report anything).
     pub(crate) fn place(&self, at: [f64; 2]) -> Option<Point<f64, GlobalLogical>> {
         if !at.iter().all(|v| v.is_finite()) {
             return None;
@@ -95,10 +97,11 @@ impl Space {
         let [u, v] = self.seen(at);
         let [x, y, w, h] = self.area;
         let along = |v: f64, from: f64, size: f64| ((v - from) / size).clamp(0.0, 1.0);
-        Some(Point::new(
+        let at = Point::new(
             self.target.left() + along(u, x, w) * self.target.width(),
             self.target.top() + along(v, y, h) * self.target.height(),
-        ))
+        );
+        Some(clamp(at, &self.target))
     }
 
     /// A direction on the tablet as the user sees it.
@@ -166,8 +169,11 @@ mod tests {
         (at.x(), at.y())
     }
 
+    /// How far short of the target's right and bottom edges its last point is.
+    const SHORT: f64 = 1.0 / 256.0;
+
     fn near(a: (f64, f64), b: (f64, f64)) -> bool {
-        (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6
+        (a.0 - b.0).abs() < SHORT + 1e-6 && (a.1 - b.1).abs() < SHORT + 1e-6
     }
 
     #[test]
@@ -175,9 +181,34 @@ mod tests {
         let space = Space::new(&WHOLE, None, Transform::Normal, target());
         assert_eq!(placed(&space, [0.0, 0.0]), (100.0, 50.0));
         assert_eq!(placed(&space, [0.5, 0.5]), (900.0, 500.0));
-        assert_eq!(placed(&space, [1.0, 1.0]), (1700.0, 950.0));
+        assert_eq!(placed(&space, [1.0, 1.0]), (1700.0 - SHORT, 950.0 - SHORT));
         assert_eq!(space.place([f64::NAN, 0.5]), None);
         assert_eq!(space.place([0.5, f64::INFINITY]), None);
+    }
+
+    /// The target is half-open, as an output is: the next one begins at its right and bottom
+    /// edges.
+    #[test]
+    fn no_point_of_the_tablet_is_off_its_target() {
+        for turn in Transform::ALL {
+            for left_handed in [false, true] {
+                for area in [[0.0, 0.0, 1.0, 1.0], [0.25, 0.25, 0.5, 0.5]] {
+                    let fit = Fit {
+                        area,
+                        left_handed,
+                        ..WHOLE
+                    };
+                    let space = Space::new(&fit, None, turn, target());
+                    for x in [-0.5, 0.0, 0.5, 1.0, 1.5] {
+                        for y in [-0.5, 0.0, 0.5, 1.0, 1.5] {
+                            let at = space.place([x, y]).expect("a point");
+                            let within = target().contains_point(at);
+                            assert!(within, "{turn:?} {fit:?} ({x}, {y}): {at:?}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -190,7 +221,7 @@ mod tests {
         assert_eq!(placed(&space, [0.25, 0.5]), (100.0, 50.0));
         assert_eq!(placed(&space, [0.5, 0.75]), (900.0, 500.0));
         assert_eq!(placed(&space, [0.0, 0.0]), (100.0, 50.0));
-        assert_eq!(placed(&space, [0.9, 1.2]), (1700.0, 950.0));
+        assert_eq!(placed(&space, [0.9, 1.2]), (1700.0 - SHORT, 950.0 - SHORT));
     }
 
     #[test]
@@ -209,7 +240,7 @@ mod tests {
             assert!((across - down).abs() < 1e-6, "{size:?}: {across} {down}");
         }
         let unknown = Space::new(&fit, None, Transform::Normal, target());
-        assert_eq!(placed(&unknown, [1.0, 0.0]), (1700.0, 50.0));
+        assert_eq!(placed(&unknown, [1.0, 0.0]), (1700.0 - SHORT, 50.0));
     }
 
     #[test]
@@ -231,7 +262,7 @@ mod tests {
             ..WHOLE
         };
         let space = Space::new(&fit, None, Transform::Normal, target());
-        assert_eq!(placed(&space, [0.0, 0.0]), (1700.0, 950.0));
+        assert_eq!(placed(&space, [0.0, 0.0]), (1700.0 - SHORT, 950.0 - SHORT));
         assert_eq!(space.direction([3.0, -2.0]), [-3.0, 2.0]);
         let axes = space.turned(ToolAxes {
             pressure: Some(0.5),

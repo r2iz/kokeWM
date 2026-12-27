@@ -1784,7 +1784,7 @@
           "$ref": "#/definitions/ScreenGestures"
         },
         "output": {
-          "description": "What the screen spans: `auto` (its own monitor where kokeWM is sure which that is, else\nthe built-in panel, else the only output, else every output), `layout` (every output),\n`focused` (the output of the window with the focus), or an output by its connector's\nname (every output while it is away).",
+          "description": "What the screen spans: `auto` (its own monitor where kokeWM is sure which that is, else\nthe built-in panel, else the only monitor that may be, else every output), `layout`\n(every output), `focused` (the output of the window with the focus), or an output by its\nconnector's name. While its monitor is off or not connected, its fingers do nothing.",
           "type": "string",
           "default": "auto"
         }

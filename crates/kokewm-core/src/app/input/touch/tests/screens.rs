@@ -10,10 +10,10 @@ use crate::app::shell::heads::{HeadView, Snapshot};
 use crate::config::{Config, parse};
 use crate::input::{Integration, OutputId};
 use crate::output::configure::HeadId;
-use crate::testkit::client::IdleEvent;
+use crate::testkit::client::{IdleEvent, ShmContents};
 
 fn configure(f: &mut Fixture, text: &str) {
-    f.state_mut().use_config(parse(text).expect("valid"));
+    f.use_config(parse(text).expect("valid"));
 }
 
 /// Two outputs of 1280x800 logical pixels side by side, and `screen` on none of them yet.
@@ -94,6 +94,7 @@ fn a_touch_screen_is_on_its_own_monitor_turns_with_it_and_follows_it_to_a_mirror
         connector: own.clone(),
         source: first,
         frame: frame((1280, 1000), 120, Transform::Normal),
+        lit: true,
     };
     f.state_mut().mirror_shows(id, Some(view));
     heads[1].shown = None;
@@ -112,6 +113,7 @@ fn a_touch_screen_is_on_its_own_monitor_turns_with_it_and_follows_it_to_a_mirror
 fn a_touch_screen_of_no_known_monitor_is_likely_the_panel_or_the_only_output() {
     let mut f = Fixture::new().expect("a fixture");
     plug(&mut f, touch_screen(PANEL, "a panel"));
+    connect_monitors(&mut f);
     let only = name(&f, f.output_id());
     assert_eq!(spans(&f), (Some(only), "only-output"));
     assert_eq!(touched(&f, [0.5, 0.5]), Some((640.0, 400.0)));
@@ -132,8 +134,10 @@ fn a_touch_screen_of_no_known_monitor_is_likely_the_panel_or_the_only_output() {
     monitors(&mut f, with);
     assert_eq!(spans(&f), (Some("eDP-1".into()), "likely-built-in"));
     assert_eq!(touched(&f, [0.5, 0.5]), Some((3200.0, 400.0)));
+    // Off, it is still the panel's: nothing the fingers on it mean is elsewhere.
     f.remove_output(panel);
-    assert_eq!(spans(&f), (None, "own-unknown"), "the panel is off");
+    assert_eq!(spans(&f), (None, "dark"));
+    assert_eq!(touched(&f, [0.5, 0.5]), None);
 }
 
 /// What the user says goes before what the monitors tell, for each screen by itself.
@@ -152,8 +156,324 @@ fn a_touch_screen_is_where_its_entry_puts_it() {
     assert_eq!(spans(&f), (Some(name), "configured"));
     assert_eq!(touched(&f, [0.5, 0.5]), Some((1920.0, 400.0)));
     configure(&mut f, "[input.touch]\noutput = 'DP-99'");
-    assert_eq!(spans(&f), (None, "not-connected"));
-    assert_eq!(touched(&f, [0.5, 0.5]), Some((1280.0, 400.0)));
+    assert_eq!(spans(&f), (None, "away"));
+    assert_eq!(touched(&f, [0.5, 0.5]), None);
+}
+
+/// Touches the middle of the screen, where a window of `client`'s is on every output: whether
+/// anything came of it.
+fn does_something(f: &mut Fixture, client: &mut TestClient) -> bool {
+    told(f, client);
+    let mut hand = Hand::new(PANEL);
+    let middle = [0.5, 0.5];
+    hand.does(f, &[(0, FingerAction::Down(middle))]);
+    hand.does(f, &[(0, FingerAction::Motion([0.51, 0.5]))]);
+    hand.up(f, 0);
+    assert_at_rest(f);
+    told(f, client) != (vec![], vec![])
+}
+
+/// A window of `client`'s in the middle of the output at `x`.
+fn in_the_middle(f: &mut Fixture, client: &mut TestClient, x: f64) {
+    f.map_toplevel(client).expect("a window");
+    let id = *window_ids(f).last().expect("a window");
+    place_window(f, id, x + 620.0, 380.0);
+}
+
+/// The picture under the fingers is not there: what they do is for nobody, whatever other
+/// outputs show, for a client that takes the fingers and for one that does not.
+#[test]
+fn a_screen_whose_output_is_not_connected_works_nothing() {
+    for takes_fingers in [true, false] {
+        let mut f = two(touch_screen(PANEL, "a panel"));
+        let [first, second] = f.output_ids()[..] else {
+            panic!("two outputs");
+        };
+        connect_monitors(&mut f);
+        let mut client = f.connect().expect("a client");
+        f.roundtrip(&mut client).expect("a roundtrip");
+        if takes_fingers {
+            client.take_touch().expect("the fingers");
+        }
+        in_the_middle(&mut f, &mut client, 0.0);
+        in_the_middle(&mut f, &mut client, 1280.0);
+        in_the_middle(&mut f, &mut client, 640.0);
+        let own = name(&f, second);
+        configure(&mut f, &format!("[input.touch]\noutput = '{own}'"));
+        assert!(does_something(&mut f, &mut client));
+
+        // Its video is unplugged, its USB is not.
+        f.remove_output(second);
+        connect_monitors(&mut f);
+        assert_eq!(spans(&f), (None, "away"));
+        assert!(!does_something(&mut f, &mut client));
+        // Connected, but not driven.
+        let mut heads = heads(&f);
+        let mut off = heads[0].clone();
+        off.identity.connector = own.clone();
+        off.shown = None;
+        heads.push(off);
+        monitors(&mut f, heads);
+        assert_eq!(spans(&f), (None, "dark"));
+        assert!(!does_something(&mut f, &mut client));
+
+        let frame = f.state().output_frame(first).expect("a frame");
+        let again = OutputFrame::new(
+            Point::new(1280, 0),
+            frame.mode_size(),
+            frame.scale(),
+            Transform::Normal,
+        );
+        f.plug_output(&own, again.expect("a frame"), HeadId(9));
+        connect_monitors(&mut f);
+        assert_eq!(spans(&f), (Some(own), "configured"), "back");
+        assert!(does_something(&mut f, &mut client));
+    }
+}
+
+#[test]
+fn a_screen_whose_output_is_not_connected_works_no_agents_panel() {
+    let (mut f, _client, _) = with_panel();
+    let peer = f.state_mut().agent_connect(200).expect("an agent");
+    let id = window_ids(&f)[0];
+    let scope = crate::app::agent::Scope::Window(id);
+    f.state_mut().agent_propose(peer, scope).expect("asked");
+    let output = f.output_id();
+    let state = f.state_mut();
+    assert!(!state.agent_panels(output).is_empty());
+    let shown = crate::output::FrameId(state.agent_revision());
+    state.agent_submitted(output, shown);
+    state.agent_shown(output, shown);
+    let points = (0..200).flat_map(|y| (0..320).map(move |x| (x, y)));
+    let buttons: Vec<_> = points
+        .map(|(x, y)| Point::new(f64::from(x) * 4.0 + 1.0, f64::from(y) * 4.0 + 1.0))
+        .filter(|at| f.state().agent_button_at(*at).is_some())
+        .collect();
+    assert!(!buttons.is_empty());
+    configure(&mut f, "[input.touch]\noutput = 'DP-99'");
+    let revision = f.state().agent_revision();
+    let mut hand = Hand::new(PANEL);
+    for at in buttons {
+        hand.down(&mut f, 0, at.x(), at.y());
+        hand.up(&mut f, 0);
+    }
+    assert_eq!(f.state().agent_revision(), revision, "nothing was decided");
+    assert_at_rest(&f);
+}
+
+/// The monitor under the fingers, found by itself, is unplugged and its USB is not: no other
+/// becomes its own, however alike.
+#[test]
+fn a_screen_whose_monitor_went_takes_no_other_for_its_own() {
+    let size = [294.0, 165.0];
+    let external = DeviceInfo {
+        size_mm: Some(size),
+        integration: Integration::External,
+        ..touch_screen(PANEL, "a touch controller")
+    };
+    let like = |view: &mut HeadView, make: &str, model: &str, serial: &str| {
+        view.identity.make = make.into();
+        view.identity.model = model.into();
+        view.identity.serial = serial.into();
+        view.physical_mm = (294, 165);
+    };
+    // Its own, by its size alone, then beside one that is alike.
+    let mut f = two(external.clone());
+    let mut client = f.connect().expect("a client");
+    in_the_middle(&mut f, &mut client, 0.0);
+    let mut both = heads(&f);
+    like(&mut both[0], "AUS", "MB13", "1");
+    like(&mut both[1], "ILI", "Touch 13", "2");
+    let own = both[1].identity.connector.clone();
+    let mut alone = both.clone();
+    alone[0].physical_mm = (597, 336);
+    monitors(&mut f, alone);
+    assert_eq!(spans(&f), (Some(own.clone()), "only-output"));
+    monitors(&mut f, both.clone());
+    assert_eq!(spans(&f), (None, "own-unknown"), "either may be");
+    let second = f.output_ids()[1];
+    f.remove_output(second);
+    monitors(&mut f, both[..1].to_vec());
+    assert_eq!(spans(&f), (None, "away"));
+    assert!(!does_something(&mut f, &mut client));
+
+    // Moved to another connector, it is the same monitor.
+    let mut moved = both[1].clone();
+    moved.identity.connector = both[0].identity.connector.clone();
+    monitors(&mut f, vec![moved]);
+    let connector = both[0].identity.connector.clone();
+    assert_eq!(spans(&f), (Some(connector), "only-output"));
+    assert!(does_something(&mut f, &mut client));
+
+    // Only the laptop's own panel is there: what is plugged in is not under it.
+    let mut f = Fixture::new().expect("a fixture");
+    let mut client = f.connect().expect("a client");
+    in_the_middle(&mut f, &mut client, 0.0);
+    let mut laptop = heads(&f);
+    laptop[0].identity.connector = "eDP-1".into();
+    monitors(&mut f, laptop);
+    plug(&mut f, external);
+    assert_eq!(spans(&f), (None, "away"));
+    assert!(!does_something(&mut f, &mut client));
+}
+
+/// A mirror goes dark with what it shows, and keeps its place in the table.
+#[test]
+fn a_screen_on_a_mirror_that_is_dark_works_nothing() {
+    let mut f = Fixture::new().expect("a fixture");
+    plug(&mut f, touch_screen(PANEL, "a panel"));
+    let mut client = f.connect().expect("a client");
+    in_the_middle(&mut f, &mut client, 0.0);
+    let id = f.state_mut().reserve_output_id();
+    let view = MirrorView {
+        connector: "DP-9".into(),
+        source: f.output_id(),
+        frame: frame((1280, 800), 120, Transform::Normal),
+        lit: true,
+    };
+    f.state_mut().set_mirror_lit(id, true);
+    f.state_mut().mirror_shows(id, Some(view));
+    let mut both = heads(&f);
+    let mut mirror = both[0].clone();
+    mirror.identity.connector = "DP-9".into();
+    mirror.shown = None;
+    both.push(mirror);
+    monitors(&mut f, both);
+    configure(&mut f, "[input.touch]\noutput = 'DP-9'");
+    assert_eq!(spans(&f), (Some("DP-9".into()), "configured"));
+    assert!(does_something(&mut f, &mut client));
+    f.state_mut().set_mirror_lit(id, false);
+    assert_eq!(spans(&f), (None, "dark"));
+    assert!(!does_something(&mut f, &mut client));
+    f.state_mut().set_mirror_lit(id, true);
+    assert!(does_something(&mut f, &mut client));
+}
+
+/// The glass ends where the output does: the last of it is the output's, whatever is beside
+/// it, lit or not, however the screen is laid on it.
+#[test]
+fn a_finger_at_the_edge_of_its_output_is_on_it() {
+    // Beside each other, and one above the other: the second begins where the first ends.
+    for (beside, edges) in [
+        ((1280, 0), [[1.0, 0.5], [1.2, 0.5]]),
+        ((0, 800), [[0.5, 1.0], [0.5, 1.2]]),
+    ] {
+        for (lit, mirrored) in [(true, false), (false, false), (true, true)] {
+            let what = format!("{beside:?}, lit: {lit}, mirrored: {mirrored}");
+            let mut f = two(touch_screen(PANEL, "a panel"));
+            let [first, second] = f.output_ids()[..] else {
+                panic!("two outputs");
+            };
+            let at = |(x, y)| {
+                let size = Size::new(1280, 800).expect("a mode");
+                let origin = Point::new(x, y);
+                let frame = OutputFrame::new(origin, size, Scale120::ONE, Transform::Normal);
+                frame.expect("a frame")
+            };
+            f.change_outputs(&[(first, at((0, 0))), (second, at(beside))]);
+            connect_monitors(&mut f);
+            let mut own = f.connect().expect("a client");
+            let mut others = f.connect().expect("a client");
+            for (client, (x, y)) in [(&mut own, (0, 0)), (&mut others, beside)] {
+                f.roundtrip(client).expect("a roundtrip");
+                client.take_touch().expect("the fingers");
+                let contents = ShmContents::White {
+                    width: 1280,
+                    height: 800,
+                };
+                let window = f.map_toplevel_with(client, contents, |_, _| Ok(()));
+                window.expect("a window");
+                let id = *window_ids(&f).last().expect("a window");
+                place_window(&mut f, id, f64::from(x), f64::from(y));
+                told(&mut f, client);
+            }
+            told(&mut f, &mut own);
+            let mut output = name(&f, first);
+            if mirrored {
+                // Black above and below, or beside it.
+                let id = f.state_mut().reserve_output_id();
+                let size = if beside.0 == 0 {
+                    (1280, 1000)
+                } else {
+                    (1600, 800)
+                };
+                let view = MirrorView {
+                    connector: "DP-9".into(),
+                    source: first,
+                    frame: frame(size, 120, Transform::Normal),
+                    lit: true,
+                };
+                f.state_mut().mirror_shows(id, Some(view));
+                output = "DP-9".into();
+            }
+            configure(&mut f, &format!("[input.touch]\noutput = '{output}'"));
+            f.state_mut().set_output_lit(second, lit);
+            for edge in edges {
+                let mut hand = Hand::new(PANEL);
+                hand.does(&mut f, &[(0, FingerAction::Down(edge))]);
+                hand.up(&mut f, 0);
+                let said = fingers(&mut f, &mut own);
+                assert!(matches!(said[0], TouchSaid::Down(..)), "{what} {said:?}");
+                assert_eq!(told(&mut f, &mut others), (vec![], vec![]), "{what}");
+            }
+        }
+    }
+}
+
+/// A finger beside a window's edge takes the edge, but not that of a window on the output
+/// beside its own.
+#[test]
+fn a_finger_takes_no_edge_on_another_output() {
+    use crate::testkit::client::DecorationMode;
+    let mut f = two(touch_screen(PANEL, "a panel"));
+    connect_monitors(&mut f);
+    let first = name(&f, f.output_ids()[0]);
+    configure(&mut f, &format!("[input.touch]\noutput = '{first}'"));
+    let mut client = f.connect().expect("a client");
+    let window = client.create_toplevel_without_commit().expect("a toplevel");
+    client
+        .decorate(window, Some(DecorationMode::Server))
+        .expect("a decoration");
+    client.commit(window).expect("committed");
+    f.roundtrip(&mut client).expect("a roundtrip");
+    client.ack_configure_and_attach(window).expect("mapped");
+    f.roundtrip(&mut client).expect("a roundtrip");
+    let id = window_ids(&f)[0];
+    let takes = |f: &mut Fixture, x: f64| {
+        // The frame's left edge is at `x`.
+        let shown = f.state().shown_frame(id).expect("a frame");
+        let at = f.state().windows.rect(id).expect("a window").origin();
+        place_window(f, id, at.x() + x - shown.left(), 300.0);
+        let mut hand = Hand::new(PANEL);
+        hand.down(f, 0, x - 6.0, 320.0);
+        let takes = f.state().interactive.is_active();
+        hand.up(f, 0);
+        takes
+    };
+    assert!(takes(&mut f, 1200.0), "beside a window on its own");
+    assert!(!takes(&mut f, 1280.0), "beside one on the next");
+}
+
+/// A monitor that only tells another size than before is looked at again, once.
+#[test]
+fn a_monitor_that_tells_another_size_is_looked_at_again() {
+    let mut f = two(DeviceInfo {
+        size_mm: Some([344.0, 194.0]),
+        ..cintiq()
+    });
+    let mut heads = heads(&f);
+    heads[1].identity.make = "WAC".into();
+    heads[1].physical_mm = (344, 194);
+    let own = heads[1].identity.connector.clone();
+    monitors(&mut f, heads.clone());
+    assert_eq!(spans(&f), (Some(own.clone()), "own-maker"));
+    heads[1].physical_mm = (522, 294);
+    monitors(&mut f, heads.clone());
+    assert_eq!(spans(&f), (None, "own-unknown"), "far from its size");
+    assert_eq!(f.state().heads.connected(), &heads[..], "taken in");
+    heads[1].physical_mm = (0, 0);
+    monitors(&mut f, heads);
+    assert_eq!(spans(&f), (Some(own), "own-maker"));
 }
 
 #[test]
@@ -180,7 +500,7 @@ fn a_reload_moves_no_finger_and_takes_back_those_on_a_screen_out_of_use() {
     assert_eq!(fingers(&mut f, &mut client), []);
     assert_at_rest(&f);
 
-    f.state_mut().use_config(Config::default());
+    f.use_config(Config::default());
     assert!(offers_touch(&mut f, &mut client));
     f.roundtrip(&mut client).expect("a roundtrip");
     hand.down(&mut f, 0, 10.0, 10.0);

@@ -98,9 +98,10 @@
 #buttons = ["right", "middle", "back"]
 
 ## The touch screens: whether their fingers are used, and what they span ("auto" (its own
-## monitor, if kokeWM is sure which that is; else the built-in panel, else the only output,
-## else every output), "layout", "focused" or an output's name, as for the tablets). Swipes and
-## pinches of three fingers and more do what [input.touch.gestures] says, in the words of
+## monitor, if kokeWM is sure which that is; else the built-in panel, else the only monitor
+## that may be, else every output), "layout", "focused" or an output's name, as for the
+## tablets, but the fingers do nothing while that is off or not connected). Swipes and pinches
+## of three fingers and more do what [input.touch.gestures] says, in the words of
 ## [input.gestures]; by default they are the application's:
 ##   [input.touch.gestures]
 ##   bindings = [

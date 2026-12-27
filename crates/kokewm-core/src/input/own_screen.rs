@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Which monitor is a device's own picture (ADR-049): a pen display or a touch screen says
-//! nothing of its monitor, but its name, its maker and its size do. A device is given a
-//! monitor only when one alone can be meant; a wrong guess is worse than none.
+//! nothing of its monitor, but its name, its maker and its place in the machine do. A device is
+//! given a monitor only when one alone can be meant; a wrong guess is worse than none.
 //!
 //! What contradicts a monitor counts before what speaks for it: a laptop's own digitizer is
-//! never on an external monitor, nor a 13-inch pen display on a 27-inch monitor.
+//! never on an external monitor, nor a 13-inch pen display on a 27-inch monitor. A size only
+//! contradicts: monitors of all makers share sizes, and the device's own may be the one that is
+//! not connected.
+//!
+//! Fingers are never meant for every output: where no monitor is known to be theirs, there is
+//! a likely one ([`likely_screen`]).
 
 use super::{DeviceInfo, Integration};
 
@@ -23,8 +28,10 @@ pub(crate) struct Monitor<'a> {
 /// What shows that a monitor is a device's own, the surest last.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Evidence {
-    /// It is the only one of the device's size.
-    Size,
+    /// It is the only one that nothing contradicts: likely, for fingers.
+    Only,
+    /// It is the panel of the machine, of which the device may be a part: likely, for fingers.
+    Panel,
     /// Both are of one maker that makes displays for its own devices alone.
     Maker,
     /// Both are parts of the machine.
@@ -40,6 +47,8 @@ pub(crate) enum Unsure {
     NoneKnown,
     /// More than one may be.
     Several,
+    /// It is one that is not connected.
+    Away,
 }
 
 /// Which of `monitors` is the picture under `device`, and what shows it.
@@ -52,17 +61,44 @@ pub(crate) fn own_screen(
         .collect();
     let surest = seen.iter().filter_map(|(_, sign)| sign.shows()).max();
     let Some(surest) = surest else {
-        return Err(Unsure::NoneKnown);
+        // Plugged into a laptop that shows on its own panel alone.
+        let away = device.integration == Integration::External
+            && !monitors.is_empty()
+            && monitors.iter().all(|monitor| monitor.built_in);
+        return Err(if away {
+            Unsure::Away
+        } else {
+            Unsure::NoneKnown
+        });
     };
     let mut own = seen.iter().filter(|(_, sign)| sign.shows() == Some(surest));
     let (Some(&(at, _)), None) = (own.next(), own.next()) else {
         return Err(Unsure::Several);
     };
-    // A size tells nothing beside a monitor that may be of that size too.
-    if surest == Evidence::Size && seen.iter().any(|(_, sign)| *sign == Sign::Open) {
+    // The digitizer in a laptop is of the same maker, and on none of its monitors.
+    if surest == Evidence::Maker && seen.iter().any(|(_, sign)| *sign == Sign::Open) {
         return Err(Unsure::Several);
     }
     Ok((at, surest))
+}
+
+/// Which of `monitors` a touch screen is likely on that [`own_screen`] knows none of, and why.
+pub(crate) fn likely_screen(
+    device: &DeviceInfo,
+    monitors: &[Monitor<'_>],
+) -> Option<(usize, Evidence)> {
+    let the_only = |is: &dyn Fn(&Monitor<'_>) -> bool| {
+        let mut those = (monitors.iter().enumerate()).filter(|(_, monitor)| is(monitor));
+        let (at, _) = those.next()?;
+        those.next().is_none().then_some(at)
+    };
+    let panel = the_only(&|monitor| monitor.built_in)
+        .filter(|_| device.integration != Integration::External)
+        .map(|at| (at, Evidence::Panel));
+    panel.or_else(|| {
+        let at = the_only(&|monitor| sign(device, monitor) != Sign::Not)?;
+        Some((at, Evidence::Only))
+    })
 }
 
 /// What a monitor's facts say of its being a device's own.
@@ -91,8 +127,8 @@ fn sign(device: &DeviceInfo, monitor: &Monitor<'_>) -> Sign {
         Integration::Unknown => false,
     };
     let makers = Makers::of(device, monitor);
-    let sizes = Sizes::of(device.size_mm, monitor.size_mm);
-    if elsewhere || makers == Makers::Differ || sizes == Sizes::Differ {
+    let far = sizes_are_far_apart(device.size_mm, monitor.size_mm);
+    if elsewhere || makers == Makers::Differ || far {
         Sign::Not
     } else if has_model(device.name.as_str(), monitor.model) {
         Sign::Shows(Evidence::Model)
@@ -100,8 +136,6 @@ fn sign(device: &DeviceInfo, monitor: &Monitor<'_>) -> Sign {
         Sign::Shows(Evidence::BuiltIn)
     } else if makers == Makers::Same {
         Sign::Shows(Evidence::Maker)
-    } else if sizes == Sizes::Same && device.integration == Integration::External {
-        Sign::Shows(Evidence::Size)
     } else {
         Sign::Open
     }
@@ -152,43 +186,23 @@ impl Makers {
     }
 }
 
-/// Whether two areas are one, by their sides in millimetres.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum Sizes {
-    /// One is not told, or they are neither alike nor far apart.
-    Unknown,
-    Same,
-    Differ,
-}
-
-impl Sizes {
-    /// An EDID may round to centimetres.
-    const ROUNDED_MM: f64 = 5.0;
-    const ALIKE: f64 = 0.01;
-    /// Beyond what a rounding or a digitizer wider than its picture makes.
+/// Whether two areas, of sides in millimetres, are not one: far beyond what an EDID that rounds
+/// to centimetres or a digitizer wider than its picture makes. Not if one is not told.
+fn sizes_are_far_apart(device: Option<[f64; 2]>, monitor: [f64; 2]) -> bool {
     const APART: f64 = 0.2;
-
-    fn of(device: Option<[f64; 2]>, monitor: [f64; 2]) -> Self {
-        let told = |[w, h]: [f64; 2]| {
-            (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then(|| [w.max(h), w.min(h)])
-        };
-        let (Some(device), Some(monitor)) = (device.and_then(told), told(monitor)) else {
-            return Self::Unknown;
-        };
-        let sides = || device.into_iter().zip(monitor);
-        if sides().any(|(a, b)| (a - b).abs() > Self::APART * a.max(b)) {
-            Self::Differ
-        } else if sides().all(|(a, b)| (a - b).abs() <= Self::ROUNDED_MM + Self::ALIKE * b) {
-            Self::Same
-        } else {
-            Self::Unknown
-        }
-    }
+    let told = |[w, h]: [f64; 2]| {
+        (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then(|| [w.max(h), w.min(h)])
+    };
+    let (Some(device), Some(monitor)) = (device.and_then(told), told(monitor)) else {
+        return false;
+    };
+    let mut sides = device.into_iter().zip(monitor);
+    sides.any(|(a, b)| (a - b).abs() > APART * a.max(b))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Evidence, Monitor, Unsure, own_screen};
+    use super::{Evidence, Monitor, Unsure, likely_screen, own_screen};
     use crate::input::{DeviceId, DeviceInfo, Integration};
 
     const CINTIQ_16: [f64; 2] = [344.2, 193.6];
@@ -247,6 +261,14 @@ mod tests {
 
     const DESK: [f64; 2] = [597.0, 336.0];
 
+    /// `device`, which does not tell whether it is a part of the machine.
+    fn unsaid(device: DeviceInfo) -> DeviceInfo {
+        DeviceInfo {
+            integration: Integration::Unknown,
+            ..device
+        }
+    }
+
     #[test]
     fn one_monitor_that_alone_can_be_meant_is_the_devices_own() {
         let dell = || monitor("DEL", "DELL U2720Q", DESK);
@@ -273,25 +295,20 @@ mod tests {
                 (0, Evidence::Maker),
             ),
             (
-                "the only one of its size, rounded to centimetres",
-                huion(),
-                vec![dell(), monitor("HAT", "Kamvas", [290.0, 170.0])],
-                (1, Evidence::Size),
+                "the maker's only one, beside the panel of the laptop it is plugged into",
+                cintiq(),
+                vec![panel("LGD", CINTIQ_16), monitor("WAC", "0x3A5B", CINTIQ_16)],
+                (1, Evidence::Maker),
             ),
             (
-                "turned in its EDID",
-                huion(),
-                vec![dell(), monitor("HAT", "Kamvas", [165.0, 294.0])],
-                (1, Evidence::Size),
-            ),
-            (
-                "of its size, but the laptop's own",
-                huion(),
+                "the maker's only one, for a device that may be in the laptop but is not of \
+                 its panel's size",
+                unsaid(cintiq()),
                 vec![
-                    panel("LGD", [294.0, 165.0]),
-                    monitor("HAT", "Kamvas", [294.0, 165.0]),
+                    panel("LGD", [256.0, 160.0]),
+                    monitor("WAC", "0x3A5B", CINTIQ_16),
                 ],
-                (1, Evidence::Size),
+                (1, Evidence::Maker),
             ),
             (
                 "both in the laptop, whoever made the panel",
@@ -319,10 +336,6 @@ mod tests {
     #[test]
     fn a_device_without_one_monitor_of_its_own_is_given_none() {
         let dell = || monitor("DEL", "DELL U2720Q", DESK);
-        let unsaid = |device: DeviceInfo| DeviceInfo {
-            integration: Integration::Unknown,
-            ..device
-        };
         for (what, device, monitors, why) in [
             ("no monitor", cintiq(), vec![], Unsure::NoneKnown),
             (
@@ -353,34 +366,34 @@ mod tests {
                 Unsure::Several,
             ),
             (
-                "two of its size",
+                "its size alone, which other monitors have too: its own may be unplugged",
                 huion(),
-                vec![
-                    monitor("HAT", "Kamvas", [294.0, 165.0]),
-                    monitor("AUS", "MB13", [294.0, 165.0]),
-                ],
-                Unsure::Several,
-            ),
-            (
-                "one of its size beside one that tells none",
-                huion(),
-                vec![
-                    monitor("HAT", "Kamvas", [294.0, 165.0]),
-                    monitor("", "", [294.0, 0.0]),
-                ],
-                Unsure::Several,
-            ),
-            (
-                "a size alone, of a device that may be in the laptop",
-                unsaid(huion()),
-                vec![monitor("HAT", "Kamvas", [294.0, 165.0])],
+                vec![dell(), monitor("AUS", "MB13", [294.0, 165.0])],
                 Unsure::NoneKnown,
+            ),
+            (
+                "its maker's, for a device that may be the laptop's: its panel is of that size",
+                unsaid(digitizer()),
+                vec![
+                    panel("LGD", [286.0, 179.0]),
+                    monitor("WAC", "Cintiq 13", [294.0, 165.0]),
+                ],
+                Unsure::Several,
+            ),
+            (
+                "its maker's, for a device that may be the laptop's, whose panel tells no size",
+                unsaid(digitizer()),
+                vec![
+                    panel("LGD", [0.0, 0.0]),
+                    monitor("WAC", "Cintiq 13", [294.0, 165.0]),
+                ],
+                Unsure::Several,
             ),
             (
                 "the laptop's panel, for a device plugged into it",
                 huion(),
                 vec![panel("LGD", [294.0, 165.0])],
-                Unsure::NoneKnown,
+                Unsure::Away,
             ),
             (
                 "an external monitor, for a digitizer in the laptop with its panel gone",
@@ -396,6 +409,62 @@ mod tests {
             ),
         ] {
             assert_eq!(own_screen(&device, &monitors), Err(why), "{what}");
+        }
+    }
+
+    #[test]
+    fn fingers_are_likely_on_the_panel_or_the_only_monitor_they_can_be_on() {
+        let dell = || monitor("DEL", "DELL U2720Q", DESK);
+        let kamvas = || monitor("HAT", "Kamvas", [294.0, 165.0]);
+        let mb13 = || monitor("AUS", "MB13", [294.0, 165.0]);
+        let lgd = || panel("LGD", [294.0, 165.0]);
+        for (what, device, monitors, likely) in [
+            (
+                "the panel, for one that may be the laptop's",
+                unsaid(huion()),
+                vec![dell(), lgd()],
+                Some((1, Evidence::Panel)),
+            ),
+            (
+                "the only monitor",
+                unsaid(huion()),
+                vec![kamvas()],
+                Some((0, Evidence::Only)),
+            ),
+            (
+                "the only one of about its size",
+                huion(),
+                vec![dell(), lgd(), kamvas()],
+                Some((2, Evidence::Only)),
+            ),
+            ("two of its size", huion(), vec![kamvas(), mb13()], None),
+            (
+                "one of its size beside one that tells none",
+                huion(),
+                vec![kamvas(), monitor("", "", [294.0, 0.0])],
+                None,
+            ),
+            (
+                "none of its size",
+                huion(),
+                vec![dell(), monitor("DEL", "DELL U2720Q", DESK)],
+                None,
+            ),
+            (
+                "never the panel, for one plugged into the laptop",
+                huion(),
+                vec![lgd()],
+                None,
+            ),
+            (
+                "a laptop with two panels",
+                unsaid(huion()),
+                vec![lgd(), lgd()],
+                None,
+            ),
+            ("no monitor", huion(), vec![], None),
+        ] {
+            assert_eq!(likely_screen(&device, &monitors), likely, "{what}");
         }
     }
 

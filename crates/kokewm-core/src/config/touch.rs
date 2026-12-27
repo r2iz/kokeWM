@@ -26,9 +26,9 @@ pub(super) struct Settings {
     /// Use the fingers on the screen.
     enabled: bool,
     /// What the screen spans: `auto` (its own monitor where kokeWM is sure which that is, else
-    /// the built-in panel, else the only output, else every output), `layout` (every output),
-    /// `focused` (the output of the window with the focus), or an output by its connector's
-    /// name (every output while it is away).
+    /// the built-in panel, else the only monitor that may be, else every output), `layout`
+    /// (every output), `focused` (the output of the window with the focus), or an output by its
+    /// connector's name. While its monitor is off or not connected, its fingers do nothing.
     output: String,
     #[serde(deserialize_with = "wire::table")]
     gestures: ScreenSettings,

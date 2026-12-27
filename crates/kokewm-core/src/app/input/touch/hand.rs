@@ -551,8 +551,8 @@ fn focus_there(state: &mut State, at: At) {
     }
 }
 
-/// Where the edge is that a finger at `at` beside a window takes to resize it, if nothing but
-/// the desktop's background is there.
+/// Where the edge is that a finger at `at` beside a window takes to resize it, if it is on the
+/// same output and nothing but the desktop's background is at the finger.
 fn near_edge(state: &State, at: At) -> Option<At> {
     let behind = [SceneLayer::Bottom, SceneLayer::Background];
     let desktop = match state.hit(at) {
@@ -565,6 +565,7 @@ fn near_edge(state: &State, at: At) -> Option<At> {
     if !desktop {
         return None;
     }
+    let output = state.output_at(at)?;
     state.windows.shown().find_map(|(id, ..)| {
         if state.window_projection(id).is_some() {
             return None;
@@ -575,7 +576,8 @@ fn near_edge(state: &State, at: At) -> Option<At> {
             inside(at.x(), frame.left(), frame.right()),
             inside(at.y(), frame.top(), frame.bottom()),
         );
-        let near = (at.x() - edge.x()).hypot(at.y() - edge.y()) <= EDGE_REACH;
+        let near = (at.x() - edge.x()).hypot(at.y() - edge.y()) <= EDGE_REACH
+            && state.output_at(edge) == Some(output);
         let takes =
             || matches!(state.hit(edge), Some(Hit::Decoration(of, Part::Edge(_))) if of == id);
         (near && takes()).then_some(edge)

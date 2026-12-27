@@ -44,7 +44,7 @@ use smithay::utils::{SERIAL_COUNTER, Serial};
 pub(super) use self::grab::ToolGrab;
 use self::tool::{Down, Near, Place, Tool, axis_frame, send_contact, send_leave};
 use super::control::{self, Stage};
-use super::mapping::{Laid, OwnScreen, Span, Why, screen_of};
+use super::mapping::{Laid, OwnScreen, Span, Why};
 use super::report::PlaceReport;
 use super::{Origin, State, TOOLS, micros, pointer, touch};
 use crate::app::activation::PressKind;
@@ -172,7 +172,7 @@ pub(super) fn plugged(state: &mut State, info: &DeviceInfo) {
     let plugged = Plugged {
         info: info.clone(),
         settings: state.config().input.tablet_settings(info),
-        screen: screen_of(state, info),
+        screen: OwnScreen::of_tablet(state, info),
         descriptor,
         handle,
     };
@@ -199,7 +199,7 @@ pub(super) fn follow_config(state: &mut State) -> bool {
 pub(super) fn monitors_changed(state: &mut State) {
     let mut plugged = std::mem::take(&mut state.input.tablets.plugged);
     for tablet in plugged.values_mut() {
-        tablet.screen = screen_of(state, &tablet.info);
+        tablet.screen.look(state, &tablet.info);
     }
     state.input.tablets.plugged = plugged;
 }

@@ -97,17 +97,22 @@ impl ServedHeads {
         }
     }
 
-    /// The connected heads as the clients were told them last.
+    /// The connected heads as they were last.
     pub(crate) fn connected(&self) -> &[HeadView] {
         self.told.heads()
     }
 
-    /// Tells the clients `now`: the changes from what they were told, then `done` with the
-    /// next serial; nothing when nothing changed. Whether something had.
+    /// The heads are `now`: the clients are told the changes from before, then `done` with the
+    /// next serial; nothing when nothing changed that the protocol tells of a head it has (a
+    /// monitor's size is not). Whether anything had.
     fn tell(&mut self, now: Snapshot) -> bool {
-        let changes = Snapshot::diff(&self.told, &now);
-        if changes.is_empty() {
+        if self.told == now {
             return false;
+        }
+        let changes = Snapshot::diff(&self.told, &now);
+        self.told = now;
+        if changes.is_empty() {
+            return true;
         }
         let protocol = &mut self.protocol;
         for change in changes {
@@ -128,7 +133,6 @@ impl ServedHeads {
         }
         self.serial = self.serial.next();
         protocol.done(self.serial.0);
-        self.told = now;
         true
     }
 }
