@@ -180,7 +180,7 @@ fn a_ramp_left_by_a_covered_panel_is_no_matter_of_the_head_that_has_its_crtc_now
         connected: false,
         ..on_the_panels_crtc()
     };
-    let (mut s, mut client, crtc) = with_a_ramp_left(&dir, vec![other]);
+    let (mut s, _client, crtc) = with_a_ramp_left(&dir, vec![other]);
     s.app.kms.set_connected(OTHER.0, true);
     s.udev.connectors_changed();
     s.until_app("the other is lit", |s| s.heads_on().contains(&OTHER));
