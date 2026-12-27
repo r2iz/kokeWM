@@ -95,6 +95,7 @@ mod toplevel_drag;
 #[cfg(test)]
 mod toplevel_hints;
 mod toplevel_list;
+mod touch;
 mod virtual_keyboard;
 mod virtual_pointer;
 mod workspace;
@@ -151,6 +152,7 @@ pub use timing::{ClientFeedback, FeedbackEvent, PresentedFeedback};
 #[cfg(test)]
 pub(crate) use toplevel_drag::ClientToplevelDrag;
 pub use toplevel_list::ForeignToplevel;
+pub use touch::TouchSaid;
 pub use workspace::{
     CAN_ACTIVATE, ClientWorkspaces, ToldGroup, ToldWorkspace, WORKSPACE_ACTIVE, WorkspaceEvent,
 };
@@ -487,6 +489,8 @@ struct Events {
     gestures: gestures::ClientGestures,
     /// The drawing tablets and what their tools did.
     tablets: tablet::ClientTablets,
+    /// What the fingers did.
+    touch: touch::ClientTouch,
     /// The session lock and its surfaces.
     lock: lock::LockObjects,
     /// The layer shell and the layer surfaces.

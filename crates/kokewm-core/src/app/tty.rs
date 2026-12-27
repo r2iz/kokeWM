@@ -56,6 +56,7 @@ mod callbacks;
 mod changes;
 pub(crate) mod color;
 mod corrections;
+mod devices;
 mod fd_retry;
 pub(crate) mod hdr;
 pub(crate) mod hdr_toggle;
@@ -64,8 +65,10 @@ mod heads_change;
 pub(crate) mod hotplug;
 mod input;
 pub(crate) mod kms_order;
+mod last_lit;
 mod late_events;
 mod leases;
+mod lid;
 mod mirror;
 pub(crate) mod outputs;
 mod power;
@@ -180,8 +183,10 @@ use heads::{ChainMaker, DeviceChains, DrivenHeads, HeadsSetup};
 use hotplug::{HeadScanner, HotplugParts, SessionWants, TtyHotplug};
 use input::TtyInput;
 use kms_order::{Admission, KmsOp, KmsOrder, OrderedColor};
+use last_lit::{LastLit, LeftOff};
 use late_events::VblankTime;
 use leases::{LeaseRules, Leases, shows_desktop};
+use lid::Lid;
 use outputs::configuration::OnRefusedTest;
 use outputs::{HeadFacts, KnownMonitors, TtyHeads};
 use power::HeadPower;
@@ -240,6 +245,8 @@ pub(crate) struct TtyApp<C: ScanoutChain, K: KmsSession + ConnectorColors, V: Vt
     desired: DesiredOutputs,
     /// What the heads show: the configuration last carried out.
     shown: DesiredOutputs,
+    last_lit: LastLit,
+    lid: Lid,
     /// The retries of a configuration that left heads off for now (`fd_retry`).
     fd_retry: FdRetry,
     /// Wakes the loop when that configuration is tried again.
@@ -438,7 +445,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             .state_mut()
             .start_last_good(cfg.dirs.state.as_deref());
         let started = runtime.now();
-        let input = TtyInput::new(&handle, runtime.state().config().input.devices());
+        let input = TtyInput::new(&handle, runtime.state().config().input.clone());
         runtime.insert_display_source(&handle, |app| &mut app.runtime)?;
         runtime.insert_ui_wakes(&handle)?;
         runtime.insert_screenshot_wake(&handle)?;
@@ -518,6 +525,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             hotplug_timer: DeadlineTimer::new(handle.clone(), Self::on_hotplug_timer),
             desired: desired.clone(),
             shown: DesiredOutputs::default(),
+            last_lit: LastLit::default(),
+            lid: Lid::default(),
             fd_retry: FdRetry::default(),
             fd_retry_timer: DeadlineTimer::new(handle.clone(), Self::on_fd_retry_timer),
             make_chain: chains,
@@ -594,18 +603,27 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         Ok(())
     }
 
+    /// Configures the heads from what they show to `desired` ([`Self::configure_what_lights`]).
+    /// A head that could not be lit for now is tried again (`fd_retry`, which tells the run of
+    /// such refusals), and if KMS refused all that would show the desktop, one of them is lit
+    /// otherwise ([`Self::light_the_last_head`]). Returns why the last head was refused, if one
+    /// was.
+    fn configure_wanted(&mut self, desired: DesiredOutputs) -> Option<String> {
+        let mut left_off = self.configure_what_lights(desired);
+        left_off.not_yet.extend(self.light_the_last_head(&left_off));
+        self.follow_fd_refusals(&left_off.not_yet);
+        left_off.last_refusal
+    }
+
     /// Configures the heads from what they show to `desired`. A head KMS refuses stays off
     /// (a WARN; the app still wants it), and the others are configured again; so does a head
-    /// that could not be lit for now (one lit again as it was stays so), and the configuration
-    /// is tried again (`fd_retry`, which tells the run of such refusals); HDR above the rules'
+    /// that could not be lit for now (one lit again as it was stays so); HDR above the rules'
     /// refresh is
     /// SDR (a WARN). A color or power the backend refuses is no longer wanted
     /// (`unwish_refused`), and HDR refused in the mode chosen for it (m5b-plan H1a) is undone
-    /// whole: the head is configured again in the mode SDR asks (a WARN). Returns why the
-    /// last head was refused, if one was.
-    fn configure_wanted(&mut self, mut desired: DesiredOutputs) -> Option<String> {
-        let mut last_refusal = None;
-        let mut not_yet = Vec::new();
+    /// whole: the head is configured again in the mode SDR asks (a WARN).
+    fn configure_what_lights(&mut self, mut desired: DesiredOutputs) -> LeftOff {
+        let mut left_off = LeftOff::default();
         loop {
             let wanted = self.desired.clone();
             let configured = self.configure_heads_once(
@@ -678,7 +696,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                         // Not asked of a start, which drives the heads one at a time when the
                         // TEST is refused (`OnRefusedTest::HeadByHead`).
                         ConfigureError::TestRefused { .. } => {
-                            last_refusal = Some(e.to_string());
+                            left_off.last_refusal = Some(e.to_string());
                             break;
                         }
                     };
@@ -705,7 +723,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                     });
                     if waits {
                         tracing::debug!(connector = head.0, %e, "the head cannot be lit as wanted now; it stays as it is for now");
-                        not_yet.push(head);
+                        left_off.not_yet.push(head);
                     } else if lit.is_some() {
                         tracing::warn!(connector = head.0, %e, "the head cannot be driven as wanted; it stays as it was");
                     } else {
@@ -714,18 +732,24 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                     let Some(mut output) = output else {
                         break;
                     };
+                    let is_refused = matches!(
+                        e,
+                        ConfigureError::Refused { .. } | ConfigureError::RollbackFailed { .. }
+                    );
+                    if is_refused && !waits && lit.is_none() {
+                        left_off.refused.push((head, output));
+                    }
                     output.enabled = false;
                     desired.set(head, lit.unwrap_or(output));
-                    last_refusal = Some(e.to_string());
+                    left_off.last_refusal = Some(e.to_string());
                 }
                 Err(e @ ConfigureOutputsError::Modes(_)) => {
-                    last_refusal = Some(e.to_string());
+                    left_off.last_refusal = Some(e.to_string());
                     break;
                 }
             }
         }
-        self.follow_fd_refusals(&not_yet);
-        last_refusal
+        left_off
     }
 
     /// `DrmEvent::VBlank` of `crtc`: the flip of its head's queued frame, if it is one. Its
@@ -1128,7 +1152,10 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                     self.lay_out_heads();
                 }
             }
-            Err(e) => tracing::warn!(%e, "the heads cannot be driven as wanted"),
+            Err(e) => {
+                tracing::warn!(%e, "the heads cannot be driven as wanted");
+                self.light_what_can_be();
+            }
         }
     }
 
@@ -1830,6 +1857,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         // m6-plan 4.13), each answer followed by the heads it changed.
         crate::app::shell::heads::served::serve(self);
         self.follow_sdr_fallbacks();
+        self.follow_lid();
         self.follow_unlit_sources();
         self.tell_no_desktop();
         self.follow_auto_hdr();

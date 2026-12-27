@@ -142,7 +142,7 @@ fn a_menu_opened_by_the_pen_keeps_it_and_a_touch_elsewhere_closes_it() {
 fn a_button_that_is_no_pointers_focuses_and_opens_a_menu_that_stays() {
     let (mut f, mut client, window) = with_tablet();
     let config = parse("[input.tablet]\nbuttons = ['none', 'middle', 'back']\n").expect("valid");
-    f.state_mut().use_config(config);
+    f.use_config(config);
     let id = window_ids(&f)[0];
     let mut other = f.connect().expect("a client");
     f.map_toplevel(&mut other).expect("a window");
@@ -164,7 +164,7 @@ fn a_button_that_is_no_pointers_focuses_and_opens_a_menu_that_stays() {
 fn what_touches_later_in_a_stroke_focuses_nothing_it_crosses() {
     let (mut f, mut client, _) = with_tablet();
     let config = parse("[input.tablet]\nbuttons = ['none', 'none', 'back']\n").expect("valid");
-    f.state_mut().use_config(config);
+    f.use_config(config);
     let mut other = f.connect().expect("a client");
     f.map_toplevel(&mut other).expect("a window");
     let ids = window_ids(&f);

@@ -67,6 +67,11 @@ impl PowerAsk {
         }
     }
 
+    /// Whether a user or a program asks it in so many words.
+    pub(crate) fn is_from_outside(self) -> bool {
+        matches!(self, Self::ExternalOff | Self::ExplicitOn)
+    }
+
     /// Whether it undoes only what the session itself put off (the timeout, the sleep). Nobody
     /// asks that again for a monitor whose output went meanwhile, so it outlives the output.
     pub(crate) fn is_way_back(self) -> bool {
@@ -150,6 +155,11 @@ impl PowerHold {
             (Power::Off, _) if self.is_held() => self,
             (Power::Off, _) => Self::default().asked(PowerAsk::ExternalOff),
         }
+    }
+
+    /// Whether it was put off from outside: nothing but an ask lets it on.
+    pub(crate) fn is_from_outside(self) -> bool {
+        self.external
     }
 
     /// Whether the machine's sleep holds the monitor off.

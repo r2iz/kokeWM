@@ -379,6 +379,7 @@ impl State {
             // the keymap stays.
             let _ = self.set_xkb(&keyboard);
         }
+        self.placed_devices_configured();
     }
 }
 

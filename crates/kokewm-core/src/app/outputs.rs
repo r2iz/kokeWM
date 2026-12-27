@@ -41,6 +41,8 @@ pub(crate) struct MirrorView {
     pub(crate) source: OutputId,
     /// The mirror's own mode and transform.
     pub(crate) frame: OutputFrame,
+    /// Its screen shows something.
+    pub(crate) lit: bool,
 }
 
 /// The outputs that show windows, by id. Ids are never reused.
@@ -97,10 +99,17 @@ impl Outputs {
         };
     }
 
-    /// What the mirror on `connector` shows: its own frame and the output's.
-    pub(crate) fn mirrored_on(&self, connector: &str) -> Option<(&OutputFrame, &OutputEntry)> {
+    /// The screen of the mirror `id` shows something from now on, or nothing.
+    pub(crate) fn set_mirror_lit(&mut self, id: OutputId, lit: bool) {
+        if let Some(view) = self.mirrors.get_mut(&id) {
+            view.lit = lit;
+        }
+    }
+
+    /// The mirror on `connector`, and the output it shows.
+    pub(crate) fn mirrored_on(&self, connector: &str) -> Option<(&MirrorView, &OutputEntry)> {
         let mirror = self.mirrors.values().find(|m| m.connector == connector)?;
-        Some((&mirror.frame, self.get(mirror.source)?))
+        Some((mirror, self.get(mirror.source)?))
     }
 
     /// Adds `output` of `head`, shown in `frame`, and returns its new id; the windows' place

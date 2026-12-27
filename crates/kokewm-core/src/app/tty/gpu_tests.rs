@@ -109,6 +109,7 @@ mod hotplug;
 mod input;
 mod kms_order;
 mod leases;
+mod lid;
 mod logind_sleep;
 mod mirror;
 mod output_change;

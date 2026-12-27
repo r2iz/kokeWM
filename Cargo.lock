@@ -1398,6 +1398,7 @@ dependencies = [
  "calloop-wayland-source",
  "drm-ffi",
  "garde",
+ "input",
  "jsonschema",
  "koke-anim",
  "koke-color",

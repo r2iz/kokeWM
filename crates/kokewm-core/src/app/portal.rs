@@ -273,7 +273,7 @@ fn monitor(entry: &OutputEntry, id: MonitorId) -> Monitor {
         .unwrap_or(0);
     Monitor {
         display_name: display_name(&entry.identity),
-        builtin: is_builtin(&entry.identity.connector),
+        builtin: entry.identity.is_built_in(),
         modes: vec![MonitorMode {
             width: size.w(),
             height: size.h(),
@@ -315,13 +315,6 @@ fn display_name(identity: &HeadIdentity) -> String {
         "" => identity.connector.clone(),
         name => name.to_owned(),
     }
-}
-
-/// A panel of the machine itself: on an embedded connector (eDP, LVDS, DSI).
-fn is_builtin(connector: &str) -> bool {
-    ["eDP", "LVDS", "DSI"]
-        .iter()
-        .any(|kind| connector.starts_with(kind))
 }
 
 fn transform(transform: GeomTransform) -> Transform {

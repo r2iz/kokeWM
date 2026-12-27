@@ -6,14 +6,16 @@ use koke_geom::OutputFrame;
 
 use super::*;
 use crate::app::outputs::MirrorView;
+use crate::app::shell::heads::served::outputs_snapshot;
+use crate::app::shell::heads::{HeadView, Snapshot};
 use crate::config::parse;
-use crate::input::OutputId;
+use crate::input::{Integration, OutputId};
 use crate::testkit::client::{ClientSurface, ShmContents};
 
 /// Uses `text` as `[input.tablet]`.
 fn configure(f: &mut Fixture, text: &str) {
     let config = parse(&format!("[input.tablet]\n{text}\n")).expect("valid");
-    f.state_mut().use_config(config);
+    f.use_config(config);
 }
 
 /// Where the pointer is once a pen is at `at` of its tablet.
@@ -39,7 +41,7 @@ fn name(f: &Fixture, id: OutputId) -> String {
 /// Two outputs of 1280x800 side by side, the first at scale 1.5, and a tablet.
 fn two() -> Fixture {
     let mut f = Fixture::two_outputs().expect("a fixture");
-    plug(&mut f, TABLET, "a tablet", TabletInfo::default());
+    plug(&mut f, tablet(TABLET, "a tablet"));
     f
 }
 
@@ -76,6 +78,7 @@ fn a_pen_points_at_what_a_mirror_shows_under_it() {
             connector: "DP-9".into(),
             source,
             frame: frame(0, size, 120, turn),
+            lit: true,
         };
         f.state_mut().mirror_shows(id, Some(view));
     };
@@ -102,6 +105,272 @@ fn a_pen_points_at_what_a_mirror_shows_under_it() {
 
     f.state_mut().mirror_gone(id);
     assert_eq!(pointed(&mut f, [0.75, 0.25]), (1920.0, 200.0), "the layout");
+}
+
+/// A pen at the last of its output, or beyond the part of the tablet in use, is on its own
+/// output, whatever begins where that ends.
+#[test]
+fn a_pen_at_the_edge_of_its_output_presses_nothing_on_the_next() {
+    // Beside each other, and one above the other.
+    for (beside, edges) in [
+        ((1280, 0), [[1.0, 0.5], [1.2, 0.5], [0.9, 0.5]]),
+        ((0, 800), [[0.5, 1.0], [0.5, 1.2], [0.5, 0.9]]),
+    ] {
+        // Told by name, a part of the tablet, found by itself, and a mirror with black around.
+        for how in ["name", "area", "auto", "mirror"] {
+            for lit in [true, false] {
+                let what = format!("{how}, {beside:?}, lit: {lit}");
+                let mut f = Fixture::two_outputs().expect("two outputs");
+                plug(&mut f, cintiq());
+                let [first, second] = f.output_ids()[..] else {
+                    panic!("two outputs");
+                };
+                let at = |(x, y)| {
+                    let size = koke_geom::Size::new(1280, 800).expect("a mode");
+                    let scale = koke_geom::Scale120::ONE;
+                    let frame = OutputFrame::new(Point::new(x, y), size, scale, Transform::Normal);
+                    frame.expect("a frame")
+                };
+                f.change_outputs(&[(first, at((0, 0))), (second, at(beside))]);
+                let mut own = f.connect().expect("a client");
+                let mut others = f.connect().expect("a client");
+                for (client, (x, y)) in [(&mut own, (0, 0)), (&mut others, beside)] {
+                    let contents = ShmContents::White {
+                        width: 1280,
+                        height: 800,
+                    };
+                    let window = f.map_toplevel_with(client, contents, |_, _| Ok(()));
+                    window.expect("a window");
+                    let id = *window_ids(&f).last().expect("a window");
+                    place_window(&mut f, id, f64::from(x), f64::from(y));
+                }
+                match how {
+                    "name" => {
+                        let text = format!("output = '{}'", name(&f, first));
+                        configure(&mut f, &text);
+                    }
+                    "area" => {
+                        let text = format!(
+                            "output = '{}'\narea = [0.0, 0.0, 0.8, 0.8]",
+                            name(&f, first)
+                        );
+                        configure(&mut f, &text);
+                    }
+                    "auto" => {
+                        let mut heads = with_a_cintiq(&f);
+                        heads.swap(0, 1);
+                        let connector = heads[1].identity.connector.clone();
+                        heads[1].identity.connector = heads[0].identity.connector.clone();
+                        heads[0].identity.connector = connector;
+                        monitors(&mut f, heads);
+                        assert_eq!(spans(&f), (Some(name(&f, first)), "own-model"));
+                    }
+                    _ => {
+                        let id = f.state_mut().reserve_output_id();
+                        let size = if beside.0 == 0 {
+                            (1280, 1000)
+                        } else {
+                            (1600, 800)
+                        };
+                        let view = MirrorView {
+                            connector: "DP-9".into(),
+                            source: first,
+                            frame: frame(0, size, 120, Transform::Normal),
+                            lit: true,
+                        };
+                        f.state_mut().mirror_shows(id, Some(view));
+                        configure(&mut f, "output = 'DP-9'");
+                    }
+                }
+                f.state_mut().set_output_lit(second, lit);
+                for edge in edges {
+                    told(&mut f, &mut own);
+                    told(&mut f, &mut others);
+                    let mut pen = Hand::pen();
+                    pen.at = edge;
+                    pen.tip(&mut f, true);
+                    pen.tip(&mut f, false);
+                    pen.goes(&mut f);
+                    let (_, pointer) = told(&mut f, &mut own);
+                    let clicked = |event: &SeatEvent| matches!(event, SeatEvent::Button { .. });
+                    assert_eq!(pointer.iter().filter(|e| clicked(e)).count(), 2, "{what}");
+                    assert_eq!(told(&mut f, &mut others), (vec![], vec![]), "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// By its way, a tool crosses to the next output as a mouse does.
+#[test]
+fn a_pen_that_moves_as_a_mouse_crosses_the_outputs() {
+    let mut f = two();
+    let first = name(&f, f.output_ids()[0]);
+    configure(&mut f, &format!("output = '{first}'\nrelative = true"));
+    f.pointer_at(1270.0, 400.0);
+    let mut pen = Hand::pen();
+    pen.does(&mut f, ToolAction::ProximityIn);
+    pen.delta = [30.0, 0.0];
+    pen.does(&mut f, ToolAction::Axis);
+    assert_eq!(f.state().pointer_location(), Point::new(1300.0, 400.0));
+}
+
+/// The pen of a Cintiq 16, which has its picture under it.
+fn cintiq() -> DeviceInfo {
+    DeviceInfo {
+        name: DeviceInfo::new(TABLET, "Wacom Cintiq 16 Pen").name,
+        usb_id: Some((0x056a, 0x0390)),
+        integration: Integration::External,
+        ..pen_display(TABLET, true)
+    }
+}
+
+/// The monitors of the two outputs, the second a Cintiq 16.
+fn with_a_cintiq(f: &Fixture) -> Vec<HeadView> {
+    let mut heads = outputs_snapshot(&f.state().outputs).heads().to_vec();
+    let own = &mut heads[1].identity;
+    (own.make, own.model) = ("WAC".into(), "Cintiq 16".into());
+    heads
+}
+
+fn monitors(f: &mut Fixture, heads: Vec<HeadView>) {
+    f.state_mut().heads_are(Snapshot::new(heads), None);
+}
+
+/// What the tablet spans, and why, as `kokectl input-devices` tells it.
+fn spans(f: &Fixture) -> (Option<String>, &'static str) {
+    let report = f.state().tablet_report(TABLET).expect("a tablet");
+    (report.output, report.why)
+}
+
+#[test]
+fn a_pen_display_spans_its_own_monitor_while_that_is_one() {
+    let mut f = Fixture::two_outputs().expect("two outputs");
+    plug(&mut f, cintiq());
+    assert_eq!(pointed(&mut f, [0.5, 0.5]), (1280.0, 400.0));
+    assert_eq!(spans(&f), (None, "own-unknown"));
+
+    let second = f.output_ids()[1];
+    let own = name(&f, second);
+    let heads = with_a_cintiq(&f);
+    monitors(&mut f, heads.clone());
+    assert_eq!(pointed(&mut f, [0.5, 0.5]), (1920.0, 400.0));
+    assert_eq!(spans(&f), (Some(own.clone()), "own-model"));
+
+    // What the user says goes before it.
+    configure(&mut f, "output = 'layout'");
+    assert_eq!(pointed(&mut f, [0.5, 0.5]), (1280.0, 400.0));
+    assert_eq!(spans(&f), (None, "configured"));
+    configure(&mut f, "display = false");
+    assert_eq!(pointed(&mut f, [0.5, 0.5]), (1280.0, 400.0));
+    assert_eq!(spans(&f), (None, "no-screen"));
+    configure(&mut f, "");
+
+    // Another of the same model: which is meant is not sure.
+    let mut two = heads.clone();
+    two[0].identity.make = two[1].identity.make.clone();
+    two[0].identity.model = two[1].identity.model.clone();
+    monitors(&mut f, two);
+    assert_eq!(pointed(&mut f, [0.5, 0.5]), (1280.0, 400.0));
+    assert_eq!(spans(&f), (None, "own-ambiguous"));
+    monitors(&mut f, heads.clone());
+    assert_eq!(spans(&f), (Some(own), "own-model"));
+
+    // Its own, but off: not the other monitor.
+    f.remove_output(second);
+    let mut off = heads.clone();
+    off[1].shown = None;
+    monitors(&mut f, off);
+    assert_eq!(spans(&f), (None, "own-off"));
+    monitors(&mut f, heads[..1].to_vec());
+    assert_eq!(spans(&f), (None, "own-off"), "not connected");
+}
+
+/// Another of the maker's monitors is no other's picture, as long as the tablet stays: a pen
+/// display whose video is unplugged is on every output.
+#[test]
+fn a_pen_display_whose_monitor_went_takes_no_other_for_its_own() {
+    let mut f = Fixture::two_outputs().expect("two outputs");
+    plug(&mut f, cintiq());
+    let mut heads = with_a_cintiq(&f);
+    let own = heads[1].identity.connector.clone();
+    (heads[0].identity.make, heads[0].identity.model) = ("WAC".into(), "0x3A5B".into());
+    monitors(&mut f, heads.clone());
+    assert_eq!(spans(&f), (Some(own), "own-model"));
+    monitors(&mut f, heads[..1].to_vec());
+    assert_eq!(spans(&f), (None, "own-off"));
+    assert_eq!(pointed(&mut f, [0.5, 0.5]), (1280.0, 400.0));
+    // On the other's connector, it is the same monitor.
+    let mut moved = heads[1].clone();
+    moved.identity.connector = heads[0].identity.connector.clone();
+    let connector = moved.identity.connector.clone();
+    monitors(&mut f, vec![moved]);
+    assert_eq!(spans(&f), (Some(connector), "own-model"));
+    // Plugged in again, it knows nothing of before.
+    monitors(&mut f, heads[..1].to_vec());
+    unplug(&mut f, TABLET);
+    plug(&mut f, cintiq());
+    let connector = heads[0].identity.connector.clone();
+    assert_eq!(spans(&f), (Some(connector), "own-maker"));
+}
+
+#[test]
+fn a_tablet_without_a_picture_stays_on_the_layout() {
+    let mut f = Fixture::two_outputs().expect("two outputs");
+    let info = DeviceInfo {
+        tablet: Some(TabletInfo::default()),
+        ..cintiq()
+    };
+    plug(&mut f, info);
+    let heads = with_a_cintiq(&f);
+    monitors(&mut f, heads);
+    assert_eq!(pointed(&mut f, [0.5, 0.5]), (1280.0, 400.0));
+    assert_eq!(spans(&f), (None, "no-screen"));
+    // The kernel does not tell every display from the others.
+    configure(&mut f, "display = true");
+    assert_eq!(pointed(&mut f, [0.5, 0.5]), (1920.0, 400.0));
+}
+
+#[test]
+fn a_pen_display_follows_its_monitor_as_it_turns_and_mirrors_but_not_in_a_stroke() {
+    let mut f = Fixture::two_outputs().expect("two outputs");
+    plug(&mut f, cintiq());
+    let heads = with_a_cintiq(&f);
+    let [first, second] = f.output_ids()[..] else {
+        panic!("two outputs");
+    };
+    monitors(&mut f, heads.clone());
+    let turned = frame(1280, (1280, 800), 120, Transform::_180);
+    f.state_mut().output_changed(second, turned);
+    assert!(near(pointed(&mut f, [0.25, 0.25]), (2240.0, 600.0)));
+
+    // Its monitor becomes another's in a stroke, which ends where it began.
+    let mut pen = Hand::pen();
+    pen.at = [0.25, 0.25];
+    pen.tip(&mut f, true);
+    monitors(&mut f, heads[..1].to_vec());
+    pen.does(&mut f, ToolAction::Axis);
+    let at = f.state().pointer_location();
+    assert!(near((at.x(), at.y()), (2240.0, 600.0)), "{at:?}");
+    pen.tip(&mut f, false);
+    assert_eq!(pointed(&mut f, [0.25, 0.25]), (640.0, 200.0));
+
+    // It shows the first's image: 1280x800 in the middle of 1280x1000.
+    f.remove_output(second);
+    let id = f.state_mut().reserve_output_id();
+    let view = MirrorView {
+        connector: heads[1].identity.connector.clone(),
+        source: first,
+        frame: frame(0, (1280, 1000), 120, Transform::Normal),
+        lit: true,
+    };
+    f.state_mut().mirror_shows(id, Some(view));
+    let mut mirrored = heads.clone();
+    mirrored[1].shown = None;
+    monitors(&mut f, mirrored);
+    assert!(near(pointed(&mut f, [0.25, 0.3]), (320.0, 200.0)));
+    let own = heads[1].identity.connector.clone();
+    assert_eq!(spans(&f), (Some(own), "own-model"));
 }
 
 #[test]
@@ -134,15 +403,63 @@ fn a_focused_tablet_follows_the_focus_but_not_during_a_stroke() {
     assert_eq!(f.state().pointer_location(), Point::new(320.0, 400.0));
 }
 
+/// Each tablet has its own settings, and those of a reload once nothing touches it.
+#[test]
+fn an_entry_for_one_tablet_leaves_the_others_as_they_are() {
+    let mut f = Fixture::two_outputs().expect("two outputs");
+    let other = DeviceId(8);
+    let on_one = |name: &str| {
+        let text = format!(
+            "[[input.device]]\nname = 'the first'\n\
+             tablet = {{ output = '{name}', relative = false, pressure_range = [0.5, 1.0] }}"
+        );
+        parse(&text).expect("valid")
+    };
+    let names: Vec<String> = (f.output_ids().iter()).map(|&id| name(&f, id)).collect();
+    f.use_config(on_one(&names[1]));
+    plug(&mut f, tablet(TABLET, "the first"));
+    plug(&mut f, tablet(other, "the second"));
+    let whole = f.state().desktop();
+    let mut first = Hand::pen();
+    let mut second = Hand::new(other, tool(TabletToolType::Pen, 0xbeef));
+    let at = |f: &mut Fixture, hand: &mut Hand| {
+        hand.at = [0.0, 0.0];
+        hand.does(f, ToolAction::Axis);
+        let at = f.state().pointer_location();
+        hand.goes(f);
+        (at.x(), at.y())
+    };
+    assert_eq!(at(&mut f, &mut first), (whole[1].left(), whole[1].top()));
+    assert_eq!(at(&mut f, &mut second), (whole[0].left(), whole[0].top()));
+
+    f.use_config(on_one(&names[0]));
+    assert_eq!(at(&mut f, &mut first), (whole[0].left(), whole[0].top()));
+    f.use_config(on_one("layout"));
+    f.use_config(on_one(&names[1]));
+    first.at = [0.0, 0.0];
+    first.does(&mut f, ToolAction::Axis);
+    first.tip(&mut f, true);
+    f.use_config(crate::config::Config::default());
+    first.does(&mut f, ToolAction::Axis);
+    assert_eq!(
+        f.state().pointer_location().x(),
+        whole[1].left(),
+        "a stroke"
+    );
+    first.tip(&mut f, false);
+    first.does(&mut f, ToolAction::Axis);
+    assert_eq!(f.state().pointer_location().x(), whole[0].left(), "over");
+}
+
 #[test]
 fn the_part_in_use_the_aspect_and_the_left_hand_are_the_configurations() {
     let mut f = Fixture::new().expect("a fixture");
-    let info = TabletInfo {
+    let info = DeviceInfo {
         // Twice as wide as the output's shape.
         size_mm: Some([320.0, 100.0]),
-        ..TabletInfo::default()
+        ..tablet(TABLET, "a tablet")
     };
-    plug(&mut f, TABLET, "a tablet", info);
+    plug(&mut f, info);
     configure(&mut f, "area = [0.5, 0.5, 0.5, 0.5]");
     assert_eq!(pointed(&mut f, [0.75, 0.75]), (640.0, 400.0));
     assert_eq!(pointed(&mut f, [0.1, 0.1]), (0.0, 0.0), "its edge");
@@ -160,11 +477,7 @@ fn a_tablet_on_a_scaled_and_turned_output_points_where_it_shows() {
     // Right on the panel is down on its picture, a quarter turned.
     for (display, tilt) in [(false, (30.0, 0.0)), (true, (0.0, 30.0))] {
         let mut f = Fixture::new().expect("a fixture");
-        let info = TabletInfo {
-            display,
-            ..TabletInfo::default()
-        };
-        plug(&mut f, TABLET, "a tablet", info);
+        plug(&mut f, pen_display(TABLET, display));
         // 1200x800 at 1.5 (800x533.3), a quarter turned: 533.3x800 upright.
         let frame: OutputFrame = frame(0, (1200, 800), 180, Transform::_90);
         f.change_output(frame);
@@ -298,7 +611,7 @@ fn last_motion(said: &[ToolSaid]) -> Option<(f64, f64)> {
 #[test]
 fn a_turned_window_gets_the_stroke_where_it_shows_it() {
     let mut f = Fixture::new().expect("a fixture");
-    plug(&mut f, TABLET, "a tablet", TabletInfo::default());
+    plug(&mut f, tablet(TABLET, "a tablet"));
     let mut client = f.connect().expect("a client");
     client.take_tablets().expect("the tablets");
     let contents = ShmContents::White {

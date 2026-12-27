@@ -21,14 +21,14 @@ use std::path::PathBuf;
 
 use super::file::{self, ProfilesError};
 use super::{
-    HeadMatch, MirrorProblem, MirrorWish, OutputSettings, Overrides, Profiles, left_behind, mirror,
-    mirror_candidates, resolve,
+    HeadMatch, MirrorProblem, MirrorWish, ModeSpec, OutputSettings, Overrides, Profiles,
+    left_behind, mirror, mirror_candidates, resolve,
 };
 use crate::app::corrections::CorrectionFiles;
 use crate::app::power::{PowerAsk, PowerHold};
 use crate::output::configure::{
-    ColorOverrides, DesiredColor, DesiredOutput, DesiredOutputs, Head, HeadId, HeadIdentity, Power,
-    Shows,
+    ColorOverrides, DesiredColor, DesiredOutput, DesiredOutputs, Head, HeadId, HeadIdentity, Mode,
+    Power, Shows,
 };
 use crate::output::vrr::VrrMode;
 use koke_timing::FlickerPolicyMode;
@@ -57,6 +57,12 @@ pub(crate) struct OutputWishes {
     holds: BTreeMap<HeadIdentity, PowerHold>,
     /// The heads wanted on that could not be lit: there is nothing on them to mirror.
     unlit: BTreeSet<HeadId>,
+    /// A closed lid covers the laptop's panels, which go off if another head shows the
+    /// desktop. Never saved.
+    covers_panels: bool,
+    /// The monitors that show the desktop, as they were all put off at once: nothing is to
+    /// show it then, not even a covered panel. Empty otherwise.
+    dark: BTreeSet<HeadIdentity>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,6 +83,8 @@ impl OutputWishes {
             automatic: BTreeMap::new(),
             holds: BTreeMap::new(),
             unlit: BTreeSet::new(),
+            covers_panels: false,
+            dark: BTreeSet::new(),
         }
     }
 
@@ -86,6 +94,99 @@ impl OutputWishes {
         let changed = self.unlit != unlit;
         self.unlit = unlit;
         changed
+    }
+
+    /// Whether a closed lid `covers` the laptop's panels from now on. Whether that changed.
+    pub(crate) fn cover_panels(&mut self, covers: bool) -> bool {
+        let changed = std::mem::replace(&mut self.covers_panels, covers) != covers;
+        if changed {
+            self.dark.clear();
+        }
+        changed
+    }
+
+    /// These wishes as they are with the lid open.
+    pub(crate) fn uncovered(&self) -> Self {
+        let mut open = self.clone();
+        open.cover_panels(false);
+        open
+    }
+
+    /// The heads of `heads` that are off only for the closed lid.
+    pub(crate) fn covered(&self, heads: &[Head]) -> BTreeSet<HeadId> {
+        let covered = self.without_panels(heads, &self.overrides());
+        let Some(covered) = covered else {
+            return BTreeSet::new();
+        };
+        let open = resolve(heads, &self.saved, &self.overrides());
+        let is_on = |desired: &DesiredOutputs, id| desired.get(id).is_some_and(|o| o.enabled);
+        (heads.iter().map(|head| head.id))
+            .filter(|&id| is_on(&open, id) && !is_on(&covered, id))
+            .collect()
+    }
+
+    /// What is wanted of `heads` with the laptop's panels off for its closed lid; `None` with
+    /// the lid open, and if no other head would show the desktop then. One the user or a
+    /// program put off does not, unless all were put off at once; one that is off for the
+    /// idleness or a sleep does, for that ends by itself.
+    fn without_panels(&self, heads: &[Head], overrides: &Overrides) -> Option<DesiredOutputs> {
+        if !self.covers_panels {
+            return None;
+        }
+        let desired = self.under_the_lid(heads, overrides);
+        let desktops = self.desktops(heads, &desired);
+        let shows_desktop = desktops
+            .iter()
+            .any(|monitor| !self.hold(monitor).is_from_outside());
+        let dark_as_asked = !desktops.is_empty() && desktops == self.dark;
+        (shows_desktop || dark_as_asked).then_some(desired)
+    }
+
+    /// Whether one of `heads`, which show `shown`, shows the desktop. One the user or a program
+    /// put off does not; one that is off for the idleness or a sleep does, for that ends by
+    /// itself.
+    pub(crate) fn is_desktop_shown(&self, heads: &[Head], shown: &DesiredOutputs) -> bool {
+        heads.iter().any(|head| {
+            let output = shown.get(head.id);
+            output.is_some_and(DesiredOutput::is_laid_out)
+                && !self.hold(&head.identity).is_from_outside()
+        })
+    }
+
+    /// What is wanted of `heads` but for the panels a closed lid covers, whatever is left then.
+    fn under_the_lid(&self, heads: &[Head], overrides: &Overrides) -> DesiredOutputs {
+        let panels =
+            (heads.iter()).filter(|head| self.covers_panels && head.identity.is_built_in());
+        let covered = Overrides {
+            covered: panels.map(|head| head.id).collect(),
+            ..overrides.clone()
+        };
+        resolve(heads, &self.saved, &covered)
+    }
+
+    /// The monitors of `heads` that show the desktop, `desired` being wanted of them, whether
+    /// they are on or not.
+    fn desktops(&self, heads: &[Head], desired: &DesiredOutputs) -> BTreeSet<HeadIdentity> {
+        let shows_desktop = |head: &&Head| {
+            let output = desired.get(head.id);
+            output.is_some_and(DesiredOutput::is_laid_out) && !self.unlit.contains(&head.id)
+        };
+        let desktops = heads.iter().filter(shows_desktop);
+        desktops.map(|head| head.identity.clone()).collect()
+    }
+
+    /// These wishes, just asked by someone who puts every output there is off at once, or cannot
+    /// say that: if they put off all of `heads` that show the desktop, a closed lid lights no
+    /// panel for it.
+    pub(crate) fn dark_as_asked(&self, heads: &[Head]) -> Self {
+        let desktops = self.desktops(heads, &self.under_the_lid(heads, &self.overrides()));
+        let mut asked = self.clone();
+        asked.dark = desktops;
+        let is_off = |monitor| self.hold(monitor).is_from_outside();
+        if !asked.dark.iter().all(is_off) {
+            asked.dark.clear();
+        }
+        asked
     }
 
     /// What the app wants of `heads` ([`resolve`]), those of the monitors a reason holds off
@@ -104,7 +205,9 @@ impl OutputWishes {
                 );
             }
         }
-        let mut desired = resolve(heads, &self.saved, &overrides);
+        let mut desired = self
+            .without_panels(heads, &overrides)
+            .unwrap_or_else(|| resolve(heads, &self.saved, &overrides));
         for head in heads {
             if let Some(&output) = desired.get(head.id) {
                 let power = self.hold(&head.identity).power();
@@ -244,6 +347,9 @@ impl OutputWishes {
         shown: &DesiredOutputs,
     ) -> Self {
         let mut powered = self.clone();
+        if asks.iter().any(|(_, ask)| ask.is_from_outside()) {
+            powered.dark.clear();
+        }
         for (identity, ask) in asks {
             powered = powered.powered(identity, *ask);
             let Some(source) = heads.iter().find(|head| head.identity == *identity) else {
@@ -383,6 +489,31 @@ impl OutputWishes {
             } else {
                 asked.sdr_10bit = None;
             }
+            kept.runtime.set(identity.clone(), asked);
+        }
+        kept
+    }
+
+    /// These wishes with the monitor of `identity` lit in `mode` and `color`, which it could be
+    /// where what was wanted of it could not. The session's, as a kept color is
+    /// ([`Self::kept_color`]): never saved, and only until the mode is asked again.
+    pub(crate) fn kept_lit(
+        &self,
+        identity: &HeadIdentity,
+        mode: Mode,
+        color: DesiredColor,
+    ) -> Self {
+        let mut kept = self.kept_color(identity, color);
+        let mode = Some(ModeSpec::of(mode));
+        let settings = OutputSettings {
+            mode,
+            hdr_mode: mode,
+            ..OutputSettings::default()
+        };
+        kept.session.change(identity, settings);
+        if let Some(mut asked) = kept.runtime.get(identity) {
+            asked.mode = None;
+            asked.hdr_mode = None;
             kept.runtime.set(identity.clone(), asked);
         }
         kept

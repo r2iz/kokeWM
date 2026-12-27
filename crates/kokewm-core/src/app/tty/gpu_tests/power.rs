@@ -24,7 +24,7 @@ use super::Session;
 use crate::app::clock::MonotonicClock;
 use crate::app::control::{BackendControl as _, ControlError};
 use crate::app::ipc;
-use crate::config::{Config, PowerConfig};
+use crate::config;
 use crate::input::InputEvent;
 use crate::output::configure::{
     ColorOverrides, ConfigureError, DesiredColor, DesiredOutputs, HeadId, Power,
@@ -55,16 +55,10 @@ impl Session {
         (entry.lit, entry.powered)
     }
 
-    /// The DPMS timeout is a second, counted from now: one in the session's first configuration
-    /// counts while it still starts, and may end before the test looks.
-    fn power_off_when_idle(&mut self) {
-        self.app.runtime.state_mut().use_config(Config {
-            power: PowerConfig {
-                dpms_timeout: Some(Duration::from_secs(1)),
-                ..PowerConfig::default()
-            },
-            ..Config::default()
-        });
+    /// The heads go off after a second without input from now on, however long the start took.
+    fn times_out_after_a_second(&mut self) {
+        let config = config::parse("[power]\ndpms_timeout = 1\n").expect("valid");
+        self.app.runtime.state_mut().use_config(config);
     }
 
     /// Whether the journal since it was last taken has a draw or a commit.
@@ -381,7 +375,7 @@ fn the_dpms_timeout_powers_the_head_off_and_input_powers_it_on() {
     let _slot = GpuSlot::acquire();
     let mut s = Session::start(&[]);
     s.first_frame();
-    s.power_off_when_idle();
+    s.times_out_after_a_second();
 
     s.until_app("the timeout turns the head off", |s| {
         s.journal.entries().contains(&TtyEntry::TurnOff)
@@ -410,7 +404,7 @@ fn a_wake_kms_refused_is_asked_again_by_the_next_input() {
     let _slot = GpuSlot::acquire();
     let mut s = Session::start(&[]);
     s.first_frame();
-    s.power_off_when_idle();
+    s.times_out_after_a_second();
     let motion = |s: &mut Session| {
         s.app.on_input(InputEvent::PointerMotion {
             delta: Point::new(1.0, 0.0),
@@ -483,7 +477,7 @@ fn the_dpms_timeout_does_not_count_while_the_session_is_paused() {
     let _slot = GpuSlot::acquire();
     let mut s = Session::start(&[]);
     s.first_frame();
-    s.power_off_when_idle();
+    s.times_out_after_a_second();
 
     s.pause();
     s.run_for(Duration::from_millis(1500));
@@ -780,7 +774,7 @@ fn output_power_external_off_is_not_woken_by_input_but_the_idle_off_is() {
     s.until(&mut client, "the client's on", |s, c| {
         s.app.head_on(DP2) && c.output_power_events(control).len() == 3
     });
-    s.power_off_when_idle();
+    s.times_out_after_a_second();
     s.until(&mut client, "the timeout turns the head off", |_, c| {
         c.output_power_events(control).len() == 4
     });

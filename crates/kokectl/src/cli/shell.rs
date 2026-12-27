@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The arguments of the commands on the windows, the workspaces, the outputs' list and the
-//! session (`toplevel`, `workspace`, `outputs`, `session`).
+//! The arguments of the commands on the windows, the workspaces, the lists of the outputs and
+//! of the input devices, and the session (`toplevel`, `workspace`, `outputs`,
+//! `input-devices`, `session`).
 
 use koke_ipc::{Request, StateChange, WindowSelector, WindowState};
 
@@ -11,6 +12,7 @@ use crate::table::FOCUSED;
 pub(super) fn parse(words: &[&str]) -> Result<Command, UsageError> {
     match words {
         ["outputs", flags @ ..] => Flags::parse(flags, &[])?.asks(Request::Outputs),
+        ["input-devices", flags @ ..] => Flags::parse(flags, &[])?.asks(Request::InputDevices),
         ["toplevel", "list", flags @ ..] => Flags::parse(flags, &[])?.asks(Request::ToplevelList),
         ["toplevel", "activate", id, flags @ ..] => {
             Flags::parse(flags, &[])?.asks(Request::ToplevelActivate { id: window(id)? })
@@ -272,6 +274,7 @@ mod tests {
     fn json_asks_the_same_and_prints_the_answer_as_it_is() {
         for line in [
             "outputs",
+            "input-devices",
             "toplevel list",
             "toplevel activate --focused",
             "toplevel close 0000002a.7",

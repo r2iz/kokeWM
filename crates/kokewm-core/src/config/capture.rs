@@ -9,7 +9,7 @@ use std::rc::Rc;
 use garde::Validate;
 use serde::Deserialize;
 
-use super::vrr::{NamePattern, reject_nul};
+use super::pattern::{NamePattern, no_nul};
 use super::{Problem, validate_section};
 use crate::capture::{HideFrom, Names, Subject};
 
@@ -179,16 +179,16 @@ pub(super) struct Settings {
 #[garde(custom(HideSettings::require_one_kind))]
 struct HideSettings {
     /// Match a window's entire app ID. An asterisk matches any sequence of characters.
-    #[garde(length(min = 1), inner(custom(reject_nul)))]
+    #[garde(length(min = 1), inner(custom(no_nul)))]
     #[cfg_attr(test, schemars(extend("pattern" = r"^[^\u0000]+$")))]
     app_id: Option<String>,
     /// Match a window's entire title. An asterisk matches any sequence of characters.
-    #[garde(length(min = 1), inner(custom(reject_nul)))]
+    #[garde(length(min = 1), inner(custom(no_nul)))]
     #[cfg_attr(test, schemars(extend("pattern" = r"^[^\u0000]+$")))]
     title: Option<String>,
     /// Match a layer-shell surface's entire namespace. An asterisk matches any sequence of
     /// characters.
-    #[garde(length(min = 1), inner(custom(reject_nul)))]
+    #[garde(length(min = 1), inner(custom(no_nul)))]
     #[cfg_attr(test, schemars(extend("pattern" = r"^[^\u0000]+$")))]
     namespace: Option<String>,
     /// Which captures show it as black.

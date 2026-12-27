@@ -161,6 +161,9 @@ pub enum Request {
     },
     /// Reads the configuration again and applies it if it is valid.
     ConfigReload,
+    /// The input devices, what each is set to and what it spans on the desktop
+    /// ([`reply::InputDevices`](crate::reply::InputDevices)).
+    InputDevices,
     /// The applications' global shortcuts and their keys
     /// ([`reply::Shortcuts`](crate::reply::Shortcuts)).
     ShortcutsList,
@@ -517,6 +520,7 @@ mod tests {
                 json!({"request": "output_power", "output": "HDMI-A-2", "on": true}),
             ),
             (Request::OutputStatus, json!({"request": "output_status"})),
+            (Request::InputDevices, json!({"request": "input_devices"})),
             (Request::ShortcutsList, json!({"request": "shortcuts_list"})),
             (
                 Request::OutputVrr {

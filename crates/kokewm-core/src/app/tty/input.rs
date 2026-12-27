@@ -5,15 +5,15 @@
 //! (`app::actions`), and the input timer wakes the loop for a held binding's repeat.
 //! Absolute positions span the layout of every output (M2 B4).
 //!
-//! Each device is set as `[input.pointer]` and `[input.touchpad]` say when it is added, and
-//! every device again when those change (a reload).
+//! Each device is set as the configuration says when it is added, and again when that changes
+//! (`devices`).
 //!
 //! The session's pause releases the keys and the pointer's buttons still held, through
 //! Smithay's keyboard and pointer: the clients see the releases while the session is paused,
-//! and libinput's own releases, which come later if at all, are nothing then. libinput lets
-//! the devices go until the activation, which releases what came in between before libinput
-//! takes the devices back, so that no key or button is held after it. libinput that cannot
-//! take them back ends the session.
+//! and libinput's own releases are left out. libinput lets the devices go until the
+//! activation, which releases what came in between before libinput takes the devices back, so
+//! that no key or button is held after it. libinput that cannot take them back ends the
+//! session.
 //!
 //! The keyboards' lock LEDs show the seat keyboard's state (`backend::tty::input::leds`):
 //! each keyboard as libinput adds it (at the start, plugged in, after the activation), and
@@ -25,19 +25,21 @@ use smithay::backend::input::InputEvent as BackendEvent;
 use smithay::backend::libinput::LibinputInputBackend;
 
 use super::TtyApp;
+use super::devices::Devices;
 use crate::app::actions;
 use crate::app::deadline::DeadlineTimer;
 use crate::app::entry::LaunchErrorKind;
 use crate::app::input;
+use crate::app::input::report::DeviceReports;
 use crate::app::stop::Stop;
 use crate::backend::tty::color::ConnectorColors;
 use crate::backend::tty::input::LibinputSeat;
-use crate::backend::tty::input::configure::{Setting, SettingError};
 use crate::backend::tty::input::translate::AbsoluteSpace;
 use crate::backend::tty::kms::KmsSession;
 use crate::backend::tty::seat::VtSwitch;
-use crate::input::device::{DeviceConfig, device_settings};
-use crate::input::{DeviceInfo, InputEvent, OutputId};
+use crate::config::InputConfig;
+use crate::input::switch::Switch;
+use crate::input::{InputEvent, OutputId};
 use crate::output::drm::ScanoutChain;
 
 /// The TTY mode's input devices and the input's timer.
@@ -47,24 +49,32 @@ pub(super) struct TtyInput<A> {
     seat: Option<LibinputSeat>,
     /// Wakes the loop for the input's next deadline (a held binding's repeat).
     timer: DeadlineTimer<A>,
-    /// What the devices were set to last.
-    applied: DeviceConfig,
+    /// The seat's devices, as they are set.
+    pub(super) devices: Devices,
 }
 
 impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: VtSwitch + 'static>
     TtyInput<TtyApp<C, K, V>>
 {
     /// The input without devices, its timer on the app's loop `handle`; the devices are to
-    /// be set as `devices` says.
-    pub(super) fn new(
-        handle: &LoopHandle<'static, TtyApp<C, K, V>>,
-        devices: DeviceConfig,
-    ) -> Self {
+    /// be set as `config` says.
+    pub(super) fn new(handle: &LoopHandle<'static, TtyApp<C, K, V>>, config: InputConfig) -> Self {
         Self {
             seat: None,
             timer: DeadlineTimer::new(handle.clone(), TtyApp::on_input_timer),
-            applied: devices,
+            devices: Devices::new(config),
         }
+    }
+}
+
+impl<A> TtyInput<A> {
+    pub(super) fn is_lid_closed(&self) -> bool {
+        self.devices.is_on(Switch::Lid)
+    }
+
+    /// Whether there is a lid, and it is open.
+    pub(super) fn is_lid_open(&self) -> bool {
+        self.devices.has_a_lid() && !self.is_lid_closed()
     }
 }
 
@@ -74,6 +84,17 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// Takes the seat's input devices from libinput's `seat` from now on.
     pub(super) fn attach_libinput(&mut self, seat: LibinputSeat) {
         self.input.seat = Some(seat);
+        self.take_device_changes();
+    }
+
+    /// Hands on the devices that came and went without an input to tell of them.
+    fn take_device_changes(&mut self) {
+        let Some(seat) = &mut self.input.seat else {
+            return;
+        };
+        for event in seat.take_device_changes() {
+            self.on_libinput(event);
+        }
     }
 
     /// One of libinput's events: a device added is set first, then the event goes on.
@@ -85,9 +106,11 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let Some(event) = seat.translate(event, absolute) else {
             return;
         };
-        if let InputEvent::DeviceAdded(info) = &event {
-            let settings = device_settings(info, &self.input.applied);
-            log_refused(info, &seat.configure(info.id, &settings));
+        match &event {
+            InputEvent::DeviceAdded(info) => self.input.devices.added(info, seat),
+            InputEvent::DeviceRemoved(id) => self.input.devices.removed(*id),
+            InputEvent::Switch(turned) => self.input.devices.turned(*turned),
+            _ => {}
         }
         self.on_input(event);
     }
@@ -128,6 +151,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         if let Some(seat) = &mut self.input.seat {
             seat.suspend();
         }
+        self.take_device_changes();
     }
 
     /// The session is active again: what was pressed since the pause goes up, and libinput
@@ -142,21 +166,22 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             tracing::error!(%e, "libinput cannot take the input devices back");
             self.stop.stop(Stop::Fatal(LaunchErrorKind::Tty(e).into()));
         }
+        self.take_device_changes();
     }
 
-    /// Sets every device again if the configuration's device settings changed.
+    /// Sets the devices again whose settings the configuration changed, once no tool and no
+    /// finger touches any.
     pub(super) fn follow_device_config(&mut self) {
-        let devices = self.runtime.state().config().input.devices();
-        if devices == self.input.applied {
-            return;
-        }
-        self.input.applied = devices;
-        let Some(seat) = &mut self.input.seat else {
-            return;
-        };
-        for (info, refused) in seat.configure_all(|info| device_settings(info, &devices)) {
-            log_refused(&info, &refused);
-        }
+        let TtyInput { seat, devices, .. } = &mut self.input;
+        let state = self.runtime.state_mut();
+        state.follow_placed_devices();
+        let is_touched = |id| state.is_touched(id);
+        devices.follow(&state.config().input, is_touched, seat.as_mut());
+    }
+
+    /// The first `most` of the seat's devices and their settings.
+    pub(super) fn device_reports(&self, most: usize) -> DeviceReports {
+        self.input.devices.reports(most)
     }
 
     /// The keyboards show the lock LEDs of the seat keyboard's state, if they changed.
@@ -204,21 +229,6 @@ fn layout_space(
         output: anchor,
         area,
     })
-}
-
-/// Logs the settings `device` did not take: a refused value is a warning, a setting the
-/// device does not have (natural scrolling on a mouse without it) is not.
-fn log_refused(device: &DeviceInfo, refused: &[(Setting, SettingError)]) {
-    for (setting, e) in refused {
-        match e {
-            SettingError::Unsupported => {
-                tracing::debug!(name = %device.name, ?setting, %e, "an input device setting");
-            }
-            SettingError::Invalid => {
-                tracing::warn!(name = %device.name, ?setting, %e, "an input device setting");
-            }
-        }
-    }
 }
 
 #[cfg(test)]

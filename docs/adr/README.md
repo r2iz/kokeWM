@@ -50,12 +50,14 @@
 | [ADR-040](0040-client-background-blur.md) | アプリが求める背景のぼかし | 提案。実機での確認待ち |
 | [ADR-041](0041-output-mirroring.md) | 出力のミラーリング | 提案。実機での確認待ち |
 | [ADR-042](0042-remote-desktop-and-input-capture.md) | リモート操作と入力の持ち出し | 提案。実際のアプリでの確認待ち |
-| [ADR-043](0043-drawing-tablets.md) | ペンタブレットの入力 | 提案。実機とアプリでの確認待ち |
+| [ADR-043](0043-drawing-tablets.md) | ペンタブレットの入力 | 提案。実機とアプリでの確認待ち。決定 7 の一部は [ADR-049](0049-input-devices.md) |
 | [ADR-044](0044-drm-lease-for-vr-headsets.md) | VR ヘッドセットと DRM リース | 提案。実機での確認待ち |
 | [ADR-045](0045-hiding-from-captures.md) | 共有から隠すルール | 提案。実際の共有での確認待ち |
 | [ADR-046](0046-gamma-control.md) | 夜間モードと `wlr-gamma-control` | 提案。実機での確認待ち |
 | [ADR-047](0047-policy-overlays-and-messages.md) | ポリシーが一時的に出すオーバーレイと `kokectl` からのメッセージ | 提案。実際の画面での確認待ち |
 | [ADR-048](0048-output-color-correction.md) | 出力の色の補正 | 提案。実機での確認待ち |
+| [ADR-049](0049-input-devices.md) | 入力機器ごとの設定と画面への割り当て | 提案。実機での確認待ち |
+| [ADR-050](0050-touch-screens.md) | タッチパネルの入力 | 提案。実機での確認待ち |
 
 ADR-036 は欠番です。アプリごとの systemd scope に割り当てましたが、2026-12-24 に実装しないと決めました。理由は [ADR-020](0020-processes-config-and-ipc.md) の「検討した代替案と結果」に記載しています。
 

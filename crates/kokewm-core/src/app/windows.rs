@@ -731,6 +731,13 @@ impl State {
         Size::new(geometry.w() + w, geometry.h() + h).expect("a size not below 0")
     }
 
+    /// Where window `id` shows with its decoration, before a turn of it.
+    pub(super) fn shown_frame(&self, id: WindowId) -> Option<Rect<f64, GlobalLogical>> {
+        let at = self.windows.shown_at(id)?;
+        let size = self.frame_size(self.windows.get(id)?.window());
+        Rect::new(at, size).ok()
+    }
+
     /// The size the client of `window` is asked for to fill a frame of `frame`: the frame
     /// without the decoration of the state it is to be configured with next, each side
     /// rounded half away from zero. One past the logical coordinates (never a size the

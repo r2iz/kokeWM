@@ -311,6 +311,15 @@ pub(crate) const COMMANDS: &[Spec] = &[
         example: "ime restart",
     },
     Spec {
+        words: &[L("input-devices")],
+        tail: Tail::Nothing,
+        flags: &[JSON],
+        about: "the input devices, with the name, vendor and product that [[input.device]] in \
+                config.toml matches, what each is set to, and the output a drawing tablet \
+                spans; --json: kokeWM's answer as a JSON line",
+        example: "input-devices",
+    },
+    Spec {
         words: &[L("policy"), L("restart")],
         tail: Tail::Nothing,
         flags: &[],

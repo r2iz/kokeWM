@@ -3,7 +3,7 @@
 //! devices opened through the seat session, its events handed over by Smithay's
 //! `LibinputInputBackend` and translated (`translate`, pure), and its devices set as the app
 //! asks (`configure`), its keyboards' lock LEDs lit as the app's keyboard state says
-//! (`leds`); what its drawing tablets are is asked of them in `tablet`. The app suspends
+//! (`leds`); what a device's hardware is is asked of it in `hardware`. The app suspends
 //! libinput while the session is paused and resumes it on the activation; libinput then adds
 //! the devices again.
 //!
@@ -11,8 +11,8 @@
 //! pure parts with fakes.
 
 pub(crate) mod configure;
+mod hardware;
 pub(crate) mod leds;
-mod tablet;
 pub(crate) mod translate;
 
 use smithay::backend::input::InputEvent as BackendEvent;
@@ -20,12 +20,14 @@ use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface}
 use smithay::backend::session::Session as _;
 use smithay::backend::session::libseat::LibSeatSession;
 use smithay::reexports::input::event::pointer::PointerButtonEvent;
-use smithay::reexports::input::{Device, Libinput};
+use smithay::reexports::input::event::switch::SwitchEvent;
+use smithay::reexports::input::event::{DeviceEvent, EventTrait as _};
+use smithay::reexports::input::{Device, Event, Libinput};
 
 use super::error::TtyError;
 use crate::input::device::{DeviceSettings, Leds};
-use crate::input::{DeviceId, DeviceInfo, InputEvent};
-use configure::{Setting, SettingError, configure};
+use crate::input::{DeviceId, InputEvent};
+use configure::{Outcome, configure};
 use leds::KeyboardLeds;
 use translate::{AbsoluteSpace, SeatButtonCount, Translator};
 
@@ -71,35 +73,35 @@ impl LibinputSeat {
 
     /// The keyboards show `leds` from now on (each one, if they changed).
     pub(crate) fn show_leds(&mut self, leds: Leds) {
-        self.leds.show(
-            leds,
-            self.translator
-                .devices_mut()
-                .map(|(info, device, _)| (info, device)),
-        );
+        self.leds.show(leds, self.translator.devices_mut());
     }
 
-    /// Sets device `id` as `settings` say; returns what it did not take.
-    pub(crate) fn configure(
-        &mut self,
-        id: DeviceId,
-        settings: &DeviceSettings,
-    ) -> Vec<(Setting, SettingError)> {
+    /// Sets device `id` as `settings` say; returns what was asked of it.
+    pub(crate) fn configure(&mut self, id: DeviceId, settings: &DeviceSettings) -> Vec<Outcome> {
         self.translator
             .device_mut(id)
             .map(|(device, defaults)| configure(device, settings, defaults))
             .unwrap_or_default()
     }
 
-    /// Sets every device as `settings` says for it; returns what each did not take.
-    pub(crate) fn configure_all(
-        &mut self,
-        settings: impl Fn(&DeviceInfo) -> DeviceSettings,
-    ) -> Vec<(DeviceInfo, Vec<(Setting, SettingError)>)> {
-        self.translator
-            .devices_mut()
-            .map(|(info, device, defaults)| {
-                (info.clone(), configure(device, &settings(info), defaults))
+    /// The devices that came and went as libinput was started, suspended or resumed, and the
+    /// switches that are on (a closed lid): to be taken right after. libinput does not tell the loop of them, so that Smithay's source
+    /// would hand them over with the next input only. What a suspended device lets go of is
+    /// left out: the app released it all.
+    pub(crate) fn take_device_changes(&mut self) -> Vec<BackendEvent<LibinputInputBackend>> {
+        self.context
+            .by_ref()
+            .filter_map(|event| match event {
+                Event::Device(DeviceEvent::Added(event)) => Some(BackendEvent::DeviceAdded {
+                    device: event.device(),
+                }),
+                Event::Device(DeviceEvent::Removed(event)) => Some(BackendEvent::DeviceRemoved {
+                    device: event.device(),
+                }),
+                Event::Switch(SwitchEvent::Toggle(event)) => {
+                    Some(BackendEvent::SwitchToggle { event })
+                }
+                _ => None,
             })
             .collect()
     }

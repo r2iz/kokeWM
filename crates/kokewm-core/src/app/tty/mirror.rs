@@ -241,6 +241,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 connector,
                 source: h.id,
                 frame,
+                lit: true,
             });
             self.runtime.state_mut().mirror_shows(id, view);
             if behind {
@@ -310,7 +311,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// changed (one was refused, or lit again), the heads that would mirror them are configured
     /// for what they show then (`mirror_fallback`). If KMS refuses that too, they stay as they
     /// are until the heads are next configured, which asks it again (`fd_retry` does so while
-    /// a head may light later).
+    /// a head may light later), unless none would show the desktop (`last_lit`).
     pub(super) fn follow_unlit_sources(&mut self) {
         if !self.session.is_active() || self.stop.is_stopping() {
             return;
@@ -326,6 +327,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             self.desired = self.wanted(&self.wishes, &self.shown);
             self.follow_heads_left_off(&e);
         }
+        // A mirror KMS refused before is not tried again for its new role alone.
+        self.light_what_can_be();
     }
 
     /// Tells, once, that no head that is on shows the desktop: each is black without the head
@@ -361,7 +364,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 problem,
             });
         }
-        let refused = self.want(wishes).map_err(|e| self.refusal(e))?;
+        let refused = self.want_changed(wishes)?;
         if !refused.is_empty() {
             return Err(OutputChangeError::StepsRefused(refused));
         }

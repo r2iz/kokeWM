@@ -8,7 +8,7 @@ use koke_time::Clock;
 use smithay::input::keyboard::Keycode;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
-use super::{InputState, Origin, State, TOOLS, physical_mods, run, users_own};
+use super::{InputState, Origin, State, TOUCH, physical_mods, run, users_own};
 use crate::app::agent::{Cue, Decision};
 use crate::app::focus::Hit;
 use crate::input::binding::{Action, ModKey, Mods};
@@ -74,9 +74,9 @@ impl Control {
         None
     }
 
-    /// Whether the controls took a tool's press of `button`, and wait for its release.
-    pub(super) fn captures_tools(&self, button: u32) -> bool {
-        self.buttons.contains(&(TOOLS, button))
+    /// Whether the controls took the press of `button` by `source`, and wait for its release.
+    pub(super) fn captures(&self, source: Option<u64>, button: u32) -> bool {
+        self.buttons.contains(&(source, button))
     }
 
     pub(super) fn synthetic_motion(&mut self) {
@@ -129,6 +129,7 @@ impl State {
             || self.interactive.is_active()
             || input.gesture.is_some()
             || input.tablets.touches()
+            || input.touches.touches()
             || self.mode_owns_keyboard()
             || self.mode_owns_pointer()
     }
@@ -158,6 +159,7 @@ impl State {
 
     pub(super) fn physical_pointer_here(&self) -> bool {
         self.input.pointer_inside
+            && !self.input.touches.pointer_rests()
             && !self.input.control.synthetic
             && self.input.control.physical == Some(self.pointer_location())
     }
@@ -366,14 +368,40 @@ pub(super) fn intercept(
     }
 }
 
-/// Whether the controls take a tablet's tool's press or release of `code`.
-pub(super) fn tool_button(state: &mut State, code: u32, pressed: bool, stage: Stage) -> bool {
+/// Whether the controls take the press or release of `code` by `source`, a tool or a finger:
+/// it is an event of its own only for the pointer, so its arrival is looked at here as well.
+pub(super) fn takes_button(
+    state: &mut State,
+    source: Option<u64>,
+    code: u32,
+    pressed: bool,
+    stage: Stage,
+) -> bool {
     #[cfg(test)]
     if state.input.control.bypass_motion_hooks {
         return false;
     }
-    (state.agent_pointer_checks() || !state.input.control.buttons.is_empty())
-        && button(state, TOOLS, code, pressed, stage)
+    let mut takes = |stage| {
+        (state.agent_pointer_checks() || !state.input.control.buttons.is_empty())
+            && button(state, source, code, pressed, stage)
+    };
+    (stage == Stage::Arrival && takes(Stage::Arrival)) || takes(Stage::Dispatch)
+}
+
+/// The press of `code` by `source` is taken back: whether the controls had it, which it then
+/// does not work.
+pub(super) fn forget_button(state: &mut State, source: Option<u64>, code: u32) -> bool {
+    let control = &mut state.input.control;
+    let had = control.buttons.remove(&(source, code));
+    if had {
+        control.confirm = None;
+    }
+    had
+}
+
+/// Whether the controls took a finger's press, and wait for its release.
+pub(super) fn pressed_by_touch(state: &State) -> bool {
+    state.input.control.captures(TOUCH, LEFT)
 }
 
 fn button(state: &mut State, source: Option<u64>, code: u32, pressed: bool, stage: Stage) -> bool {

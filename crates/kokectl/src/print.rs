@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What kokectl prints of kokeWM's answer, for people.
 
+mod input_devices;
+mod printable;
 mod shell;
 mod shortcuts;
 mod ui;
@@ -31,6 +33,7 @@ pub(crate) fn reply(request: &Request, payload: Value) -> Result<String, IpcErro
         Request::DebugSurfaces => surfaces(&reply::decode(payload)?),
         Request::DebugToplevels { focused } => toplevels(&reply::decode(payload)?, *focused),
         Request::DebugUi { .. } => ui::ui(&reply::decode(payload)?),
+        Request::InputDevices => input_devices::input_devices(&reply::decode(payload)?),
         Request::ShortcutsList => shortcuts::shortcuts(&reply::decode(payload)?),
         Request::ToplevelList => shell::toplevels(&reply::decode(payload)?),
         Request::WorkspaceList => shell::workspaces(&reply::decode(payload)?),

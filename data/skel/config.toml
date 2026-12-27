@@ -23,27 +23,45 @@
 #repeat = { delay_ms = 600, rate_hz = 25 }
 
 ## Every pointing device: "adaptive" or "flat" acceleration, its speed (-1 to 1), and
-## natural scrolling.
+## natural scrolling. The mice, trackballs and trackpoints have more, as the device has them
+## unless set here: left_handed, middle_emulation (left and right at once are the middle
+## button), scroll_method ("no-scroll", or "on-button-down": moving the device scrolls while
+## scroll_button is down; 0x112 is the middle button), scroll_button_lock (a click holds that
+## button until the next) and rotation (0 to 359 degrees clockwise). An acceleration of your
+## own is a pointer speed for the device's speed at 0, at step, at 2 * step...:
+##   [input.pointer]
+##   scroll_method = "on-button-down"
+##   scroll_button = 0x112
+##   accel_profile = { custom = { motion = { step = 1.0, points = [0.0, 1.0, 3.0] } } }
 #[input.pointer]
 #accel_profile = "adaptive"
 #accel_speed = 0.0
 #natural_scroll = false
 
-## The touchpads take [input.pointer]'s settings, but those set here (accel_profile,
-## accel_speed, natural_scroll) and tapping (libinput's default unless set):
+## The touchpads take accel_profile, accel_speed and natural_scroll from [input.pointer] where
+## they are not set here, and their other settings from libinput. drag_lock is false, true
+## (for a moment) or "sticky" (until the next tap); finger_drag is "disabled", "three-finger"
+## or "four-finger" (which takes the swipes of that many fingers):
 ##   [input.touchpad]
 ##   tap = true
 ##   natural_scroll = true
 ##   tap_drag = true
 ##   drag_lock = false
 ##   tap_button_map = "lrm"
+##   finger_drag = "disabled"
 ##   click_method = "clickfinger"
+##   clickfinger_button_map = "lrm"
+##   left_handed = false
+##   middle_emulation = false
 ##   scroll_method = "two-finger"
 ##   disable_while_typing = true
+##   disable_while_trackpointing = true
 ##   send_events = "enabled"
 
 ## Finger scrolling and desktop gestures. By default every gesture goes to the
-## application. Swipe and hold use at least three fingers. Pinch uses at least two.
+## application. Swipe and hold use at least three fingers. Pinch uses at least two. A gesture
+## takes spawn, vt or an action of [bindings] too (all but the switchers), once, as the
+## fingers lift; when_inhibited = true keeps it while an application inhibits shortcuts.
 ##   [input.gestures]
 ##   scroll_factor = 1.0
 ##   distance = 240
@@ -54,27 +72,65 @@
 ##     { fingers = 3, gesture = "swipe-up", action = "expo" },
 ##     { fingers = 4, gesture = "swipe-left", action = "cube" },
 ##     { fingers = 4, gesture = "swipe-right", action = "cube" },
+##     { fingers = 4, gesture = "swipe-up", spawn = ["alacritty"] },
+##     { fingers = 4, gesture = "hold", action = "wrot-reset-one" },
 ##   ]
 
-## The drawing tablets: what they span ("layout", "focused" (the output of the window with
-## the focus) or an output's name), the part of the tablet in use (x, y, width, height, as
-## fractions), the pressures sent as none and as full, and the pointer buttons a pen's
-## buttons stand for in an application that takes no tablet ("left", "right", "middle",
-## "back", "forward" or "none"). A tablet with a picture beside other monitors needs its
-## own output's name. relative (tools move the cursor as a mouse; by default only a tablet's
-## mouse and lens do) and display (the tablet turns with its output; by default as the
-## device says) are true or false:
+## The drawing tablets: what they span ("auto" (a pen display its own monitor, if kokeWM is
+## sure which that is; else every output), "layout" (every output), "focused" (the output of
+## the window with the focus) or an output's name), the part of the tablet in use (x, y,
+## width, height, as fractions), the pressures sent as none and as full, and the pointer
+## buttons a pen's buttons stand for in an application that takes no tablet ("left", "right",
+## "middle", "back", "forward" or "none"). `kokectl input-devices` tells what a tablet spans
+## and why. relative (tools move the cursor as a mouse; by default only a tablet's mouse and
+## lens do) and display (the tablet has a screen under it, and turns with its output; by
+## default as the device says) are true or false:
 ##   [input.tablet]
 ##   output = "DP-2"
 ##   relative = false
 ##   display = true
 #[input.tablet]
-#output = "layout"
+#output = "auto"
 #area = [0.0, 0.0, 1.0, 1.0]
 #keep_aspect = false
 #left_handed = false
 #pressure_range = [0.0, 1.0]
 #buttons = ["right", "middle", "back"]
+
+## The touch screens: whether their fingers are used, and what they span ("auto" (its own
+## monitor, if kokeWM is sure which that is; else the built-in panel, else the only monitor
+## that may be, else every output), "layout", "focused" or an output's name, as for the
+## tablets, but the fingers do nothing while that is off or not connected). Swipes and pinches
+## of three fingers and more do what [input.touch.gestures] says, in the words of
+## [input.gestures]; by default they are the application's:
+##   [input.touch.gestures]
+##   bindings = [
+##     { fingers = 3, gesture = "swipe-up", action = "expo" },
+##     { fingers = 3, gesture = "swipe-left", action = "next-group" },
+##   ]
+#[input.touch]
+#enabled = true
+#output = "auto"
+#[input.touch.gestures]
+#distance = 240
+#inertia_ms = 90
+
+## Settings for some of the devices: `kokectl input-devices` lists them with their names and
+## numbers. An entry is for the devices that match all of name (`*`: any characters), vendor,
+## product and kind ("mouse", "touchpad", "tablet", "touchscreen" or "keyboard") it gives, and
+## sets the keys of [input.pointer], [input.touchpad], [input.tablet] and [input.touch] on
+## them. calibration corrects where a pen display or a touch screen points: [a, b, c, d, e, f]
+## turns the place x, y (from 0 to 1) into a*x + b*y + c, d*x + e*y + f, in place of udev's
+## LIBINPUT_CALIBRATION_MATRIX. Of the entries for a device, the first that has a setting
+## decides it, before the sections above:
+##   [[input.device]]
+##   name = "Logitech G502"
+##   pointer = { accel_speed = -0.5 }
+##   [[input.device]]
+##   vendor = 0x056a
+##   kind = "tablet"
+##   calibration = [1.0, 0.0, -0.006, 0.0, 1.0, 0.0]
+##   tablet = { output = "DP-2" }
 
 ## Key bindings. Mod is Super on the TTY; nested in another compositor, "auto" is Super
 ## when the host can be asked to pass its shortcuts, else Alt. A binding is an action's
@@ -238,8 +294,11 @@
 ## The fastest refresh an output is driven at in HDR (1 to 1000 Hz). HDR asked of an output
 ## in a faster mode drives it in the fastest refresh of the same size this allows, and SDR
 ## takes its own mode back (kokectl output NAME hdr on|off|toggle).
+## panel_off_when_lid_closed: a laptop's own panel is off while its lid is closed and another
+## output shows the desktop. Whether the laptop sleeps is logind's to say (HandleLidSwitch).
 #[outputs]
 #hdr_max_refresh_hz = 60.0
+#panel_off_when_lid_closed = false
 
 ## Client buffers shown as they are by the display planes, without kokeWM drawing them
 ## (SDR outputs only). direct: a fullscreen window's buffer may be scanned out on the primary

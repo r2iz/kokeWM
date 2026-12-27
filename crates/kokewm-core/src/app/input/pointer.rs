@@ -17,6 +17,7 @@
 use koke_geom::{GlobalLogical, OutputLogical, Point, Rect};
 use koke_time::Clock;
 use smithay::backend::input::{Axis, AxisSource as SmithayAxisSource, ButtonState, InputTime};
+use smithay::desktop::PopupPointerGrab;
 use smithay::input::pointer::{
     AxisFrame as SmithayAxisFrame, ButtonEvent, ClickGrab, CursorIcon, GestureHoldBeginEvent,
     GestureHoldEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
@@ -27,7 +28,8 @@ use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::SERIAL_COUNTER;
 
-use super::{Origin, State, micros, tablet};
+use super::{Origin, State, micros, tablet, touch};
+use crate::app::activation::PressKind;
 use crate::app::client::{self, UserAction};
 use crate::app::decoration::part_cursor;
 use crate::app::focus::{FocusTarget, Hit};
@@ -250,8 +252,8 @@ fn dispatch_motion(
     hit: Option<Hit<WlSurface>>,
 ) -> Option<WindowId> {
     // A window crossing a sibling must not displace that client's agent seat; what a tool's
-    // stroke crosses is the stroke's client's still.
-    let stroke = state.input.tablets.held_by_client();
+    // stroke crosses is the stroke's client's still, and so is what a finger does.
+    let stroke = state.input.tablets.held_by_client() || state.input.touches.keep_pointer_off();
     let hit = hit.filter(|_| state.input.control.moving.is_none() && !stroke);
     let under = hit.clone().and_then(window_of);
     let held = state.turned_click_target(hit.as_ref());
@@ -358,6 +360,9 @@ pub(super) fn button(
     let mut mode_press = false;
     if pressed {
         let first = !moving && state.input.buttons.is_empty();
+        if state.input.buttons.is_empty() {
+            state.input.first_press = Some((source, button));
+        }
         state.input.buttons.push(button);
         if first {
             state.layers_pressed(hit.as_ref());
@@ -385,6 +390,7 @@ pub(super) fn button(
     } else {
         state.input.buttons.retain(|&b| b != button);
         if state.input.buttons.is_empty() {
+            state.input.first_press = None;
             state.overview_released();
             state.drag_released();
             pick_release = true;
@@ -420,7 +426,8 @@ pub(super) fn button(
         if let Some(focus) = &focus {
             client::note_user_action(focus, UserAction::ButtonPress, event.serial);
         }
-        state.activation_pressed(focus.as_ref(), event.serial);
+        let at = state.pointer_location();
+        state.activation_pressed(focus.as_ref(), event.serial, PressKind::Pointer, at);
     }
     if state.take_drop()
         && let Some(window) = hit.clone().and_then(window_of)
@@ -522,6 +529,71 @@ pub(super) fn reset(state: &mut State) {
     state.hover_settle();
 }
 
+/// Takes the press of `button` by `source` back: the pointer goes off what it is on, and the
+/// button up on nothing, so that nobody has a click or a drop of it. What the press began of a
+/// mode or a pick ends with it, whatever else is still down. A client's own popups' grab stays.
+/// Where another source has the same button down, what the press does is that source's; if
+/// `source` pressed first, all it does is its own, and the other's press ends with it.
+pub(super) fn take_back(state: &mut State, source: Option<u64>, button: u32, time_us: u64) {
+    if !state.input.button_sources.remove(&(source, button)) {
+        return;
+    }
+    let first = state.input.first_press == Some((source, button));
+    if first {
+        state.input.first_press = None;
+    }
+    let mut sources = state.input.button_sources.iter();
+    if !first && sources.any(|&(_, held)| held == button) {
+        return;
+    }
+    (state.input.button_sources).retain(|&(_, held)| held != button);
+    state.cancel_toplevel_drag();
+    state.input.control.moving = None;
+    state.input.pointer_given = None;
+    state.input.turned_origin = None;
+    let pointer = state.seat.pointer.clone();
+    let time = InputTime::from_micros(time_us);
+    let nowhere = MotionEvent {
+        location: pointer.current_location(),
+        serial: SERIAL_COUNTER.next_serial(),
+        time,
+    };
+    pointer.motion(state, None, &nowhere);
+    let menus = pointer.with_grab(|_, grab| grab.is::<PopupPointerGrab<State>>());
+    if menus == Some(false) {
+        // The focus goes to what the motion before said: none.
+        pointer.unset_grab(state, SERIAL_COUNTER.next_serial(), time);
+    }
+    state.input.buttons.retain(|&b| b != button);
+    let release = ButtonEvent {
+        serial: SERIAL_COUNTER.next_serial(),
+        time,
+        button,
+        state: ButtonState::Released,
+    };
+    pointer.button(state, &release);
+    pointer.frame(state);
+    state.take_drop();
+    state.decoration_button(None, button, false);
+    state.decorations_cancelled();
+    state.live_cursors_cancelled();
+    if state.input.buttons.is_empty() {
+        state.input.first_press = None;
+    }
+    if first || state.input.buttons.is_empty() {
+        forget_first_press(state);
+    }
+    state.interactive.forget_snap();
+    state.finish_interactive();
+    state.finish_effect_drag();
+}
+
+/// The press that began something of a mode or a pick is taken back.
+fn forget_first_press(state: &mut State) {
+    state.overview_press_forgotten();
+    state.screenshot_press_forgotten();
+}
+
 /// The pointer left every output: the buttons down go up, then it leaves its surface.
 pub(super) fn left(state: &mut State) {
     state.input.pointer_inside = false;
@@ -547,12 +619,15 @@ pub(super) fn left(state: &mut State) {
 }
 
 /// Lets the buttons down go up, in the order they went down, without their own releases:
-/// the surface that has the pointer sees them go up, and a decoration's button they pressed
-/// does nothing (as when it is released off the button), nor does a move's snap.
+/// the surface that has the pointer sees them go up, a drag is cancelled, not dropped, and a
+/// decoration's button they pressed does nothing (as when it is released off the button), nor
+/// does a move's snap, the area of a pick or what turned a mode.
 fn release_buttons(state: &mut State) {
-    state.cancel_toplevel_drag();
+    state.cancel_drag();
+    forget_first_press(state);
     state.input.control.moving = None;
     state.input.button_sources.clear();
+    state.input.first_press = None;
     let pointer = state.seat.pointer.clone();
     let time = InputTime::from_micros(micros(state.clock.now()));
     for button in std::mem::take(&mut state.input.buttons) {
@@ -565,8 +640,6 @@ fn release_buttons(state: &mut State) {
         pointer.button(state, &event);
         state.decoration_button(None, button, false);
     }
-    // A drop these releases make is not the user's: no focus follows it.
-    state.take_drop();
     state.interactive.forget_snap();
 }
 
@@ -694,6 +767,7 @@ impl State {
             || self.session_locked()
             || self.mode_owns_pointer()
             || self.hover_held()
+            || self.input.touches.pointer_rests()
             || self.drag.is_some()
             || self.seat.pointer.is_grabbed()
         {
@@ -821,7 +895,7 @@ impl State {
             }
             return;
         }
-        if tablet::refresh(self) {
+        if tablet::refresh(self) || touch::refresh(self) {
             return;
         }
         let hit = self.hit(at);
@@ -878,10 +952,12 @@ impl State {
     /// Takes the pointer's grab away (a click, a move or resize, a popup's, a drag): the
     /// screen locked or an overview mode opened, which own the pointer from then on. A move
     /// or resize this ends is no drop (a move's snap does nothing), a drag is cancelled, and
-    /// the buttons still down go up for no client. [`Self::repoint`] then gives the pointer
+    /// the buttons still down go up for no client; the tools and the fingers go from their
+    /// clients. [`Self::repoint`] then gives the pointer
     /// to what is under it.
     pub(crate) fn end_pointer_grab(&mut self) {
         tablet::leave_clients(self);
+        touch::leave_clients(self);
         if self.input.control.moving.is_some() {
             // Clear the press through its own grab before a lock or pick takes focus.
             reset(self);

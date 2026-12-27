@@ -319,15 +319,13 @@ impl State {
         let id = self
             .window_of(root)
             .or_else(|| self.popup_window_of(root))?;
-        let at = self.windows.shown_at(id)?;
-        let size = self.frame_size(self.windows.get(id)?.window());
-        Rect::new(at, size).ok()
+        self.shown_frame(id)
     }
 }
 
 /// Whether input `event` is the user's activity: a physical or remote key (excluding
 /// input method handback), the pointer's motion (relative too), buttons and scrolls,
-/// touchpad gestures, and a tablet's tool. A nested host's keyboard entering, the pointer
+/// touchpad gestures, a tablet's tool, and fingers. A nested host's keyboard entering, the pointer
 /// leaving or a reset at a pause is not.
 fn is_activity(event: &InputEvent) -> bool {
     match event {
@@ -339,13 +337,15 @@ fn is_activity(event: &InputEvent) -> bool {
         | InputEvent::PointerButton { .. }
         | InputEvent::PointerAxis(_)
         | InputEvent::Tablet(_)
+        | InputEvent::Touch(_)
         | InputEvent::Gesture(_)
         | InputEvent::DeviceGesture(..) => true,
         InputEvent::KeyboardReset { .. }
         | InputEvent::PointerReset
         | InputEvent::PointerLeft
         | InputEvent::DeviceAdded(_)
-        | InputEvent::DeviceRemoved(_) => false,
+        | InputEvent::DeviceRemoved(_)
+        | InputEvent::Switch(_) => false,
     }
 }
 

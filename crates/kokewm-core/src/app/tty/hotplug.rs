@@ -331,7 +331,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// gaps or overlaps: the heads there before move when one between them went or one came
     /// where they are), and configures them (a head KMS refuses stays off, with a WARN). The
     /// outputs that moved are laid out again, their windows with them.
-    fn want_connected_heads(&mut self) {
+    pub(super) fn want_connected_heads(&mut self) {
         let desired = self.wanted(&self.wishes, &self.shown);
         self.desired = desired.clone();
         self.configure_wanted(desired);

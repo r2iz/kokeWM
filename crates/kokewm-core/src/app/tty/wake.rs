@@ -43,6 +43,7 @@ use koke_timing::{ClockEvent, FrameClock as _};
 use super::power::HeadPower;
 use super::{TtyApp, refresh_interval};
 use crate::app::deadline::DeadlineTimer;
+use crate::app::input;
 use crate::app::input_capture::CaptureEnd;
 use crate::app::wake::{HeadWake, SleepClock, Verdict, WakeDetector, WakeStep};
 use crate::backend::tty::color::{ConnectorColor as _, ConnectorColors};
@@ -143,9 +144,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         // The simulation jumps at its next advance (ADR-006 decision 5).
         self.runtime.state_mut().animations_woke();
         // logind may not have told of the sleep.
-        self.runtime
-            .state_mut()
-            .end_capture(CaptureEnd::Interrupted);
+        let state = self.runtime.state_mut();
+        state.end_capture(CaptureEnd::Interrupted);
+        input::forget_contacts(state);
         if self.stop.is_stopping() {
             return;
         }

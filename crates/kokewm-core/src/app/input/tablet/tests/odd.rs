@@ -7,14 +7,6 @@ use crate::config::parse;
 use crate::testkit::client::ShmContents;
 use crate::testkit::input_codes::{BTN_LEFT, BTN_STYLUS};
 
-/// Nothing is held and no tool is anywhere, for the pointer and the clients.
-fn assert_at_rest(f: &Fixture) {
-    let state = f.state();
-    assert!(state.input.buttons().is_empty());
-    assert!(!state.input.tablets.touches());
-    assert!(!state.seat.pointer.is_grabbed());
-}
-
 #[test]
 fn a_tool_that_does_not_come_near_first_works_from_its_first_event() {
     let firsts = [
@@ -151,16 +143,16 @@ fn a_tablet_pulled_out_during_a_stroke_ends_it() {
         let (said, pointer) = told(&mut f, &mut client);
         assert_eq!(said.contains(&ToolSaid::Up), takes);
         assert_eq!(said.contains(&ToolSaid::ProximityOut), takes);
-        let up = SeatEvent::Button {
-            button: BTN_LEFT,
-            pressed: false,
-        };
-        assert_eq!(pointer.contains(&up), !takes, "{pointer:?}");
+        // Nobody lifted it: no click comes of it.
+        let leaves = |event: &SeatEvent| matches!(event, SeatEvent::PointerLeave { .. });
+        assert_eq!(pointer.iter().any(leaves), !takes, "{pointer:?}");
+        let up = |event: &SeatEvent| matches!(event, SeatEvent::Button { .. });
+        assert!(!pointer.iter().any(up), "{pointer:?}");
         assert_at_rest(&f);
         pen.tip(&mut f, false);
         // The same device again, and once more over itself.
-        plug(&mut f, TABLET, "a tablet", TabletInfo::default());
-        plug(&mut f, TABLET, "a tablet", TabletInfo::default());
+        plug(&mut f, tablet(TABLET, "a tablet"));
+        plug(&mut f, tablet(TABLET, "a tablet"));
         pen.comes(&mut f, 10.0, 10.0);
         pen.tip(&mut f, true);
         let (said, _) = told(&mut f, &mut client);
@@ -220,7 +212,7 @@ fn lost_stroke(tip: bool) -> (Fixture, Hand, TestClient, ClientToplevel) {
     let (mut f, client, _) = with_tablet();
     let first = window_ids(&f)[0];
     let config = parse("[input.tablet]\nbuttons = ['none', 'middle', 'back']\n").expect("valid");
-    f.state_mut().use_config(config);
+    f.use_config(config);
     let mut below = f.connect().expect("a client");
     let window = f.map_toplevel(&mut below).expect("a window");
     for id in window_ids(&f) {

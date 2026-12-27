@@ -20,6 +20,7 @@ use super::output_change::{DESK, DP2, DP4, HDMI, heads, mode, on};
 use super::{LIMITS, Session};
 use crate::app::ipc::answer;
 use crate::app::output_change::{OutputChange, OutputChangeError, OutputSet, PowerChange};
+use crate::app::power::PowerAsk;
 use crate::app::profiles::{ModeSpec, OutputSettings};
 use crate::app::tty::outputs::ScanoutModifiers;
 use crate::output::configure::{HeadId, Mode, Power, Shows};
@@ -187,15 +188,17 @@ fn the_activation_shows_a_head_its_rollback_lit_as_on() {
 }
 
 /// A hotplug (HDMI-A-2 unplugged and plugged again) reads `outputs.toml` again, which asks
-/// DP-2 (powered off) at 30 Hz and DP-4 in 640x480, and KMS refuses every chain of DP-4 in
-/// it: the rollback lights DP-2 again in its 60 Hz, and the hotplug's configuration goes on
-/// from the heads as driven: DP-4 stays off, DP-2 is made in its 30 Hz and powered off, as
-/// shown.
+/// DP-2 (powered off for the idleness) at 30 Hz and DP-4 in 640x480, and KMS refuses every chain
+/// of DP-4 in it: the rollback lights DP-2 again in its 60 Hz, and the hotplug's configuration
+/// goes on from the heads as driven: DP-4 stays off, for DP-2 shows the desktop once the user is
+/// back, and DP-2 is made in its 30 Hz and powered off, as shown.
 #[test]
 fn a_hotplug_goes_on_from_the_heads_its_rollback_drove() {
     let _slot = GpuSlot::acquire();
     let (mut s, dir) = on(DESK);
-    s.power_off("DP-2");
+    let monitor = s.app.monitor_of("DP-2").expect("connected");
+    (s.app.power_monitors(&[(monitor, PowerAsk::IdleOff)], false)).expect("powered off");
+    s.until_no_flip_pending("the head is turned off");
     fs::write(dir.path().join("outputs.toml"), ELSEWHERE).expect("written");
     s.app
         .kms

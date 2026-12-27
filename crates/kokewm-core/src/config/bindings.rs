@@ -17,7 +17,7 @@ use crate::input::binding::{Action, BindingFlags, BindingSpec, EmergencyAction, 
 use crate::input::table::{BindingRefused, BindingTable};
 
 /// The highest VT a binding may switch to (the kernel's MAX_NR_CONSOLES).
-const MAX_VT: u32 = 63;
+pub(super) const MAX_VT: u32 = 63;
 
 /// The keys a host compositor that cannot be asked to pass its shortcuts keeps for itself
 /// (m2-plan 3.6).
@@ -91,7 +91,7 @@ pub(crate) enum BindingAction {
 impl BindingAction {
     /// The action of the binding table. A VT switch is the one of the emergency
     /// combinations (Ctrl+Alt+F1–F12), on keys of the configuration's choice.
-    fn action(&self) -> Action {
+    pub(super) fn action(&self) -> Action {
         match self {
             Self::Spawn(argv) => Action::Spawn(argv.clone()),
             Self::Exit => Action::Exit,
@@ -380,7 +380,7 @@ impl From<NamedAction> for BindingAction {
     }
 }
 
-fn valid_command(argv: &[String], _: &()) -> garde::Result {
+pub(super) fn valid_command(argv: &[String], _: &()) -> garde::Result {
     match argv.first() {
         None => Err(garde::Error::new("the command is empty")),
         Some(program) if program.is_empty() => {
