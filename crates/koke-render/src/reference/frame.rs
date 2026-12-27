@@ -2004,6 +2004,7 @@ mod tests {
                 copy: Rect::from_edges(0.0, 0.0, f64::from(W), f64::from(H)).unwrap(),
                 anchor,
                 tile: false,
+                over_black: false,
                 tint: Premultiplied([1.0; 4]),
                 filter: Filter::Nearest,
             };
@@ -2072,6 +2073,87 @@ mod tests {
                     .filter(|&&(x, y)| carried.rgba(x, y) != shape.rgba(x, y))
                     .count();
                 assert!(differ * 8 > cells.len(), "{name}: {differ} moved");
+            }
+        }
+    }
+
+    /// An image over black in a rounded shape hides what lies behind it as the black alone
+    /// does, whatever alpha the image has there: the shape's edge is covered once.
+    mod images_over_black {
+        use koke_geom::{Affine2, Buffer, Homography, Rect, Transform};
+
+        use super::*;
+        use crate::ops::{
+            CornerRadii, Filter, ImageAnchor, ImagePaint, Paint, Premultiplied, RoundedRect,
+            Sampling,
+        };
+
+        fn over_white(
+            map: Homography<Framebuffer, Framebuffer>,
+            draw: &Paint<RefTexture>,
+        ) -> Image8 {
+            let mut f = RefFrame::new(48, 48, Fourcc::XRGB8888);
+            let whole = vec![rect(0, 0, 48, 48)];
+            f.record(DrawOp::Clear {
+                color: Premultiplied([1.0; 4]),
+                at: whole.clone(),
+            });
+            f.record(DrawOp::Paint {
+                shape: RoundedRect {
+                    rect: Rect::from_edges(8.0, 8.0, 40.0, 40.0).unwrap(),
+                    radii: CornerRadii([9.0; 4]),
+                },
+                paint: draw.clone(),
+                map,
+                clip: None,
+                damage: whole,
+            });
+            f.finish(&EncodeDamage::Full, None)
+        }
+
+        /// Black of `alpha`, once over the shape, or `tile`d (with no edge of its own).
+        fn black_image(alpha: u8, over_black: bool, tile: bool) -> Paint<RefTexture> {
+            Paint::Image {
+                tex: RefTexture {
+                    image: Image8::from_fn(4, 4, Fourcc::ARGB8888, |_, _| [0, 0, 0, alpha]),
+                },
+                image: ImagePaint {
+                    sampling: Sampling {
+                        src: Rect::<f64, Buffer>::from_edges(0.0, 0.0, 4.0, 4.0).unwrap(),
+                        uv_transform: Transform::Normal,
+                        y_invert: false,
+                    },
+                    copy: Rect::from_edges(8.0, 8.0, 40.0, 40.0).unwrap(),
+                    anchor: ImageAnchor::Shape,
+                    tile,
+                    over_black,
+                    tint: Premultiplied([1.0; 4]),
+                    filter: Filter::Nearest,
+                },
+            }
+        }
+
+        #[test]
+        fn its_alpha_does_not_change_what_the_shape_hides() {
+            let center = koke_geom::Point::new(24.0, 24.0);
+            for map in [Affine2::identity(), Affine2::rotation(0.3).about(center)] {
+                let map = map.homography();
+                let opaque = over_white(map, &black_image(255, false, true));
+                let corner = |image: &Image8| {
+                    (0..48)
+                        .flat_map(|y| (0..48).map(move |x| (x, y)))
+                        .filter(|&(x, y)| !matches!(image.rgba(x, y)[0], 0 | 255))
+                        .count()
+                };
+                assert!(corner(&opaque) > 8, "its corners are smoothed");
+                for alpha in [0, 100, 255] {
+                    let drawn = over_white(map, &black_image(alpha, true, false));
+                    assert_eq!(drawn.bytes, opaque.bytes, "an alpha of {alpha}");
+                }
+                assert_ne!(
+                    over_white(map, &black_image(100, false, true)).bytes,
+                    opaque.bytes
+                );
             }
         }
     }

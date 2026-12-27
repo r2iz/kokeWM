@@ -778,7 +778,7 @@ pub enum RecordedFill {
     /// A gradient.
     Gradient(GradientFill),
     /// An image: its texture, sampled rectangle and contents' transform, where one copy
-    /// lies and in what units, whether it repeats, and its tint.
+    /// lies and in what units, whether it repeats and lies over black, and its tint.
     Image {
         texture: RecordingTexture,
         src: Rectangle<f64, Buffer>,
@@ -786,6 +786,7 @@ pub enum RecordedFill {
         copy: koke_geom::Rect<f64, koke_geom::OutputPhysical>,
         anchor: koke_render::ops::ImageAnchor,
         tile: bool,
+        over_black: bool,
         tint: [f32; 4],
     },
 }
@@ -1394,6 +1395,7 @@ impl EffectOps for RecordingEffects<'_, '_> {
                 copy: image.copy,
                 anchor: image.anchor,
                 tile: image.tile,
+                over_black: image.over_black,
                 tint: image.tint,
             },
         };

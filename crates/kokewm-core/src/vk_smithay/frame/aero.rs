@@ -167,6 +167,7 @@ pub(crate) enum ResolvedFill<'a, T> {
         copy: Rect<f64, OutputPhysical>,
         anchor: ImageAnchor,
         tile: bool,
+        over_black: bool,
         tint: [f32; 4],
     },
 }
@@ -189,6 +190,7 @@ impl<'a, T> ResolvedFill<'a, T> {
                     copy: image.copy,
                     anchor: image.anchor,
                     tile: image.tile,
+                    over_black: image.over_black,
                     tint: image.tint,
                 }
             }
@@ -241,6 +243,7 @@ pub(crate) fn fill<T>(
             copy,
             anchor,
             tile,
+            over_black,
             tint,
         } => {
             let copy = physical.project(copy).ok()?.bounds();
@@ -264,6 +267,7 @@ pub(crate) fn fill<T>(
                     copy,
                     anchor,
                     tile,
+                    over_black,
                     tint: Premultiplied(tint),
                     filter: match filter {
                         TextureFilter::Nearest => Filter::Nearest,
@@ -431,6 +435,7 @@ pub(crate) fn reference_of_in(
                         copy,
                         anchor,
                         tile,
+                        over_black,
                         tint,
                     } => ResolvedFill::Image {
                         tex: texture(t),
@@ -440,6 +445,7 @@ pub(crate) fn reference_of_in(
                         copy: *copy,
                         anchor: *anchor,
                         tile: *tile,
+                        over_black: *over_black,
                         tint: *tint,
                     },
                 };

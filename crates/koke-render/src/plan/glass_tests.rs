@@ -558,6 +558,7 @@ fn paints_push_their_gradient_or_image() {
         copy: frect(10.0, 20.0, 42.0, 52.0),
         anchor: ImageAnchor::Shape,
         tile: true,
+        over_black: false,
         tint: Premultiplied([0.5; 4]),
         filter: Filter::Linear,
     };
@@ -582,6 +583,48 @@ fn paints_push_their_gradient_or_image() {
     assert_eq!(push.data[3].map(f32::from_bits), [0.0, 1.0, 0.0, 0.0]);
 }
 
+/// An image over black tells the shader so.
+#[test]
+fn an_image_over_black_pushes_its_ground() {
+    let image = |over_black| ImagePaint {
+        sampling: Sampling {
+            src: Rect::<f64, Buffer>::from_edges(0.0, 0.0, 16.0, 16.0).unwrap(),
+            uv_transform: koke_geom::Transform::Normal,
+            y_invert: false,
+        },
+        copy: frect(0.0, 0.0, 400.0, 300.0),
+        anchor: ImageAnchor::Shape,
+        tile: false,
+        over_black,
+        tint: Premultiplied([1.0; 4]),
+        filter: Filter::Nearest,
+    };
+    let metas = [false, true].map(|over_black| {
+        let op = DrawOp::Paint {
+            shape: RoundedRect {
+                rect: frect(100.0, 100.0, 200.0, 160.0),
+                radii: CornerRadii::uniform(8.0),
+            },
+            paint: Paint::Image {
+                tex: 7,
+                image: image(over_black),
+            },
+            map: Homography::identity(),
+            clip: None,
+            damage: vec![rect(0, 0, 400, 300)],
+        };
+        let [draw] = &draws_of(op, true)[..] else {
+            panic!("one draw");
+        };
+        let Push::Paint(push) = draw.push else {
+            panic!("a paint push");
+        };
+        push.meta
+    });
+    let kind = super::PaintPush::IMAGE;
+    assert_eq!(metas, [[kind, 0, 0, 0], [kind, 1, 0, 0]]);
+}
+
 /// An image fixed to the target (a window's, the screen's) pushes its shape's map, row by
 /// row, for the shader to sample where the shape lands (ADR-031 decision 38); one fixed to
 /// the shape samples its own units and pushes none.
@@ -600,6 +643,7 @@ fn an_image_fixed_to_the_target_pushes_the_shapes_map() {
             copy: frect(0.0, 0.0, 400.0, 300.0),
             anchor,
             tile: false,
+            over_black: false,
             tint: Premultiplied([1.0; 4]),
             filter: Filter::Nearest,
         };

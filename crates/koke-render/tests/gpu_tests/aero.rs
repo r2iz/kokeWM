@@ -724,6 +724,23 @@ fn paint_ops<T: Clone>(tex: &T) -> Vec<DrawOp<T>> {
         uv_transform: Transform::Normal,
         y_invert: false,
     };
+    // Over black: the shape is opaque where the image is clear, and past its copy.
+    ops.push(paint(
+        shape(4.0, 20.0, 60.0, 60.0, 9.0),
+        Paint::Image {
+            tex: tex.clone(),
+            image: ImagePaint {
+                sampling,
+                copy: frect(10.0, 14.0, 54.0, 50.0),
+                anchor: ImageAnchor::Shape,
+                tile: false,
+                over_black: true,
+                tint: Premultiplied([1.0; 4]),
+                filter: Filter::Linear,
+            },
+        },
+        Homography::identity(),
+    ));
     let image_size = Size::new(24.0, 16.0).expect("a size");
     let fills = [
         // Fixed to the node's own box, stretched.
@@ -755,6 +772,7 @@ fn paint_ops<T: Clone>(tex: &T) -> Vec<DrawOp<T>> {
             copy,
             anchor: ImageAnchor::Shape,
             tile,
+            over_black: false,
             tint: Premultiplied([0.9; 4]),
             filter,
         };
@@ -780,6 +798,7 @@ fn paint_ops<T: Clone>(tex: &T) -> Vec<DrawOp<T>> {
                 copy,
                 anchor: ImageAnchor::Target,
                 tile,
+                over_black: false,
                 tint: Premultiplied([1.0; 4]),
                 filter: Filter::Linear,
             },
@@ -861,6 +880,7 @@ fn an_image_fixed_to_the_target_stays_under_its_shapes_map() {
             copy: frect(0.0, 0.0, 96.0, 64.0),
             anchor,
             tile: false,
+            over_black: false,
             tint: Premultiplied([1.0; 4]),
             filter: Filter::Linear,
         };

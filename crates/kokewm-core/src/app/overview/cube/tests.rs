@@ -412,6 +412,36 @@ fn moving_faces_project_each_windows_own_turn_before_the_face() {
     assert_eq!(planes[1], faces[1].map);
 }
 
+/// The black of a flat face ends where the face does, its edge smoothed once: smoothed by the
+/// face's clip as well, two faces that meet would let twice as much of the background through.
+#[test]
+fn the_black_of_a_flat_face_is_cut_once() {
+    let mut c = Cubed::new();
+    c.press();
+    c.scene(later(400));
+    c.fixture.pointer_by(-30.0, 0.0);
+    let scene = c.scene(later(450));
+    let faces = faces(c.fixture.state(), &scene);
+    let frame = c.fixture.state().output_frame(c.output).expect("a frame");
+    let placed = output_elements(
+        &mut RecordingRenderer::new(),
+        &scene,
+        &frame,
+        &mut OverlayCache::new(),
+    )
+    .expect("the elements");
+    let blacks: Vec<_> = (placed.elements.iter())
+        .filter_map(|e| match e {
+            OutputElement::Shape(shape) => Some(shape.place()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(blacks.len(), 2, "one for each face");
+    for (black, face) in blacks.iter().zip(&faces) {
+        assert_eq!((black.map, black.clip), (face.map, None));
+    }
+}
+
 /// m4-plan E12: let go, the cube turns to the face nearest the front (a drag of 60 pixels
 /// left is 1.2 radians: group 2's) and comes forward over 350 ms; the policy (FloatingPolicy
 /// here) is asked to show that group with the cause CUBE, and allows it: the output shows

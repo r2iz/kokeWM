@@ -286,6 +286,7 @@ fn an_image_fill_is_mapped_and_sampled_as_a_plane() {
                 copy,
                 anchor: koke_render::ops::ImageAnchor::Shape,
                 tile: true,
+                over_black: false,
                 tint: [0.25; 4],
             },
             &area(10.0, 10.0, 50.0, 30.0),

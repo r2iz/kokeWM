@@ -217,9 +217,14 @@ where
             },
             color: Color32F::new(0.0, 0.0, 0.0, tint[3]),
         };
+        // The clip is the fill's own rectangle: their one edge is covered once.
+        let place = ShapePlace {
+            clip: None,
+            ..*place
+        };
         // Its alpha is the tint's: a face fading at a still place is drawn anew.
-        let commit = commit_of(&(fill, *place));
-        if let Some(fill) = ShapeElement::projected(ns.id(fill_id), commit, fill, *place) {
+        let commit = commit_of(&(fill, place));
+        if let Some(fill) = ShapeElement::projected(ns.id(fill_id), commit, fill, place) {
             elements.push(OutputElement::Shape(fill));
         }
     }

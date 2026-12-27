@@ -669,6 +669,8 @@ pub struct ImageFill<'a, T> {
     pub copy: Rect<f64, OutputPhysical>,
     pub anchor: ImageAnchor,
     pub tile: bool,
+    /// Opaque black lies under it.
+    pub over_black: bool,
     pub tint: [f32; 4],
 }
 

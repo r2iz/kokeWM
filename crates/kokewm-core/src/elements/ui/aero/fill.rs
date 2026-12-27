@@ -46,6 +46,8 @@ enum Filled<T> {
         /// What it is fixed to: the units `copy` lies in ([`copy_lies_in`]), and what moves it.
         anchor: Anchor,
         tile: bool,
+        /// Opaque black lies under it: the box is opaque, whatever the image shows there.
+        over_black: bool,
         tint: [f32; 4],
         /// What the texture shows (an image's key; a shader fill's cache's commit).
         identity: u64,
@@ -91,6 +93,7 @@ impl<T: Clone> Filled<T> {
                 copy,
                 anchor,
                 tile,
+                over_black,
                 tint,
                 identity,
             } => {
@@ -110,6 +113,7 @@ impl<T: Clone> Filled<T> {
                     copy,
                     anchor,
                     tile: *tile,
+                    over_black: *over_black,
                     tint: tint.map(|channel| channel * under.alpha),
                     identity: *identity,
                 })
@@ -151,9 +155,13 @@ impl<T> DrawnBits for FillContent<'_, T> {
                 copy: _,
                 anchor,
                 tile,
+                over_black,
                 tint,
                 identity,
-            } => (2u8, identity, size, copy_lies_in(*anchor), tile, tint).feed(h),
+            } => {
+                let lies_in = copy_lies_in(*anchor);
+                (2u8, identity, size, lies_in, tile, over_black, tint).feed(h);
+            }
         }
     }
 }
@@ -180,11 +188,12 @@ impl<T> DrawnBits for FillDrawn<'_, T> {
                 copy,
                 anchor,
                 tile,
+                over_black,
                 tint,
                 identity,
             } => {
-                let lies_in = copy_lies_in(*anchor);
-                (2u8, area, place, identity, size, copy, lies_in, tile, tint).feed(h);
+                let shown = (identity, size, copy, copy_lies_in(*anchor));
+                (2u8, area, place, shown, tile, over_black, tint).feed(h);
             }
         }
     }
@@ -249,6 +258,7 @@ impl<T> FillElement<T> {
                 copy,
                 anchor,
                 tile,
+                over_black,
                 tint,
                 ..
             } => FillPaint::Image(ImageFill {
@@ -260,6 +270,7 @@ impl<T> FillElement<T> {
                 copy: *copy,
                 anchor: copy_lies_in(*anchor),
                 tile: *tile,
+                over_black: *over_black,
                 tint: *tint,
             }),
         };
@@ -278,8 +289,8 @@ pub(crate) struct LyingImage<T> {
 }
 
 impl<T> FillElement<T> {
-    /// `area` at `place` filled with what `image` shows there, as it is; `None` if it covers
-    /// nothing.
+    /// `area` at `place` filled with what `image` shows there, as it is, over opaque black;
+    /// `None` if it covers nothing.
     pub(crate) fn showing(
         area: RoundedArea,
         place: ShapePlace,
@@ -291,6 +302,7 @@ impl<T> FillElement<T> {
             copy: image.at,
             anchor: Anchor::Window,
             tile: false,
+            over_black: true,
             tint: [1.0; 4],
             identity: image.identity,
         };
@@ -402,6 +414,7 @@ impl<T: Clone> FillElement<T> {
                     copy,
                     anchor: anchor @ (Anchor::Window | Anchor::Screen),
                     tile,
+                    over_black,
                     tint,
                     identity,
                 } => Rc::new(Filled::Image {
@@ -410,6 +423,7 @@ impl<T: Clone> FillElement<T> {
                     copy: shift(copy).unwrap_or(*copy),
                     anchor: *anchor,
                     tile: *tile,
+                    over_black: *over_black,
                     tint: *tint,
                     identity: *identity,
                 }),
@@ -647,6 +661,7 @@ pub(super) fn item_pieces<T>(
                 copy,
                 anchor: fixed,
                 tile,
+                over_black: false,
                 tint,
                 identity: {
                     use std::hash::{Hash, Hasher};
@@ -679,6 +694,7 @@ pub(super) fn item_pieces<T>(
                 copy: rect,
                 anchor: Anchor::Node,
                 tile: false,
+                over_black: false,
                 tint: draw.texture_tint(item.opacity, item.tint),
                 identity: cache.commit,
             }
@@ -822,19 +838,24 @@ mod tests {
                     copy,
                     anchor,
                     tile,
+                    over_black,
                     tint,
                     identity,
                 } => {
                     let (size, copy, anchor, tile, tint, identity) =
                         (*size, *copy, *anchor, *tile, *tint, *identity);
-                    let image = |size, copy, anchor, tile, tint, identity| Filled::Image {
+                    let on = |over_black, size, copy, anchor, tile, tint, identity| Filled::Image {
                         texture: (),
                         size,
                         copy,
                         anchor,
                         tile,
+                        over_black,
                         tint,
                         identity,
+                    };
+                    let image = |size, copy, anchor, tile, tint, identity| {
+                        on(*over_black, size, copy, anchor, tile, tint, identity)
                     };
                     let mut out: Vec<Self> = size
                         .moved()
@@ -868,6 +889,7 @@ mod tests {
                             .into_iter()
                             .map(|identity| image(size, copy, anchor, tile, tint, identity)),
                     );
+                    out.push(on(!over_black, size, copy, anchor, tile, tint, identity));
                     out.push(Self::sample());
                     out
                 }
@@ -882,6 +904,7 @@ mod tests {
             copy: Rect::sample(),
             anchor: Anchor::Window,
             tile: true,
+            over_black: false,
             tint: [0.5, 0.25, 0.75, 1.0],
             identity: 0xfeed_beef,
         }
@@ -895,10 +918,14 @@ mod tests {
                 size,
                 anchor,
                 tile,
+                over_black,
                 tint,
                 identity,
                 ..
-            } => old_debug_commit(&(identity, size, copy_lies_in(*anchor), tile, tint)),
+            } => {
+                let lies_in = copy_lies_in(*anchor);
+                old_debug_commit(&(identity, size, lies_in, tile, over_black, tint))
+            }
         }
     }
 
@@ -911,12 +938,13 @@ mod tests {
                 copy,
                 anchor,
                 tile,
+                over_black,
                 tint,
                 identity,
                 ..
             } => {
-                let lies_in = copy_lies_in(*anchor);
-                old_debug_commit(&(area, place, identity, size, copy, lies_in, tile, tint))
+                let shown = (identity, size, copy, copy_lies_in(*anchor));
+                old_debug_commit(&(area, place, shown, tile, over_black, tint))
             }
         }
     }
