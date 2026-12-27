@@ -89,12 +89,86 @@
   },
   "additionalProperties": false,
   "definitions": {
+    "AccelCurve": {
+      "description": "A speed for each speed of the device, in its units per millisecond: the first point for a\ndevice at rest, each of the others for one `step` more. Between two points, and past the\nlast, it goes on in a straight line.",
+      "type": "object",
+      "properties": {
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double",
+            "maximum": 10000.0,
+            "minimum": 0.0
+          },
+          "maxItems": 64,
+          "minItems": 2
+        },
+        "step": {
+          "type": "number",
+          "format": "double",
+          "exclusiveMinimum": 0,
+          "maximum": 10000.0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "step",
+        "points"
+      ]
+    },
+    "AccelCurves": {
+      "description": "The curves of [`AccelProfile::Custom`].",
+      "type": "object",
+      "properties": {
+        "motion": {
+          "description": "For moving the pointer.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/AccelCurve"
+            }
+          ]
+        },
+        "scroll": {
+          "description": "For scrolling. By default it is not accelerated.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/AccelCurve"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "motion"
+      ]
+    },
     "AccelProfile": {
       "description": "How pointer motion is accelerated.",
-      "type": "string",
-      "enum": [
-        "adaptive",
-        "flat"
+      "oneOf": [
+        {
+          "description": "The faster the device moves, the farther the pointer goes.",
+          "type": "string",
+          "const": "adaptive"
+        },
+        {
+          "description": "One factor for every speed.",
+          "type": "string",
+          "const": "flat"
+        },
+        {
+          "description": "The pointer's speed for each speed of the device, for its resolution and the screen's.\n`accel_speed` changes nothing.",
+          "type": "object",
+          "properties": {
+            "custom": {
+              "$ref": "#/definitions/AccelCurves"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "custom"
+          ]
+        }
       ]
     },
     "AgentConfig": {
@@ -348,6 +422,14 @@
             }
           ]
         }
+      ]
+    },
+    "ButtonMap": {
+      "description": "The buttons of one, two and three fingers in that order.",
+      "type": "string",
+      "enum": [
+        "lrm",
+        "lmr"
       ]
     },
     "Calibration": {
@@ -634,6 +716,17 @@
         "none"
       ]
     },
+    "DragLock": {
+      "description": "Whether a tap-and-drag goes on when the finger lifts: `true` for a moment, `\"sticky\"` until\nthe next tap.",
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/definitions/Sticky"
+        }
+      ]
+    },
     "Easing": {
       "description": "Wayfire's easings.",
       "type": "string",
@@ -705,6 +798,15 @@
         }
       },
       "additionalProperties": false
+    },
+    "FingerDrag": {
+      "description": "How many fingers drag as if the left button were down.",
+      "type": "string",
+      "enum": [
+        "disabled",
+        "three-finger",
+        "four-finger"
+      ]
     },
     "FisheyeSettings": {
       "type": "object",
@@ -937,7 +1039,7 @@
           ]
         },
         "pointer": {
-          "$ref": "#/definitions/PointerConfig"
+          "$ref": "#/definitions/PointerOptions"
         },
         "tablet": {
           "$ref": "#/definitions/TabletConfig"
@@ -1118,33 +1220,12 @@
         "none"
       ]
     },
-    "PointerConfig": {
-      "description": "`[input.pointer]`: the pointing devices' settings; what is not given is what libinput\nsets most devices to by default (set on every pointing device all the same).",
-      "type": "object",
-      "properties": {
-        "accel_profile": {
-          "$ref": "#/definitions/AccelProfile"
-        },
-        "accel_speed": {
-          "description": "-1 to 1.",
-          "type": "number",
-          "format": "double",
-          "default": 0.0,
-          "maximum": 1.0,
-          "minimum": -1.0
-        },
-        "natural_scroll": {
-          "type": "boolean",
-          "default": false
-        }
-      },
-      "additionalProperties": false
-    },
     "PointerOptions": {
       "description": "Settings of a pointing device, a touchpad too.",
       "type": "object",
       "properties": {
         "accel_profile": {
+          "description": "By default adaptive.",
           "allOf": [
             {
               "$ref": "#/definitions/AccelProfile"
@@ -1152,17 +1233,60 @@
           ]
         },
         "accel_speed": {
-          "description": "-1 to 1.",
+          "description": "-1 to 1, by default 0.",
           "type": "number",
           "format": "double",
           "maximum": 1.0,
           "minimum": -1.0
         },
-        "natural_scroll": {
+        "left_handed": {
+          "description": "Swap the left and the right button. This and the settings below are not a touchpad's,\nand by default as the device has them.",
           "type": "boolean"
+        },
+        "middle_emulation": {
+          "description": "The left and the right button at once are the middle one.",
+          "type": "boolean"
+        },
+        "natural_scroll": {
+          "description": "The content follows the wheel or the fingers. By default it does not.",
+          "type": "boolean"
+        },
+        "rotation": {
+          "description": "Degrees the device is turned clockwise (0 to 359), for a trackball that lies askew.",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 359,
+          "minimum": 0
+        },
+        "scroll_button": {
+          "description": "The button of `scroll_method`, by its number in the kernel (0x110 to 0x117; the middle\none is 0x112).",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 279,
+          "minimum": 272
+        },
+        "scroll_button_lock": {
+          "description": "A click of `scroll_button` holds it until the next one.",
+          "type": "boolean"
+        },
+        "scroll_method": {
+          "description": "Whether moving the device scrolls while `scroll_button` is down.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/PointerScrollMethod"
+            }
+          ]
         }
       },
       "additionalProperties": false
+    },
+    "PointerScrollMethod": {
+      "description": "When the motion of a device that is no touchpad scrolls.",
+      "type": "string",
+      "enum": [
+        "no-scroll",
+        "on-button-down"
+      ]
     },
     "PolicyConfig": {
       "description": "`[policy]` (m3-plan 4.5, H5): which policy the session runs, and how its source is built.",
@@ -1443,6 +1567,13 @@
         }
       ]
     },
+    "Sticky": {
+      "description": "The word of [`DragLock::Until`].",
+      "type": "string",
+      "enum": [
+        "sticky"
+      ]
+    },
     "TabletConfig": {
       "description": "`[input.tablet]`, for every tablet that no `[[input.device]]` sets otherwise.",
       "type": "object",
@@ -1568,14 +1699,6 @@
       },
       "additionalProperties": false
     },
-    "TapButtonMap": {
-      "description": "The buttons generated by one-, two- and three-finger taps in that order.",
-      "type": "string",
-      "enum": [
-        "lrm",
-        "lmr"
-      ]
-    },
     "TimingSettings": {
       "type": "object",
       "properties": {
@@ -1627,12 +1750,44 @@
             }
           ]
         },
+        "clickfinger_button_map": {
+          "description": "Buttons for clicks with one, two and three fingers, where `click_method` counts them.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ButtonMap"
+            }
+          ]
+        },
+        "disable_while_trackpointing": {
+          "description": "Suppress accidental input while the trackpoint moves.",
+          "type": "boolean"
+        },
         "disable_while_typing": {
           "description": "Suppress accidental input while typing.",
           "type": "boolean"
         },
         "drag_lock": {
-          "description": "Keep a tap-and-drag active across a brief lift.",
+          "description": "Keep a tap-and-drag active across a brief lift (true), or until the next tap (\"sticky\").",
+          "allOf": [
+            {
+              "$ref": "#/definitions/DragLock"
+            }
+          ]
+        },
+        "finger_drag": {
+          "description": "Drag with three or four fingers. Applications and `[input.gestures]` get no swipes of\nthat many fingers.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FingerDrag"
+            }
+          ]
+        },
+        "left_handed": {
+          "description": "Swap the left and the right button.",
+          "type": "boolean"
+        },
+        "middle_emulation": {
+          "description": "The left and the right button at once are the middle one.",
           "type": "boolean"
         },
         "natural_scroll": {
@@ -1662,7 +1817,7 @@
           "description": "Buttons for one-, two- and three-finger taps (left, right, middle or left, middle, right).",
           "allOf": [
             {
-              "$ref": "#/definitions/TapButtonMap"
+              "$ref": "#/definitions/ButtonMap"
             }
           ]
         },

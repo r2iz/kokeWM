@@ -37,7 +37,6 @@ use std::time::Duration;
 
 use smithay::input::keyboard::{XkbConfig, xkb};
 
-pub(crate) use crate::input::device::AccelProfile;
 use crate::input::device::{PointerOptions, TouchpadOptions};
 use crate::input::repeat::RepeatInfo;
 pub(crate) use animations::{AnimationEffect, AnimationsConfig, Easing, Timing, WindowAnimation};
@@ -246,15 +245,28 @@ impl Default for SchedulerConfig {
 }
 
 /// `[input]`.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct InputConfig {
     pub(crate) gestures: gestures::Gestures,
     pub(crate) keyboard: KeyboardConfig,
-    pub(crate) pointer: PointerConfig,
+    pub(crate) pointer: PointerOptions,
     pub(crate) touchpad: TouchpadOptions,
     pub(crate) tablet: tablet::TabletConfig,
     /// `[[input.device]]`, in the file's order.
     pub(crate) devices: Vec<device::DeviceRule>,
+}
+
+impl Default for InputConfig {
+    fn default() -> Self {
+        Self {
+            gestures: gestures::Gestures::default(),
+            keyboard: KeyboardConfig::default(),
+            pointer: PointerOptions::default().or_defaults(),
+            touchpad: TouchpadOptions::default(),
+            tablet: tablet::TabletConfig::default(),
+            devices: Vec::new(),
+        }
+    }
 }
 
 /// `[input.keyboard]`: the xkb names of the keymap (empty: xkbcommon's default, which
@@ -297,30 +309,6 @@ impl KeyboardConfig {
             xkb::KEYMAP_COMPILE_NO_FLAGS,
         )
         .is_some()
-    }
-}
-
-/// `[input.pointer]`: the pointing devices' settings; what is not given is what libinput
-/// sets most devices to by default (set on every pointing device all the same).
-#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, garde::Validate)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(default, deny_unknown_fields)]
-#[garde(allow_unvalidated)]
-pub(crate) struct PointerConfig {
-    pub(crate) accel_profile: AccelProfile,
-    /// -1 to 1.
-    #[garde(range(min=-1.0,max=1.0))]
-    pub(crate) accel_speed: f64,
-    pub(crate) natural_scroll: bool,
-}
-
-impl PointerConfig {
-    fn options(&self) -> PointerOptions {
-        PointerOptions {
-            accel_profile: Some(self.accel_profile),
-            accel_speed: Some(self.accel_speed),
-            natural_scroll: Some(self.natural_scroll),
-        }
     }
 }
 

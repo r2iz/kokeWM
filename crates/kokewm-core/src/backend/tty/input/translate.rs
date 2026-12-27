@@ -28,8 +28,9 @@ use smithay::backend::input::{
     TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState,
 };
 
-use super::configure::{Defaults, HasDefaults};
+use super::configure::HasDefaults;
 use super::hardware::HardwareDevice;
+use crate::input::device::DeviceSettings;
 use crate::input::tablet::{TabletInfo, ToolAction, ToolAxes, ToolEvent};
 use crate::input::{
     AxisFrame, DeviceId, DeviceInfo, GestureEvent, InputEvent, KeySource, OutputId,
@@ -55,7 +56,8 @@ pub(crate) trait SeatButtonCount {
 struct Plugged<D> {
     device: D,
     info: DeviceInfo,
-    defaults: Defaults,
+    /// What it is set to by itself.
+    defaults: DeviceSettings,
 }
 
 /// Translates a backend's input events, and knows its devices by the ids it gave them.
@@ -297,10 +299,7 @@ impl<D: Device + HasDefaults + HardwareDevice> Translator<D> {
             ..DeviceInfo::new(id, &device.name())
         };
         self.devices.push(Plugged {
-            defaults: Defaults {
-                calibration: device.default_calibration(),
-                touchpad: info.touchpad.then(|| device.touchpad_defaults()),
-            },
+            defaults: device.defaults(&info),
             device,
             info: info.clone(),
         });
@@ -319,7 +318,7 @@ impl<D: Device + HasDefaults + HardwareDevice> Translator<D> {
     }
 
     /// Device `id`, while it is plugged in.
-    pub(super) fn device_mut(&mut self, id: DeviceId) -> Option<(&mut D, &Defaults)> {
+    pub(super) fn device_mut(&mut self, id: DeviceId) -> Option<(&mut D, &DeviceSettings)> {
         self.devices
             .iter_mut()
             .find(|plugged| plugged.info.id == id)
@@ -351,8 +350,8 @@ mod tests {
     };
 
     use super::{AbsoluteSpace, SeatButtonCount, Translator};
-    use crate::backend::tty::input::configure::TouchpadDefaults;
-    use crate::input::device::Calibration;
+    use crate::backend::tty::input::configure::touchpad_defaults;
+    use crate::input::device::{Calibration, DeviceSettings};
     use crate::input::tablet::{TabletInfo, ToolAction, ToolAxes, ToolEvent};
     use crate::input::{
         AxisFrame, AxisSource, DeviceId, DeviceInfo, GestureEvent, InputEvent, Integration,
@@ -381,13 +380,14 @@ mod tests {
             self.capabilities.contains(&FakeCapability::Tap)
         }
 
-        fn default_calibration(&self) -> Option<Calibration> {
-            let tablet = self.capabilities.contains(&FakeCapability::TabletTool);
-            tablet.then_some(Calibration::NONE)
-        }
-
-        fn touchpad_defaults(&self) -> TouchpadDefaults {
-            crate::backend::tty::input::configure::TEST_DEFAULTS
+        fn defaults(&self, info: &DeviceInfo) -> DeviceSettings {
+            if info.touchpad {
+                return touchpad_defaults();
+            }
+            DeviceSettings {
+                calibration: info.tablet.as_ref().map(|_| Calibration::NONE),
+                ..DeviceSettings::default()
+            }
         }
     }
 
@@ -1262,7 +1262,7 @@ mod tests {
             let info = translator.added(device);
             assert_eq!(info.touchpad, expected);
             let (_, defaults) = translator.device_mut(info.id).unwrap();
-            assert_eq!(defaults.touchpad.is_some(), expected);
+            assert_eq!(defaults.tap.is_some(), expected);
         }
     }
 

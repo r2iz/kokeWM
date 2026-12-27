@@ -98,6 +98,9 @@ impl DeviceRule {
             Some(DeviceKind::Touchpad | DeviceKind::Keyboard) => &["pointer", "touchpad"],
             Some(DeviceKind::Tablet) => &["tablet", "calibration"],
         };
+        // A touchpad takes only some of the pointer's settings.
+        let pointers_only = matches!(self.kind, Some(DeviceKind::Touchpad))
+            && self.pointer.has_settings_of_its_own();
         [
             ("pointer", self.pointer != PointerOptions::default()),
             ("touchpad", self.touchpad != TouchpadOptions::default()),
@@ -105,7 +108,9 @@ impl DeviceRule {
             ("calibration", self.calibration.is_some()),
         ]
         .into_iter()
-        .filter_map(move |(key, given)| (given && !taken.contains(&key)).then_some(key))
+        .filter(move |(key, given)| *given && !taken.contains(key))
+        .map(|(key, _)| key)
+        .chain(pointers_only.then_some("pointer"))
     }
 
     pub(super) fn check(&self, index: usize, problems: &mut Vec<Problem>) {
@@ -143,7 +148,6 @@ impl InputConfig {
 
     /// What the backend sets `device` to.
     pub(crate) fn device_settings(&self, device: &DeviceInfo) -> DeviceSettings {
-        let pointer = self.pointer.options();
         let entries = self.rules_for(device).map(|(_, rule)| Level {
             calibration: rule.calibration,
             pointer: &rule.pointer,
@@ -151,7 +155,7 @@ impl InputConfig {
         });
         let sections = Level {
             calibration: None,
-            pointer: &pointer,
+            pointer: &self.pointer,
             touchpad: &self.touchpad,
         };
         device_settings(device, entries.chain([sections]))
@@ -172,7 +176,8 @@ mod tests {
     use std::collections::BTreeSet;
 
     use crate::config::{Config, ConfigError, parse};
-    use crate::input::device::{AccelProfile, Calibration, DeviceSettings};
+    use crate::input::accel::AccelProfile;
+    use crate::input::device::{Calibration, DeviceSettings};
     use crate::input::tablet::TabletInfo;
     use crate::input::{DeviceId, DeviceInfo};
 
@@ -404,6 +409,10 @@ mod tests {
             ),
             (
                 "kind = 'tablet'\npointer = { accel_speed = 0 }",
+                &["input.device[1].pointer"],
+            ),
+            (
+                "kind = 'touchpad'\npointer = { accel_speed = 0, left_handed = true }",
                 &["input.device[1].pointer"],
             ),
             (

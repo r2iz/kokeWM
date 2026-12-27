@@ -14,6 +14,7 @@
 //! Dependencies go one way: the backends make these events, the app consumes them, and this
 //! module knows neither.
 
+pub(crate) mod accel;
 mod axis;
 pub(crate) mod barrier;
 pub(crate) mod binding;

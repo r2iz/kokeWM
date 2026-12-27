@@ -23,23 +23,39 @@
 #repeat = { delay_ms = 600, rate_hz = 25 }
 
 ## Every pointing device: "adaptive" or "flat" acceleration, its speed (-1 to 1), and
-## natural scrolling.
+## natural scrolling. The mice, trackballs and trackpoints have more, as the device has them
+## unless set here: left_handed, middle_emulation (left and right at once are the middle
+## button), scroll_method ("no-scroll", or "on-button-down": moving the device scrolls while
+## scroll_button is down; 0x112 is the middle button), scroll_button_lock (a click holds that
+## button until the next) and rotation (0 to 359 degrees clockwise). An acceleration of your
+## own is a pointer speed for the device's speed at 0, at step, at 2 * step...:
+##   [input.pointer]
+##   scroll_method = "on-button-down"
+##   scroll_button = 0x112
+##   accel_profile = { custom = { motion = { step = 1.0, points = [0.0, 1.0, 3.0] } } }
 #[input.pointer]
 #accel_profile = "adaptive"
 #accel_speed = 0.0
 #natural_scroll = false
 
-## The touchpads take [input.pointer]'s settings, but those set here (accel_profile,
-## accel_speed, natural_scroll) and tapping (libinput's default unless set):
+## The touchpads take accel_profile, accel_speed and natural_scroll from [input.pointer] where
+## they are not set here, and their other settings from libinput. drag_lock is false, true
+## (for a moment) or "sticky" (until the next tap); finger_drag is "disabled", "three-finger"
+## or "four-finger" (which takes the swipes of that many fingers):
 ##   [input.touchpad]
 ##   tap = true
 ##   natural_scroll = true
 ##   tap_drag = true
 ##   drag_lock = false
 ##   tap_button_map = "lrm"
+##   finger_drag = "disabled"
 ##   click_method = "clickfinger"
+##   clickfinger_button_map = "lrm"
+##   left_handed = false
+##   middle_emulation = false
 ##   scroll_method = "two-finger"
 ##   disable_while_typing = true
+##   disable_while_trackpointing = true
 ##   send_events = "enabled"
 
 ## Finger scrolling and desktop gestures. By default every gesture goes to the

@@ -114,7 +114,7 @@ struct Input {
     #[serde(deserialize_with = "optional_table")]
     keyboard: Option<Keyboard>,
     #[serde(deserialize_with = "table")]
-    pointer: PointerConfig,
+    pointer: PointerOptions,
     #[serde(deserialize_with = "table")]
     touchpad: TouchpadOptions,
     #[serde(deserialize_with = "table")]
@@ -238,22 +238,11 @@ impl Settings {
         validate_section("input.touchpad", &self.input.touchpad, problems);
         validate_section("ui", &self.ui, problems);
         // Floating-point range comparisons alone do not reject NaN.
-        for (path, value) in [
-            (
-                "outputs.hdr_max_refresh_hz",
-                Some(self.outputs.hdr_max_refresh_hz),
-            ),
-            (
-                "input.pointer.accel_speed",
-                Some(self.input.pointer.accel_speed),
-            ),
-        ] {
-            if value.is_some_and(f64::is_nan) {
-                problems.push(Problem {
-                    path: path.into(),
-                    message: "expected a finite number".into(),
-                });
-            }
+        if self.outputs.hdr_max_refresh_hz.is_nan() {
+            problems.push(Problem {
+                path: "outputs.hdr_max_refresh_hz".into(),
+                message: "expected a finite number".into(),
+            });
         }
         if let Some(name) = &self.cursor.theme
             && let Err(message) = cursor_theme_name(name.clone())
@@ -367,7 +356,7 @@ impl Input {
         }
         InputConfig {
             gestures: self.gestures.into_config(problems),
-            pointer: self.pointer,
+            pointer: self.pointer.or_defaults(),
             touchpad: self.touchpad,
             tablet: self.tablet,
             devices: self.device,

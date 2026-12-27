@@ -5,28 +5,89 @@
 
 use smithay::reexports::input as libinput;
 
+use crate::input::DeviceInfo;
+use crate::input::accel::{AccelCurve, AccelCurves, AccelProfile};
 use crate::input::device::{
-    AccelProfile, Calibration, ClickMethod, DeviceSettings, ScrollMethod, SendEvents, TapButtonMap,
+    ButtonMap, Calibration, ClickMethod, DeviceSettings, DragLock, FingerDrag, ScrollMethod,
+    SendEvents, Sticky,
 };
 
 /// One setting of a device.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Setting {
     Calibration(Calibration),
     AccelProfile(AccelProfile),
     AccelSpeed(f64),
     NaturalScroll(bool),
+    LeftHanded(bool),
+    MiddleEmulation(bool),
+    ScrollMethod(ScrollMethod),
+    ScrollButton(u32),
+    ScrollButtonLock(bool),
+    Rotation(u32),
     Tap(bool),
     TapDrag(bool),
-    DragLock(libinput::DragLockState),
-    TapButtonMap(libinput::TapButtonMap),
-    ClickMethod(libinput::ClickMethod),
-    ScrollMethod(libinput::ScrollMethod),
+    DragLock(DragLock),
+    TapButtonMap(ButtonMap),
+    FingerDrag(FingerDrag),
+    ClickMethod(ClickMethod),
+    ClickfingerButtonMap(ButtonMap),
     DisableWhileTyping(bool),
-    SendEvents(libinput::SendEventsMode),
+    DisableWhileTrackpointing(bool),
+    SendEvents(SendEvents),
 }
 
 impl Setting {
+    /// The settings `settings` has.
+    fn of(settings: DeviceSettings) -> impl Iterator<Item = Self> {
+        let DeviceSettings {
+            calibration,
+            accel_profile,
+            accel_speed,
+            natural_scroll,
+            left_handed,
+            middle_emulation,
+            scroll_method,
+            scroll_button,
+            scroll_button_lock,
+            rotation,
+            tap,
+            tap_drag,
+            drag_lock,
+            tap_button_map,
+            finger_drag,
+            click_method,
+            clickfinger_button_map,
+            disable_while_typing,
+            disable_while_trackpointing,
+            send_events,
+        } = settings;
+        [
+            calibration.map(Self::Calibration),
+            accel_profile.map(Self::AccelProfile),
+            accel_speed.map(Self::AccelSpeed),
+            natural_scroll.map(Self::NaturalScroll),
+            left_handed.map(Self::LeftHanded),
+            middle_emulation.map(Self::MiddleEmulation),
+            scroll_method.map(Self::ScrollMethod),
+            scroll_button.map(Self::ScrollButton),
+            scroll_button_lock.map(Self::ScrollButtonLock),
+            rotation.map(Self::Rotation),
+            tap.map(Self::Tap),
+            tap_drag.map(Self::TapDrag),
+            drag_lock.map(Self::DragLock),
+            tap_button_map.map(Self::TapButtonMap),
+            finger_drag.map(Self::FingerDrag),
+            click_method.map(Self::ClickMethod),
+            clickfinger_button_map.map(Self::ClickfingerButtonMap),
+            disable_while_typing.map(Self::DisableWhileTyping),
+            disable_while_trackpointing.map(Self::DisableWhileTrackpointing),
+            send_events.map(Self::SendEvents),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
     /// Its key in `config.toml`.
     pub(crate) fn key(&self) -> &'static str {
         match self {
@@ -34,87 +95,96 @@ impl Setting {
             Self::AccelProfile(_) => "accel_profile",
             Self::AccelSpeed(_) => "accel_speed",
             Self::NaturalScroll(_) => "natural_scroll",
+            Self::LeftHanded(_) => "left_handed",
+            Self::MiddleEmulation(_) => "middle_emulation",
+            Self::ScrollMethod(_) => "scroll_method",
+            Self::ScrollButton(_) => "scroll_button",
+            Self::ScrollButtonLock(_) => "scroll_button_lock",
+            Self::Rotation(_) => "rotation",
             Self::Tap(_) => "tap",
             Self::TapDrag(_) => "tap_drag",
             Self::DragLock(_) => "drag_lock",
             Self::TapButtonMap(_) => "tap_button_map",
+            Self::FingerDrag(_) => "finger_drag",
             Self::ClickMethod(_) => "click_method",
-            Self::ScrollMethod(_) => "scroll_method",
+            Self::ClickfingerButtonMap(_) => "clickfinger_button_map",
             Self::DisableWhileTyping(_) => "disable_while_typing",
+            Self::DisableWhileTrackpointing(_) => "disable_while_trackpointing",
             Self::SendEvents(_) => "send_events",
         }
     }
 
     /// Its value as `config.toml` has it.
     pub(crate) fn value(&self) -> String {
-        let word = match *self {
+        let word = match self {
             Self::Calibration(Calibration(matrix)) => return format!("{matrix:?}"),
+            Self::AccelProfile(AccelProfile::Custom(curves)) => {
+                return format!("{{ custom = {} }}", curves_value(curves));
+            }
             Self::AccelSpeed(speed) => return format!("{speed:?}"),
             Self::NaturalScroll(on)
+            | Self::LeftHanded(on)
+            | Self::MiddleEmulation(on)
+            | Self::ScrollButtonLock(on)
             | Self::Tap(on)
             | Self::TapDrag(on)
-            | Self::DisableWhileTyping(on) => return on.to_string(),
-            Self::DragLock(state) => {
-                return (state != libinput::DragLockState::Disabled).to_string();
-            }
+            | Self::DragLock(DragLock::Brief(on))
+            | Self::DisableWhileTyping(on)
+            | Self::DisableWhileTrackpointing(on) => return on.to_string(),
+            Self::ScrollButton(button) => return format!("{button:#x}"),
+            Self::Rotation(degrees) => return degrees.to_string(),
             Self::AccelProfile(AccelProfile::Adaptive) => "adaptive",
             Self::AccelProfile(AccelProfile::Flat) => "flat",
-            Self::TapButtonMap(map) => match map {
-                libinput::TapButtonMap::LeftMiddleRight => "lmr",
-                _ => "lrm",
+            Self::DragLock(DragLock::Until(Sticky::Sticky)) => "sticky",
+            Self::TapButtonMap(map) | Self::ClickfingerButtonMap(map) => match map {
+                ButtonMap::Lrm => "lrm",
+                ButtonMap::Lmr => "lmr",
+            },
+            Self::FingerDrag(drag) => match drag {
+                FingerDrag::Disabled => "disabled",
+                FingerDrag::ThreeFinger => "three-finger",
+                FingerDrag::FourFinger => "four-finger",
             },
             Self::ClickMethod(method) => match method {
-                libinput::ClickMethod::Clickfinger => "clickfinger",
-                _ => "button-areas",
+                ClickMethod::ButtonAreas => "button-areas",
+                ClickMethod::Clickfinger => "clickfinger",
             },
             Self::ScrollMethod(method) => match method {
-                libinput::ScrollMethod::TwoFinger => "two-finger",
-                libinput::ScrollMethod::Edge => "edge",
-                libinput::ScrollMethod::OnButtonDown => "on-button-down",
-                _ => "no-scroll",
+                ScrollMethod::TwoFinger => "two-finger",
+                ScrollMethod::Edge => "edge",
+                ScrollMethod::NoScroll => "no-scroll",
+                ScrollMethod::OnButtonDown => "on-button-down",
             },
-            Self::SendEvents(mode) => {
-                if mode.contains(libinput::SendEventsMode::DISABLED) {
-                    "disabled"
-                } else if mode.contains(libinput::SendEventsMode::DISABLED_ON_EXTERNAL_MOUSE) {
-                    "disabled-on-external-mouse"
-                } else {
-                    "enabled"
-                }
-            }
+            Self::SendEvents(mode) => match mode {
+                SendEvents::Enabled => "enabled",
+                SendEvents::Disabled => "disabled",
+                SendEvents::DisabledOnExternalMouse => "disabled-on-external-mouse",
+            },
         };
         format!("\"{word}\"")
     }
 }
 
-/// What a device is set to by itself, captured before its first configuration.
-#[derive(Copy, Clone, Debug, Default)]
-pub(super) struct Defaults {
-    /// None: it cannot be calibrated.
-    pub(super) calibration: Option<Calibration>,
-    /// None: it is no touchpad.
-    pub(super) touchpad: Option<TouchpadDefaults>,
-}
-
-/// A touchpad's own settings.
-#[derive(Copy, Clone, Debug)]
-pub(super) struct TouchpadDefaults {
-    tap: bool,
-    tap_drag: bool,
-    drag_lock: libinput::DragLockState,
-    tap_button_map: Option<libinput::TapButtonMap>,
-    click_method: Option<libinput::ClickMethod>,
-    scroll_method: Option<libinput::ScrollMethod>,
-    disable_while_typing: bool,
-    send_events: libinput::SendEventsMode,
+fn curves_value(AccelCurves { motion, scroll }: &AccelCurves) -> String {
+    let curve = |AccelCurve { step, points }: &AccelCurve| {
+        format!("{{ step = {step:?}, points = {points:?} }}")
+    };
+    match scroll {
+        Some(scroll) => format!(
+            "{{ motion = {}, scroll = {} }}",
+            curve(motion),
+            curve(scroll)
+        ),
+        None => format!("{{ motion = {} }}", curve(motion)),
+    }
 }
 
 /// What a device tells of its settings.
 pub(super) trait HasDefaults {
     fn supports_tapping(&self) -> bool;
-    /// Its calibration by udev, if it can be calibrated.
-    fn default_calibration(&self) -> Option<Calibration>;
-    fn touchpad_defaults(&self) -> TouchpadDefaults;
+    /// What it is set to by itself, asked before it is configured: the settings it has, of
+    /// those the configuration can give `info`, this device.
+    fn defaults(&self, info: &DeviceInfo) -> DeviceSettings;
 }
 
 impl HasDefaults for libinput::Device {
@@ -122,79 +192,142 @@ impl HasDefaults for libinput::Device {
         self.config_tap_finger_count() > 0
     }
 
-    fn default_calibration(&self) -> Option<Calibration> {
+    fn defaults(&self, info: &DeviceInfo) -> DeviceSettings {
         // libinput gives no matrix where it changes nothing.
-        self.config_calibration_has_matrix().then(|| {
+        let calibration = self.config_calibration_has_matrix().then(|| {
             self.config_calibration_default_matrix()
                 .map_or(Calibration::NONE, Calibration)
-        })
-    }
-
-    fn touchpad_defaults(&self) -> TouchpadDefaults {
-        TouchpadDefaults {
-            tap: self.config_tap_default_enabled(),
-            tap_drag: self.config_tap_default_drag_enabled(),
-            drag_lock: self.config_tap_default_drag_lock_enabled(),
-            tap_button_map: self.config_tap_default_button_map(),
-            click_method: self.config_click_default_method(),
-            scroll_method: self.config_scroll_default_method(),
-            disable_while_typing: self.config_dwt_default_enabled(),
+        });
+        let any = DeviceSettings {
+            calibration,
+            ..DeviceSettings::default()
+        };
+        if !info.pointer {
+            return any;
+        }
+        let left_handed = self.config_left_handed_is_available();
+        let middle_emulation = self.config_middle_emulation_is_available();
+        let pointer = DeviceSettings {
+            left_handed: left_handed.then(|| self.config_left_handed_default()),
+            middle_emulation: middle_emulation
+                .then(|| self.config_middle_emulation_default_enabled()),
+            scroll_method: self
+                .config_scroll_default_method()
+                .and_then(from_libinput::scroll_method),
+            ..any
+        };
+        if !info.touchpad {
+            let button_scrolls = self
+                .config_scroll_methods()
+                .contains(&libinput::ScrollMethod::OnButtonDown);
+            let rotation = self.config_rotation_is_available();
+            return DeviceSettings {
+                scroll_button: button_scrolls.then(|| self.config_scroll_default_button()),
+                scroll_button_lock: button_scrolls.then(|| {
+                    self.config_scroll_default_button_lock()
+                        == libinput::ScrollButtonLockState::Enabled
+                }),
+                rotation: rotation.then(|| self.config_rotation_default_angle()),
+                ..pointer
+            };
+        }
+        let tap = self.supports_tapping();
+        let finger_drag = self.config_3fg_drag_get_finger_count() >= 3;
+        let clickfinger = self
+            .config_click_methods()
+            .contains(&libinput::ClickMethod::Clickfinger);
+        let typing = self.config_dwt_is_available();
+        let trackpointing = self.config_dwtp_is_available();
+        DeviceSettings {
+            tap: tap.then(|| self.config_tap_default_enabled()),
+            tap_drag: tap.then(|| self.config_tap_default_drag_enabled()),
+            drag_lock: tap
+                .then(|| from_libinput::drag_lock(self.config_tap_default_drag_lock_enabled())),
+            tap_button_map: self
+                .config_tap_default_button_map()
+                .filter(|_| tap)
+                .and_then(from_libinput::tap_button_map),
+            finger_drag: finger_drag
+                .then(|| from_libinput::finger_drag(self.config_3fg_drag_get_default_enabled())),
+            click_method: self
+                .config_click_default_method()
+                .and_then(from_libinput::click_method),
+            clickfinger_button_map: clickfinger
+                .then(|| self.config_click_clickfinger_default_button_map())
+                .and_then(from_libinput::clickfinger_button_map),
+            disable_while_typing: typing.then(|| self.config_dwt_default_enabled()),
+            disable_while_trackpointing: trackpointing.then(|| self.config_dwtp_default_enabled()),
             // The input crate exposes only the current send-events mode.
-            send_events: self.config_send_events_mode(),
+            send_events: Some(from_libinput::send_events(self.config_send_events_mode())),
+            ..pointer
         }
     }
 }
 
-impl TouchpadDefaults {
-    /// The touchpad settings of `options`, with these where it leaves them out.
-    fn settings(&self, options: &DeviceSettings) -> impl Iterator<Item = Setting> {
-        let drag_lock = match options.drag_lock {
-            Some(true) => libinput::DragLockState::EnabledTimeout,
-            Some(false) => libinput::DragLockState::Disabled,
-            None => self.drag_lock,
-        };
-        let tap_button_map = options.tap_button_map.map(|map| match map {
-            TapButtonMap::Lrm => libinput::TapButtonMap::LeftRightMiddle,
-            TapButtonMap::Lmr => libinput::TapButtonMap::LeftMiddleRight,
-        });
-        let click_method = options.click_method.map(|method| match method {
-            ClickMethod::ButtonAreas => libinput::ClickMethod::ButtonAreas,
-            ClickMethod::Clickfinger => libinput::ClickMethod::Clickfinger,
-        });
-        let scroll_method = options.scroll_method.map(|method| match method {
-            ScrollMethod::TwoFinger => libinput::ScrollMethod::TwoFinger,
-            ScrollMethod::Edge => libinput::ScrollMethod::Edge,
-            ScrollMethod::NoScroll => libinput::ScrollMethod::NoScroll,
-            ScrollMethod::OnButtonDown => libinput::ScrollMethod::OnButtonDown,
-        });
-        let send_events = match options.send_events {
-            Some(SendEvents::Enabled) => libinput::SendEventsMode::ENABLED,
-            Some(SendEvents::Disabled) => libinput::SendEventsMode::DISABLED,
-            Some(SendEvents::DisabledOnExternalMouse) => {
-                libinput::SendEventsMode::DISABLED_ON_EXTERNAL_MOUSE
-            }
-            None => self.send_events,
-        };
-        [
-            Some(Setting::Tap(options.tap.unwrap_or(self.tap))),
-            Some(Setting::TapDrag(options.tap_drag.unwrap_or(self.tap_drag))),
-            Some(Setting::DragLock(drag_lock)),
-            tap_button_map
-                .or(self.tap_button_map)
-                .map(Setting::TapButtonMap),
-            click_method.or(self.click_method).map(Setting::ClickMethod),
-            scroll_method
-                .or(self.scroll_method)
-                .map(Setting::ScrollMethod),
-            Some(Setting::DisableWhileTyping(
-                options
-                    .disable_while_typing
-                    .unwrap_or(self.disable_while_typing),
-            )),
-            Some(Setting::SendEvents(send_events)),
-        ]
-        .into_iter()
-        .flatten()
+/// libinput's words as the configuration has them: none where it has no word for one.
+mod from_libinput {
+    use super::{
+        ButtonMap, ClickMethod, DragLock, FingerDrag, ScrollMethod, SendEvents, Sticky, libinput,
+    };
+
+    pub(super) fn scroll_method(method: libinput::ScrollMethod) -> Option<ScrollMethod> {
+        match method {
+            libinput::ScrollMethod::TwoFinger => Some(ScrollMethod::TwoFinger),
+            libinput::ScrollMethod::Edge => Some(ScrollMethod::Edge),
+            libinput::ScrollMethod::NoScroll => Some(ScrollMethod::NoScroll),
+            libinput::ScrollMethod::OnButtonDown => Some(ScrollMethod::OnButtonDown),
+            _ => None,
+        }
+    }
+
+    pub(super) fn drag_lock(state: libinput::DragLockState) -> DragLock {
+        match state {
+            libinput::DragLockState::EnabledTimeout => DragLock::Brief(true),
+            libinput::DragLockState::EnabledSticky => DragLock::Until(Sticky::Sticky),
+            _ => DragLock::Brief(false),
+        }
+    }
+
+    pub(super) fn tap_button_map(map: libinput::TapButtonMap) -> Option<ButtonMap> {
+        match map {
+            libinput::TapButtonMap::LeftRightMiddle => Some(ButtonMap::Lrm),
+            libinput::TapButtonMap::LeftMiddleRight => Some(ButtonMap::Lmr),
+            _ => None,
+        }
+    }
+
+    pub(super) fn clickfinger_button_map(map: libinput::ClickfingerButtonMap) -> Option<ButtonMap> {
+        match map {
+            libinput::ClickfingerButtonMap::LeftRightMiddle => Some(ButtonMap::Lrm),
+            libinput::ClickfingerButtonMap::LeftMiddleRight => Some(ButtonMap::Lmr),
+            _ => None,
+        }
+    }
+
+    pub(super) fn finger_drag(state: libinput::ThreeFingerDragState) -> FingerDrag {
+        match state {
+            libinput::ThreeFingerDragState::EnabledThreeFinger => FingerDrag::ThreeFinger,
+            libinput::ThreeFingerDragState::EnabledFourFinger => FingerDrag::FourFinger,
+            _ => FingerDrag::Disabled,
+        }
+    }
+
+    pub(super) fn click_method(method: libinput::ClickMethod) -> Option<ClickMethod> {
+        match method {
+            libinput::ClickMethod::ButtonAreas => Some(ClickMethod::ButtonAreas),
+            libinput::ClickMethod::Clickfinger => Some(ClickMethod::Clickfinger),
+            _ => None,
+        }
+    }
+
+    pub(super) fn send_events(mode: libinput::SendEventsMode) -> SendEvents {
+        if mode.contains(libinput::SendEventsMode::DISABLED) {
+            SendEvents::Disabled
+        } else if mode.contains(libinput::SendEventsMode::DISABLED_ON_EXTERNAL_MOUSE) {
+            SendEvents::DisabledOnExternalMouse
+        } else {
+            SendEvents::Enabled
+        }
     }
 }
 
@@ -210,7 +343,7 @@ pub(crate) enum SettingError {
 /// A device whose settings can be changed: libinput's, or a test's fake.
 pub(crate) trait Configurable {
     /// Changes `setting`.
-    fn set(&mut self, setting: Setting) -> Result<(), SettingError>;
+    fn set(&mut self, setting: &Setting) -> Result<(), SettingError>;
 }
 
 /// A setting asked of a device, and whether it took it.
@@ -221,40 +354,75 @@ pub(crate) type Outcome = (Setting, Result<(), SettingError>);
 pub(super) fn configure(
     device: &mut impl Configurable,
     settings: &DeviceSettings,
-    defaults: &Defaults,
+    defaults: &DeviceSettings,
 ) -> Vec<Outcome> {
-    let calibration = settings.calibration.or(defaults.calibration);
-    [
-        calibration.map(Setting::Calibration),
-        settings.accel_profile.map(Setting::AccelProfile),
-        settings.accel_speed.map(Setting::AccelSpeed),
-        settings.natural_scroll.map(Setting::NaturalScroll),
-    ]
-    .into_iter()
-    .flatten()
-    .chain((defaults.touchpad.iter()).flat_map(|defaults| defaults.settings(settings)))
-    .map(|setting| (setting, device.set(setting)))
-    .collect()
+    Setting::of(settings.clone().over(defaults.clone()))
+        .map(|setting| {
+            let taken = device.set(&setting);
+            (setting, taken)
+        })
+        .collect()
 }
 
 impl Configurable for libinput::Device {
-    fn set(&mut self, setting: Setting) -> Result<(), SettingError> {
+    fn set(&mut self, setting: &Setting) -> Result<(), SettingError> {
         let result = match setting {
-            Setting::Calibration(Calibration(matrix)) => self.config_calibration_set_matrix(matrix),
-            Setting::AccelProfile(profile) => self.config_accel_set_profile(match profile {
-                AccelProfile::Adaptive => libinput::AccelProfile::Adaptive,
-                AccelProfile::Flat => libinput::AccelProfile::Flat,
+            Setting::Calibration(Calibration(matrix)) => {
+                self.config_calibration_set_matrix(*matrix)
+            }
+            Setting::AccelProfile(profile) => set_accel_profile(self, profile),
+            Setting::AccelSpeed(speed) => self.config_accel_set_speed(*speed),
+            Setting::NaturalScroll(on) => self.config_scroll_set_natural_scroll_enabled(*on),
+            Setting::LeftHanded(on) => self.config_left_handed_set(*on),
+            Setting::MiddleEmulation(on) => self.config_middle_emulation_set_enabled(*on),
+            Setting::ScrollMethod(method) => self.config_scroll_set_method(match method {
+                ScrollMethod::TwoFinger => libinput::ScrollMethod::TwoFinger,
+                ScrollMethod::Edge => libinput::ScrollMethod::Edge,
+                ScrollMethod::NoScroll => libinput::ScrollMethod::NoScroll,
+                ScrollMethod::OnButtonDown => libinput::ScrollMethod::OnButtonDown,
             }),
-            Setting::AccelSpeed(speed) => self.config_accel_set_speed(speed),
-            Setting::NaturalScroll(on) => self.config_scroll_set_natural_scroll_enabled(on),
-            Setting::Tap(on) => self.config_tap_set_enabled(on),
-            Setting::TapDrag(on) => self.config_tap_set_drag_enabled(on),
-            Setting::DragLock(state) => self.config_tap_set_drag_lock_enabled(state),
-            Setting::TapButtonMap(map) => self.config_tap_set_button_map(map),
-            Setting::ClickMethod(method) => self.config_click_set_method(method),
-            Setting::ScrollMethod(method) => self.config_scroll_set_method(method),
-            Setting::DisableWhileTyping(on) => self.config_dwt_set_enabled(on),
-            Setting::SendEvents(mode) => self.config_send_events_set_mode(mode),
+            Setting::ScrollButton(button) => self.config_scroll_set_button(*button),
+            Setting::ScrollButtonLock(on) => self.config_scroll_set_button_lock(if *on {
+                libinput::ScrollButtonLockState::Enabled
+            } else {
+                libinput::ScrollButtonLockState::Disabled
+            }),
+            Setting::Rotation(degrees) => self.config_rotation_set_angle(*degrees),
+            Setting::Tap(on) => self.config_tap_set_enabled(*on),
+            Setting::TapDrag(on) => self.config_tap_set_drag_enabled(*on),
+            Setting::DragLock(lock) => self.config_tap_set_drag_lock_enabled(match lock {
+                DragLock::Brief(false) => libinput::DragLockState::Disabled,
+                DragLock::Brief(true) => libinput::DragLockState::EnabledTimeout,
+                DragLock::Until(Sticky::Sticky) => libinput::DragLockState::EnabledSticky,
+            }),
+            Setting::TapButtonMap(map) => self.config_tap_set_button_map(match map {
+                ButtonMap::Lrm => libinput::TapButtonMap::LeftRightMiddle,
+                ButtonMap::Lmr => libinput::TapButtonMap::LeftMiddleRight,
+            }),
+            Setting::FingerDrag(drag) => self.config_3fg_drag_set_enabled(match drag {
+                FingerDrag::Disabled => libinput::ThreeFingerDragState::Disabled,
+                FingerDrag::ThreeFinger => libinput::ThreeFingerDragState::EnabledThreeFinger,
+                FingerDrag::FourFinger => libinput::ThreeFingerDragState::EnabledFourFinger,
+            }),
+            Setting::ClickMethod(method) => self.config_click_set_method(match method {
+                ClickMethod::ButtonAreas => libinput::ClickMethod::ButtonAreas,
+                ClickMethod::Clickfinger => libinput::ClickMethod::Clickfinger,
+            }),
+            Setting::ClickfingerButtonMap(map) => {
+                self.config_click_clickfinger_set_button_map(match map {
+                    ButtonMap::Lrm => libinput::ClickfingerButtonMap::LeftRightMiddle,
+                    ButtonMap::Lmr => libinput::ClickfingerButtonMap::LeftMiddleRight,
+                })
+            }
+            Setting::DisableWhileTyping(on) => self.config_dwt_set_enabled(*on),
+            Setting::DisableWhileTrackpointing(on) => self.config_dwtp_set_enabled(*on),
+            Setting::SendEvents(mode) => self.config_send_events_set_mode(match mode {
+                SendEvents::Enabled => libinput::SendEventsMode::ENABLED,
+                SendEvents::Disabled => libinput::SendEventsMode::DISABLED,
+                SendEvents::DisabledOnExternalMouse => {
+                    libinput::SendEventsMode::DISABLED_ON_EXTERNAL_MOUSE
+                }
+            }),
         };
         result.map_err(|e| match e {
             libinput::DeviceConfigError::Unsupported => SettingError::Unsupported,
@@ -263,54 +431,73 @@ impl Configurable for libinput::Device {
     }
 }
 
+fn set_accel_profile(
+    device: &mut libinput::Device,
+    profile: &AccelProfile,
+) -> libinput::DeviceConfigResult {
+    let AccelCurves { motion, scroll } = match profile {
+        AccelProfile::Adaptive => {
+            return device.config_accel_set_profile(libinput::AccelProfile::Adaptive);
+        }
+        AccelProfile::Flat => return device.config_accel_set_profile(libinput::AccelProfile::Flat),
+        AccelProfile::Custom(curves) => curves,
+    };
+    let config = libinput::AccelConfig::new(libinput::AccelProfile::Custom)
+        .ok_or(libinput::DeviceConfigError::Unsupported)?;
+    config.set_points(libinput::AccelType::Motion, motion.step, &motion.points)?;
+    if let Some(scroll) = scroll {
+        config.set_points(libinput::AccelType::Scroll, scroll.step, &scroll.points)?;
+    }
+    device.config_accel_apply(config)
+}
+
+/// The settings a touchpad has of its own, but the pointer's.
 #[cfg(test)]
-pub(super) const TEST_DEFAULTS: TouchpadDefaults = TouchpadDefaults {
-    tap: false,
-    tap_drag: true,
-    drag_lock: libinput::DragLockState::Disabled,
-    tap_button_map: Some(libinput::TapButtonMap::LeftRightMiddle),
-    click_method: Some(libinput::ClickMethod::ButtonAreas),
-    scroll_method: Some(libinput::ScrollMethod::Edge),
-    disable_while_typing: true,
-    send_events: libinput::SendEventsMode::ENABLED,
-};
+pub(super) fn touchpad_defaults() -> DeviceSettings {
+    DeviceSettings {
+        left_handed: Some(false),
+        scroll_method: Some(ScrollMethod::Edge),
+        tap: Some(false),
+        tap_drag: Some(true),
+        drag_lock: Some(DragLock::Brief(false)),
+        tap_button_map: Some(ButtonMap::Lrm),
+        finger_drag: Some(FingerDrag::Disabled),
+        click_method: Some(ClickMethod::ButtonAreas),
+        clickfinger_button_map: Some(ButtonMap::Lrm),
+        disable_while_typing: Some(true),
+        disable_while_trackpointing: Some(true),
+        send_events: Some(SendEvents::Enabled),
+        ..DeviceSettings::default()
+    }
+}
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Configurable, Defaults, Setting, SettingError, TEST_DEFAULTS, TouchpadDefaults, configure,
-        libinput,
-    };
+    use super::{Configurable, Setting, SettingError, configure, touchpad_defaults};
     use crate::config::parse;
+    use crate::input::accel::{AccelCurve, AccelCurves, AccelProfile};
     use crate::input::device::{
-        AccelProfile, Calibration, ClickMethod, DeviceSettings, ScrollMethod, SendEvents,
-        TapButtonMap,
+        ButtonMap, Calibration, ClickMethod, DeviceSettings, DragLock, FingerDrag, ScrollMethod,
+        SendEvents, Sticky,
     };
     use crate::input::{DeviceId, DeviceInfo};
 
-    /// A device that records what it takes and refuses what it does not support.
+    /// A device that records what it takes, but not a speed out of range nor what it `lacks`.
     #[derive(Default)]
     struct FakeDevice {
-        accel: bool,
-        natural_scroll: bool,
-        reject: Option<Setting>,
+        lacks: Option<Setting>,
         taken: Vec<Setting>,
     }
 
     impl Configurable for FakeDevice {
-        fn set(&mut self, setting: Setting) -> Result<(), SettingError> {
-            let supported = match setting {
-                Setting::AccelProfile(_) | Setting::AccelSpeed(_) => self.accel,
-                Setting::NaturalScroll(_) => self.natural_scroll,
-                _ => self.reject != Some(setting),
-            };
-            if !supported {
+        fn set(&mut self, setting: &Setting) -> Result<(), SettingError> {
+            if self.lacks.as_ref() == Some(setting) {
                 return Err(SettingError::Unsupported);
             }
-            if matches!(setting, Setting::AccelSpeed(speed) if !(-1.0..=1.0).contains(&speed)) {
+            if matches!(setting, Setting::AccelSpeed(speed) if !(-1.0..=1.0).contains(speed)) {
                 return Err(SettingError::Invalid);
             }
-            self.taken.push(setting);
+            self.taken.push(setting.clone());
             Ok(())
         }
     }
@@ -324,17 +511,13 @@ mod tests {
         }
     }
 
-    /// Sets `device`, a touchpad if it has `touchpad`, as `settings` say; what it refuses.
+    /// Sets `device` as `settings` say; what it refuses.
     fn refused(
         device: &mut FakeDevice,
         settings: &DeviceSettings,
-        touchpad: Option<&TouchpadDefaults>,
+        defaults: &DeviceSettings,
     ) -> Vec<(Setting, SettingError)> {
-        let defaults = Defaults {
-            calibration: None,
-            touchpad: touchpad.copied(),
-        };
-        configure(device, settings, &defaults)
+        configure(device, settings, defaults)
             .into_iter()
             .filter_map(|(setting, taken)| Some((setting, taken.err()?)))
             .collect()
@@ -342,12 +525,9 @@ mod tests {
 
     #[test]
     fn a_device_takes_each_setting_it_supports() {
-        let mut pointer = FakeDevice {
-            accel: true,
-            natural_scroll: true,
-            ..FakeDevice::default()
-        };
-        assert!(refused(&mut pointer, &pointer_settings(), None).is_empty());
+        let none = DeviceSettings::default();
+        let mut pointer = FakeDevice::default();
+        assert!(refused(&mut pointer, &pointer_settings(), &none).is_empty());
         assert_eq!(
             pointer.taken,
             [
@@ -360,13 +540,13 @@ mod tests {
 
     #[test]
     fn a_setting_a_device_does_not_take_leaves_the_others_set() {
+        let none = DeviceSettings::default();
         let mut mouse = FakeDevice {
-            accel: true,
+            lacks: Some(Setting::NaturalScroll(true)),
             ..FakeDevice::default()
         };
-        let not_taken = refused(&mut mouse, &pointer_settings(), None);
         assert_eq!(
-            not_taken,
+            refused(&mut mouse, &pointer_settings(), &none),
             [(Setting::NaturalScroll(true), SettingError::Unsupported)]
         );
         assert_eq!(
@@ -377,73 +557,129 @@ mod tests {
             ]
         );
 
-        let mut odd = FakeDevice {
-            accel: true,
-            ..FakeDevice::default()
-        };
         let speed = DeviceSettings {
             accel_speed: Some(2.0),
             ..DeviceSettings::default()
         };
         assert_eq!(
-            refused(&mut odd, &speed, None),
+            refused(&mut FakeDevice::default(), &speed, &none),
             [(Setting::AccelSpeed(2.0), SettingError::Invalid)]
         );
     }
 
     #[test]
     fn nothing_given_changes_nothing() {
-        let mut device = FakeDevice {
-            accel: true,
-            natural_scroll: true,
-            ..FakeDevice::default()
-        };
-        assert!(refused(&mut device, &DeviceSettings::default(), None).is_empty());
+        let none = DeviceSettings::default();
+        let mut device = FakeDevice::default();
+        assert!(refused(&mut device, &none, &none).is_empty());
         assert!(device.taken.is_empty());
+    }
+
+    #[test]
+    fn a_setting_no_longer_given_goes_back_to_the_devices_own() {
+        let trackpoint = DeviceSettings {
+            left_handed: Some(false),
+            middle_emulation: Some(false),
+            scroll_method: Some(ScrollMethod::OnButtonDown),
+            scroll_button: Some(0x112),
+            scroll_button_lock: Some(false),
+            rotation: Some(0),
+            ..DeviceSettings::default()
+        };
+        let configured = DeviceSettings {
+            left_handed: Some(true),
+            middle_emulation: Some(true),
+            scroll_method: Some(ScrollMethod::NoScroll),
+            scroll_button: Some(0x113),
+            scroll_button_lock: Some(true),
+            rotation: Some(180),
+            ..DeviceSettings::default()
+        };
+        let mut device = FakeDevice::default();
+        configure(&mut device, &configured, &trackpoint);
+        assert_eq!(
+            device.taken,
+            [
+                Setting::LeftHanded(true),
+                Setting::MiddleEmulation(true),
+                Setting::ScrollMethod(ScrollMethod::NoScroll),
+                Setting::ScrollButton(0x113),
+                Setting::ScrollButtonLock(true),
+                Setting::Rotation(180),
+            ]
+        );
+        device.taken.clear();
+        configure(&mut device, &DeviceSettings::default(), &trackpoint);
+        assert_eq!(
+            device.taken,
+            [
+                Setting::LeftHanded(false),
+                Setting::MiddleEmulation(false),
+                Setting::ScrollMethod(ScrollMethod::OnButtonDown),
+                Setting::ScrollButton(0x112),
+                Setting::ScrollButtonLock(false),
+                Setting::Rotation(0),
+            ]
+        );
+    }
+
+    fn touchpad_settings() -> DeviceSettings {
+        DeviceSettings {
+            left_handed: Some(true),
+            scroll_method: Some(ScrollMethod::TwoFinger),
+            tap: Some(true),
+            tap_drag: Some(false),
+            drag_lock: Some(DragLock::Until(Sticky::Sticky)),
+            tap_button_map: Some(ButtonMap::Lmr),
+            finger_drag: Some(FingerDrag::ThreeFinger),
+            click_method: Some(ClickMethod::Clickfinger),
+            clickfinger_button_map: Some(ButtonMap::Lmr),
+            disable_while_typing: Some(false),
+            disable_while_trackpointing: Some(false),
+            send_events: Some(SendEvents::DisabledOnExternalMouse),
+            ..DeviceSettings::default()
+        }
     }
 
     #[test]
     fn removing_touchpad_overrides_restores_the_devices_own_defaults() {
         let mut device = FakeDevice::default();
-        let mut settings = DeviceSettings {
-            tap: Some(true),
-            tap_drag: Some(false),
-            drag_lock: Some(true),
-            tap_button_map: Some(TapButtonMap::Lmr),
-            click_method: Some(ClickMethod::Clickfinger),
-            scroll_method: Some(ScrollMethod::TwoFinger),
-            disable_while_typing: Some(false),
-            send_events: Some(SendEvents::DisabledOnExternalMouse),
-            ..DeviceSettings::default()
-        };
-        assert!(refused(&mut device, &settings, Some(&TEST_DEFAULTS)).is_empty());
+        let defaults = touchpad_defaults();
+        assert!(refused(&mut device, &touchpad_settings(), &defaults).is_empty());
         assert_eq!(
             device.taken,
             [
+                Setting::LeftHanded(true),
+                Setting::ScrollMethod(ScrollMethod::TwoFinger),
                 Setting::Tap(true),
                 Setting::TapDrag(false),
-                Setting::DragLock(libinput::DragLockState::EnabledTimeout),
-                Setting::TapButtonMap(libinput::TapButtonMap::LeftMiddleRight),
-                Setting::ClickMethod(libinput::ClickMethod::Clickfinger),
-                Setting::ScrollMethod(libinput::ScrollMethod::TwoFinger),
+                Setting::DragLock(DragLock::Until(Sticky::Sticky)),
+                Setting::TapButtonMap(ButtonMap::Lmr),
+                Setting::FingerDrag(FingerDrag::ThreeFinger),
+                Setting::ClickMethod(ClickMethod::Clickfinger),
+                Setting::ClickfingerButtonMap(ButtonMap::Lmr),
                 Setting::DisableWhileTyping(false),
-                Setting::SendEvents(libinput::SendEventsMode::DISABLED_ON_EXTERNAL_MOUSE),
+                Setting::DisableWhileTrackpointing(false),
+                Setting::SendEvents(SendEvents::DisabledOnExternalMouse),
             ]
         );
         device.taken.clear();
-        settings = DeviceSettings::default();
-        assert!(refused(&mut device, &settings, Some(&TEST_DEFAULTS)).is_empty());
+        assert!(refused(&mut device, &DeviceSettings::default(), &defaults).is_empty());
         assert_eq!(
             device.taken,
             [
+                Setting::LeftHanded(false),
+                Setting::ScrollMethod(ScrollMethod::Edge),
                 Setting::Tap(false),
                 Setting::TapDrag(true),
-                Setting::DragLock(libinput::DragLockState::Disabled),
-                Setting::TapButtonMap(libinput::TapButtonMap::LeftRightMiddle),
-                Setting::ClickMethod(libinput::ClickMethod::ButtonAreas),
-                Setting::ScrollMethod(libinput::ScrollMethod::Edge),
+                Setting::DragLock(DragLock::Brief(false)),
+                Setting::TapButtonMap(ButtonMap::Lrm),
+                Setting::FingerDrag(FingerDrag::Disabled),
+                Setting::ClickMethod(ClickMethod::ButtonAreas),
+                Setting::ClickfingerButtonMap(ButtonMap::Lrm),
                 Setting::DisableWhileTyping(true),
-                Setting::SendEvents(libinput::SendEventsMode::ENABLED),
+                Setting::DisableWhileTrackpointing(true),
+                Setting::SendEvents(SendEvents::Enabled),
             ]
         );
     }
@@ -451,46 +687,41 @@ mod tests {
     #[test]
     fn touchpad_send_events_changes_independently_of_tapping() {
         let mut device = FakeDevice::default();
-        for (send_events, mode) in [
-            (SendEvents::Disabled, libinput::SendEventsMode::DISABLED),
-            (SendEvents::Enabled, libinput::SendEventsMode::ENABLED),
-        ] {
+        for mode in [SendEvents::Disabled, SendEvents::Enabled] {
             let settings = DeviceSettings {
-                send_events: Some(send_events),
+                send_events: Some(mode),
                 ..DeviceSettings::default()
             };
             device.taken.clear();
-            assert!(refused(&mut device, &settings, Some(&TEST_DEFAULTS)).is_empty());
-            assert!(device.taken.contains(&Setting::Tap(TEST_DEFAULTS.tap)));
+            assert!(refused(&mut device, &settings, &touchpad_defaults()).is_empty());
+            assert!(device.taken.contains(&Setting::Tap(false)));
             assert!(device.taken.contains(&Setting::SendEvents(mode)));
         }
     }
 
     #[test]
     fn unsupported_touchpad_options_leave_other_settings_and_defaults_intact() {
-        let click = Setting::ClickMethod(libinput::ClickMethod::Clickfinger);
+        let click = Setting::ClickMethod(ClickMethod::Clickfinger);
         let mut device = FakeDevice {
-            reject: Some(click),
+            lacks: Some(click.clone()),
             ..FakeDevice::default()
         };
-        let defaults = TouchpadDefaults {
-            tap: true,
+        let defaults = DeviceSettings {
+            tap: Some(true),
             click_method: None,
-            send_events: libinput::SendEventsMode::DISABLED_ON_EXTERNAL_MOUSE,
-            ..TEST_DEFAULTS
+            send_events: Some(SendEvents::DisabledOnExternalMouse),
+            ..touchpad_defaults()
         };
         let settings = DeviceSettings {
             click_method: Some(ClickMethod::Clickfinger),
             ..DeviceSettings::default()
         };
         assert_eq!(
-            refused(&mut device, &settings, Some(&defaults)),
+            refused(&mut device, &settings, &defaults),
             [(click, SettingError::Unsupported)]
         );
         assert!(device.taken.contains(&Setting::Tap(true)));
-        assert!(device.taken.contains(&Setting::SendEvents(
-            libinput::SendEventsMode::DISABLED_ON_EXTERNAL_MOUSE
-        )));
+        assert!((device.taken).contains(&Setting::SendEvents(SendEvents::DisabledOnExternalMouse)));
     }
 
     /// udev's matrix is the device's own: it is back once the configuration has none.
@@ -498,91 +729,107 @@ mod tests {
     fn a_calibration_replaces_the_devices_own_while_it_is_configured() {
         let own = Calibration([0.0, -1.0, 1.0, 1.0, 0.0, 0.0]);
         let shifted = Calibration([1.0, 0.0, 0.02, 0.0, 1.0, 0.0]);
-        let defaults = Defaults {
-            calibration: Some(own),
-            touchpad: None,
+        let calibrated = |calibration| DeviceSettings {
+            calibration,
+            ..DeviceSettings::default()
         };
         let mut device = FakeDevice::default();
         for (configured, taken) in [(None, own), (Some(shifted), shifted), (None, own)] {
-            let settings = DeviceSettings {
-                calibration: configured,
-                ..DeviceSettings::default()
-            };
             device.taken.clear();
-            configure(&mut device, &settings, &defaults);
+            configure(&mut device, &calibrated(configured), &calibrated(Some(own)));
             assert_eq!(device.taken, [Setting::Calibration(taken)]);
         }
     }
 
     #[test]
-    fn a_device_that_cannot_be_calibrated_is_asked_only_what_is_configured() {
-        let mut device = FakeDevice::default();
-        configure(
-            &mut device,
-            &DeviceSettings::default(),
-            &Defaults::default(),
-        );
-        assert!(device.taken.is_empty());
-
+    fn a_device_that_cannot_be_calibrated_says_so_only_if_asked() {
         let asked = Setting::Calibration(Calibration::NONE);
         let mut device = FakeDevice {
-            reject: Some(asked),
+            lacks: Some(asked.clone()),
             ..FakeDevice::default()
         };
         let settings = DeviceSettings {
             calibration: Some(Calibration::NONE),
             ..DeviceSettings::default()
         };
+        let none = DeviceSettings::default();
+        assert!(configure(&mut device, &none, &none).is_empty());
         assert_eq!(
-            configure(&mut device, &settings, &Defaults::default()),
+            configure(&mut device, &settings, &none),
             [(asked, Err(SettingError::Unsupported))]
         );
     }
 
-    /// What the list of the devices shows can be written into `config.toml`.
+    /// Asserts that what the list of the devices shows of `settings` can be written into the
+    /// table `section` of `config.toml` for `device`, and means the same there.
+    fn reads_back(section: &str, device: &DeviceInfo, settings: &DeviceSettings) {
+        let text: String = Setting::of(settings.clone())
+            .map(|setting| format!("{} = {}\n", setting.key(), setting.value()))
+            .collect();
+        let text = format!("{section}\n{text}");
+        let config = parse(&text).unwrap_or_else(|e| panic!("{text}: {e}"));
+        assert_eq!(config.input.device_settings(device), *settings, "{text}");
+    }
+
     #[test]
     fn a_setting_says_its_key_and_value_as_the_configuration_has_them() {
-        let settings = DeviceSettings {
-            tap: Some(true),
-            tap_drag: Some(false),
-            drag_lock: Some(true),
-            tap_button_map: Some(TapButtonMap::Lmr),
-            click_method: Some(ClickMethod::Clickfinger),
-            scroll_method: Some(ScrollMethod::OnButtonDown),
-            disable_while_typing: Some(false),
-            send_events: Some(SendEvents::DisabledOnExternalMouse),
-            ..pointer_settings()
-        };
-        let mut device = FakeDevice {
-            accel: true,
-            natural_scroll: true,
-            ..FakeDevice::default()
-        };
-        let defaults = Defaults {
-            calibration: None,
-            touchpad: Some(TEST_DEFAULTS),
-        };
-        let text: String = configure(&mut device, &settings, &defaults)
-            .iter()
-            .map(|(setting, _)| format!("{} = {}\n", setting.key(), setting.value()))
-            .collect();
-        let touchpad = DeviceInfo {
+        let mouse = DeviceInfo {
             pointer: true,
-            touchpad: true,
-            ..DeviceInfo::new(DeviceId(1), "a touchpad")
+            ..DeviceInfo::new(DeviceId(1), "a mouse")
         };
-        let config = parse(&format!("[input.touchpad]\n{text}")).expect("its own words");
-        assert_eq!(config.input.device_settings(&touchpad), settings, "{text}");
+        let touchpad = DeviceInfo {
+            touchpad: true,
+            ..mouse.clone()
+        };
+        let curve = |points: &[f64]| AccelCurve {
+            step: 0.1,
+            points: points.to_vec(),
+        };
+        let custom = |scroll| {
+            Some(AccelProfile::Custom(AccelCurves {
+                motion: curve(&[0.0, 1.0 / 3.0, 1e-7, 10_000.0]),
+                scroll,
+            }))
+        };
+        for scroll_method in [ScrollMethod::NoScroll, ScrollMethod::OnButtonDown] {
+            let settings = DeviceSettings {
+                accel_profile: custom(None),
+                left_handed: Some(true),
+                middle_emulation: Some(false),
+                scroll_method: Some(scroll_method),
+                scroll_button: Some(0x113),
+                scroll_button_lock: Some(true),
+                rotation: Some(270),
+                ..pointer_settings()
+            };
+            reads_back("[input.pointer]", &mouse, &settings);
+        }
+
+        let pointer = pointer_settings();
+        reads_back(
+            "[input.touchpad]",
+            &touchpad,
+            &touchpad_settings().over(pointer.clone()),
+        );
+        let others = DeviceSettings {
+            accel_profile: custom(Some(curve(&[1.0, 1.0]))),
+            middle_emulation: Some(true),
+            drag_lock: Some(DragLock::Brief(true)),
+            finger_drag: Some(FingerDrag::FourFinger),
+            ..touchpad_defaults()
+        };
+        reads_back("[input.touchpad]", &touchpad, &others.over(pointer));
 
         let calibration = Calibration([1.02, 1e-7, -1.0 / 3.0, 0.0, 1.0, 1.0]);
-        let setting = Setting::Calibration(calibration);
-        let text = format!(
-            "[[input.device]]\nname = 'a touchpad'\n{} = {}",
-            setting.key(),
-            setting.value()
+        let settings = DeviceSettings {
+            calibration: Some(calibration),
+            ..DeviceSettings::default()
+        };
+        let display = DeviceInfo::new(DeviceId(1), "a pen display");
+        reads_back(
+            "[[input.device]]\nname = 'a pen display'",
+            &display,
+            &settings,
         );
-        let config = parse(&text).unwrap_or_else(|e| panic!("{text}: {e}"));
-        let read = config.input.device_settings(&touchpad).calibration;
-        assert_eq!(read, Some(calibration), "{text}");
     }
 }

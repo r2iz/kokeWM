@@ -107,6 +107,28 @@ libinput は、起動時と VT への復帰時に見つけた機器を、読み�
 
 割り当ては全機器で共通のままにする。機器ごとに変える要望があれば、`[[input.device]]` に `gestures` を足せる。詳しくは[ジェスチャーの振り分け](../design/trackpad.md)に書いた。
 
+### 9. libinput の設定は、`input` crate が公開しているものを足す
+
+libinput 1.33 と `input` crate 0.10.0 を見比べ、kokeWM になかった次の設定を足す。
+
+| 区分 | 足した項目 |
+|---|---|
+| `[input.pointer]` | `left_handed`、`middle_emulation`、`scroll_method`、`scroll_button`、`scroll_button_lock`、`rotation` |
+| `[input.touchpad]` | `left_handed`、`middle_emulation`、`finger_drag`、`clickfinger_button_map`、`disable_while_trackpointing`、`drag_lock` の `"sticky"` |
+| 両方 | `accel_profile` の独自の曲線（`custom`） |
+
+書かなければ機器のデフォルトのままで、今の動きは変わらない。追加の時点で、機器が持つ設定だけデフォルトを記録する。設定を消すと、その値に戻す。
+
+`[input.pointer]` に足した項目は、タッチパッドに受け継がせない。マウスを左手で使う設定が、ノート PC のタッチパッドのボタンまで入れ替えてしまうためである。
+
+次のものは作らない。
+
+| libinput の設定 | 作らない理由 |
+|---|---|
+| 複数の指でのタップドラッグ、入力中の無効化の時間、クリックの固定（click lock） | crate が公開していない |
+| ペンの消しゴムボタンの割り当て | crate が 1.29 の機能として公開しており、決定 5 の版を超える |
+| タブレットの範囲（area） | `[input.tablet]` の `area` がある |
+
 ## 検討した代替案
 
 - **後に書いた項目が勝つ** — 全体の設定を上に、例外を下に書く形になる。`[[vrr.rule]]` と逆になり、同じファイルで 2 つの決まりを覚えることになるため採らなかった。
@@ -131,6 +153,6 @@ libinput は、起動時と VT への復帰時に見つけた機器を、読み�
 - [割り当て先の選び方](../../crates/kokewm-core/src/app/input/mapping.rs)
 - [設定の選び方](../../crates/kokewm-core/src/config/device.rs)
 - [設定の重ね方](../../crates/kokewm-core/src/input/device.rs)
-- [機器への適用](../../crates/kokewm-core/src/app/tty/devices.rs)
+- [機器への適用](../../crates/kokewm-core/src/app/tty/devices.rs)、[libinput への渡し方](../../crates/kokewm-core/src/backend/tty/input/configure.rs)
 - [一覧](../../crates/kokewm-core/src/app/ipc/input_devices.rs)
 - [ADR-017](0017-input-and-key-ownership.md)、[ADR-043](0043-drawing-tablets.md)

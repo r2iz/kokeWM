@@ -522,6 +522,40 @@ tablet = { output = "focused", keep_aspect = true }
 - 名前に `*` が入っている機器は、`vendor` と `product` で選んでください。
 - 起動には libinput 1.28 以降が必要です。
 
+### マウスとトラックパッドの設定
+
+`[input.pointer]` には次の項目を書けます。`[[input.device]]` の `pointer` にも同じ項目を書けます。
+
+| 項目 | 指定できる値 |
+|---|---|
+| `accel_profile` | `"adaptive"`(デフォルト)は速く動かすほど大きく進みます。`"flat"` はいつも同じ割合です。独自の曲線は下の例のように書きます。 |
+| `accel_speed` | -1 から 1 です。デフォルトは 0 です。 |
+| `natural_scroll` | `true` で、内容が指やホイールの向きに動きます。 |
+| `left_handed` | `true` で左右のボタンを入れ替えます。 |
+| `middle_emulation` | `true` で、左右のボタンの同時押しを中ボタンとして扱います。 |
+| `scroll_method` | `"on-button-down"` で、`scroll_button` を押しながら本体やボールを動かすとスクロールします。`"no-scroll"` で止めます。 |
+| `scroll_button` | スクロールに使うボタンの番号です。`0x110` から `0x117` で、中ボタンは `0x112` です。 |
+| `scroll_button_lock` | `true` で、`scroll_button` を一度押すと、もう一度押すまで押したままの扱いになります。 |
+| `rotation` | 機器の向きを時計回りの角度(0 から 359)で補正します。斜めに置いたトラックボールに使えます。 |
+
+トラックパッドが `[input.pointer]` から受け取るのは、`accel_profile` `accel_speed` `natural_scroll` だけです。ほかの項目は `[input.touchpad]` に書いてください。[トラックパッドの設定の一覧](design/touchpad-settings.md)に、3 本指ドラッグや左利き用の設定もあります。
+
+書いていない項目は機器のデフォルトのままです。機器が対応しているかどうかは `kokectl input-devices` で確認できます。
+
+加速の曲線は、機器の速さに対するポインターの速さを、0 から `step` おきに並べて書きます。間は直線でつなぎ、最後の点より速い範囲は最後の 2 点を延ばします。スクロールの曲線は `scroll` に書きます。`accel_speed` は効きません。
+
+```toml
+# トラックボールの中ボタンを押しながら回すとスクロールする
+[[input.device]]
+name = "*Trackball*"
+pointer = { scroll_method = "on-button-down", scroll_button = 0x112 }
+
+# ゆっくり動かすと等倍、速く動かすと大きく進む
+[[input.device]]
+name = "Logitech G502"
+pointer = { accel_profile = { custom = { motion = { step = 2, points = [0, 2, 6, 12] } } } }
+```
+
 ### ペン先と表示のずれを直す
 
 液晶タブレットで、割り当て先のモニターは正しいのにペン先とカーソルが少しずれるときは、`calibration` で直します。`kokectl input-devices` の `calibration` が `not taken` になる機器では使えません。

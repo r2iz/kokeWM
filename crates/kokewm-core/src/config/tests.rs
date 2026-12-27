@@ -5,11 +5,12 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use super::bindings::{BindingAction, ModSetting};
-use super::{
-    AccelProfile, Config, ConfigError, DecorationMode, PolicySource, StartupRestart, parse,
-};
+use super::{Config, ConfigError, DecorationMode, PolicySource, StartupRestart, parse};
+use crate::input::accel::{AccelCurve, AccelCurves, AccelProfile};
 use crate::input::binding::BindingFlags;
-use crate::input::device::{ClickMethod, DeviceSettings, ScrollMethod, SendEvents, TapButtonMap};
+use crate::input::device::{
+    ButtonMap, ClickMethod, DeviceSettings, DragLock, FingerDrag, ScrollMethod, SendEvents,
+};
 use crate::input::repeat::RepeatInfo;
 use crate::input::{DeviceId, DeviceInfo};
 
@@ -155,20 +156,27 @@ fn the_defaults_are_those_of_appendix_b() {
         assert!(name.is_empty(), "xkb's own default: {name:?}");
     }
     assert_eq!(keyboard.repeat, RepeatInfo::default());
-    assert_eq!(c.input.pointer.accel_profile, AccelProfile::Adaptive);
-    assert_eq!(c.input.pointer.accel_speed, 0.0);
-    assert!(!c.input.pointer.natural_scroll);
-    let touchpad = &c.input.touchpad;
-    assert_eq!(
-        (
-            touchpad.accel_profile,
-            touchpad.accel_speed,
-            touchpad.natural_scroll,
-            touchpad.tap
-        ),
-        (None, None, None, None),
-        "the pointer's, and libinput's tap"
-    );
+    let mouse = DeviceInfo {
+        pointer: true,
+        ..DeviceInfo::new(DeviceId(1), "a mouse")
+    };
+    let touchpad = DeviceInfo {
+        touchpad: true,
+        ..mouse.clone()
+    };
+    for device in [mouse, touchpad] {
+        assert_eq!(
+            c.input.device_settings(&device),
+            DeviceSettings {
+                accel_profile: Some(AccelProfile::Adaptive),
+                accel_speed: Some(0.0),
+                natural_scroll: Some(false),
+                ..DeviceSettings::default()
+            },
+            "{}: the others as it has them",
+            device.name
+        );
+    }
     assert_eq!(c.bindings.mod_setting, ModSetting::Auto);
     assert!(
         c.bindings.entries.is_empty(),
@@ -317,7 +325,7 @@ fn the_example_of_appendix_b_is_read() {
             rate_hz: 40
         }
     );
-    assert_eq!(c.input.pointer.accel_profile, AccelProfile::Flat);
+    assert_eq!(c.input.pointer.accel_profile, Some(AccelProfile::Flat));
     assert_eq!(c.bindings.mod_setting, ModSetting::Auto);
     let entries: Vec<(&str, Option<&BindingAction>)> = c
         .bindings
@@ -433,9 +441,10 @@ fn every_section_is_read() {
             rate_hz: 0
         }
     );
-    assert_eq!(c.input.pointer.accel_profile, AccelProfile::Adaptive);
-    assert_eq!(c.input.pointer.accel_speed, -0.5);
-    assert!(c.input.pointer.natural_scroll);
+    let pointer = &c.input.pointer;
+    assert_eq!(pointer.accel_profile, Some(AccelProfile::Adaptive));
+    assert_eq!(pointer.accel_speed, Some(-0.5));
+    assert_eq!(pointer.natural_scroll, Some(true));
     let touchpad = &c.input.touchpad;
     assert_eq!(touchpad.accel_profile, Some(AccelProfile::Flat));
     assert_eq!(touchpad.accel_speed, Some(0.25));
@@ -528,7 +537,7 @@ fn the_hdr_refresh_limit_is_read_from_outputs() {
 #[test]
 fn integers_may_be_given_for_the_pointer_speed() {
     let c = parse("[input.pointer]\naccel_speed = 1").expect("an integer speed");
-    assert_eq!(c.input.pointer.accel_speed, 1.0);
+    assert_eq!(c.input.pointer.accel_speed, Some(1.0));
     let c = parse("[input.touchpad]\naccel_speed = -1").expect("an integer speed");
     assert_eq!(c.input.touchpad.accel_speed, Some(-1.0));
 }
@@ -541,7 +550,9 @@ fn the_device_settings_are_the_pointer_and_touchpad_sections() {
          [input.touchpad]\ntap = true\nnatural_scroll = false\n\
          tap_drag = false\ndrag_lock = true\ntap_button_map = 'lmr'\n\
          click_method = 'clickfinger'\nscroll_method = 'two-finger'\n\
-         disable_while_typing = false\nsend_events = 'disabled-on-external-mouse'\n",
+         disable_while_typing = false\nsend_events = 'disabled-on-external-mouse'\n\
+         left_handed = true\nmiddle_emulation = true\nfinger_drag = 'three-finger'\n\
+         clickfinger_button_map = 'lmr'\ndisable_while_trackpointing = false\n",
     )
     .expect("a valid configuration");
     let touchpad = DeviceInfo {
@@ -557,8 +568,13 @@ fn the_device_settings_are_the_pointer_and_touchpad_sections() {
             natural_scroll: Some(false),
             tap: Some(true),
             tap_drag: Some(false),
-            drag_lock: Some(true),
-            tap_button_map: Some(TapButtonMap::Lmr),
+            left_handed: Some(true),
+            middle_emulation: Some(true),
+            drag_lock: Some(DragLock::Brief(true)),
+            tap_button_map: Some(ButtonMap::Lmr),
+            finger_drag: Some(FingerDrag::ThreeFinger),
+            clickfinger_button_map: Some(ButtonMap::Lmr),
+            disable_while_trackpointing: Some(false),
             click_method: Some(ClickMethod::Clickfinger),
             scroll_method: Some(ScrollMethod::TwoFinger),
             disable_while_typing: Some(false),
@@ -590,6 +606,9 @@ fn touchpad_options_accept_only_the_documented_values() {
             "send_events",
             &["enabled", "disabled", "disabled-on-external-mouse"],
         ),
+        ("drag_lock", &["sticky"]),
+        ("finger_drag", &["disabled", "three-finger", "four-finger"]),
+        ("clickfinger_button_map", &["lrm", "lmr"]),
     ] {
         for value in values {
             let text = format!("[input.touchpad]\n{key} = '{value}'");
@@ -604,11 +623,87 @@ fn touchpad_options_accept_only_the_documented_values() {
         "scroll_method",
         "disable_while_typing",
         "send_events",
+        "left_handed",
+        "middle_emulation",
+        "finger_drag",
+        "clickfinger_button_map",
+        "disable_while_trackpointing",
     ] {
         let text = format!("[input.touchpad]\n{key} = 'invalid'");
         assert_eq!(
             problem_paths(&text),
             BTreeSet::from([format!("input.touchpad.{key}")])
+        );
+    }
+}
+
+#[test]
+fn a_pointing_device_scrolls_and_turns_as_configured() {
+    let c = parse(
+        "[input.pointer]\nleft_handed = true\nmiddle_emulation = true\n\
+         scroll_method = 'on-button-down'\nscroll_button = 0x113\nscroll_button_lock = true\n\
+         rotation = 90\n\
+         accel_profile = { custom = { motion = { step = 0.5, points = [0, 1.5] } } }",
+    )
+    .expect("a valid configuration");
+    let mouse = DeviceInfo {
+        pointer: true,
+        ..DeviceInfo::new(DeviceId(1), "a mouse")
+    };
+    let motion = AccelCurve {
+        step: 0.5,
+        points: vec![0.0, 1.5],
+    };
+    assert_eq!(
+        c.input.device_settings(&mouse),
+        DeviceSettings {
+            accel_profile: Some(AccelProfile::Custom(AccelCurves {
+                motion,
+                scroll: None,
+            })),
+            accel_speed: Some(0.0),
+            natural_scroll: Some(false),
+            left_handed: Some(true),
+            middle_emulation: Some(true),
+            scroll_method: Some(ScrollMethod::OnButtonDown),
+            scroll_button: Some(0x113),
+            scroll_button_lock: Some(true),
+            rotation: Some(90),
+            ..DeviceSettings::default()
+        }
+    );
+}
+
+#[test]
+fn a_pointing_devices_mistakes_are_reported_at_their_keys() {
+    for (value, path) in [
+        ("scroll_method = 'edge'", "scroll_method"),
+        ("scroll_button = 0x10f", "scroll_button"),
+        ("scroll_button = 'middle'", "scroll_button"),
+        ("rotation = 360", "rotation"),
+        ("rotation = -90", "rotation"),
+        ("finger_drag = 'disabled'", "finger_drag"),
+        ("accel_profile = { custom = {} }", "accel_profile.custom"),
+        (
+            "accel_profile = { custom = { motion = { step = 0, points = [0, 1] } } }",
+            "accel_profile",
+        ),
+        (
+            "accel_profile = { custom = { motion = { step = 1, points = [0] } } }",
+            "accel_profile",
+        ),
+        (
+            "accel_profile = { custom = { motion = { step = 1, points = [0, nan] } } }",
+            "accel_profile",
+        ),
+    ] {
+        let found = problem_paths(&format!("[input.pointer]\n{value}"));
+        assert!(
+            found
+                .iter()
+                .all(|found| found.starts_with(&format!("input.pointer.{path}")))
+                && !found.is_empty(),
+            "{value}: {found:?}"
         );
     }
 }

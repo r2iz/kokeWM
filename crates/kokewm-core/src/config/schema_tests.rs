@@ -101,6 +101,8 @@ fn all_numeric_options_reject_nonfinite_values() {
     for setting in [
         "pointer = { accel_speed = nan }",
         "touchpad = { accel_speed = inf }",
+        "pointer = { accel_profile = { custom = { motion = { step = nan, points = [0, 1] } } } }",
+        "touchpad = { accel_profile = { custom = { motion = { step = 1, points = [0, inf] } } } }",
         "tablet = { area = [nan, 0, 1, 1] }",
     ] {
         let text = format!("[[input.device]]\nname = 'x'\n{setting}");
