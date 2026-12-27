@@ -30,6 +30,16 @@ use crate::testkit::recording::RecordedOp;
 /// The policy declares a live cursor of `form` everywhere: a red box `side` px a side, half
 /// transparent while pressed, its hotspot in its middle.
 fn declare_live(fixture: &mut Fixture, form: CursorForm, side: u8) {
+    let middle = f64::from(side) / 2.0;
+    let hotspot = Point {
+        x: middle,
+        y: middle,
+    };
+    declare_live_at(fixture, form, side, hotspot);
+}
+
+/// [`declare_live`] with the hotspot at `hotspot`.
+fn declare_live_at(fixture: &mut Fixture, form: CursorForm, side: u8, hotspot: Point) {
     let root = UiNode {
         style: Some(UiStyle {
             width: Some(UiLength::Px(f32::from(side))),
@@ -44,15 +54,11 @@ fn declare_live(fixture: &mut Fixture, form: CursorForm, side: u8) {
         ..UiNode::new(UiNodeId(1))
     };
     let (root, _) = koke_policy::ui::check::cursor_tree(root, true).expect("the contract takes it");
-    let middle = f64::from(side) / 2.0;
     declare(
         fixture,
         &CursorDecl {
             look: CursorLook::Tree(Box::new(root)),
-            hotspot: Point {
-                x: middle,
-                y: middle,
-            },
+            hotspot,
             scope: CursorScope::Everywhere,
             form,
             brightness: 1.0,
@@ -64,20 +70,30 @@ fn declare_live(fixture: &mut Fixture, form: CursorForm, side: u8) {
 /// The policy declares a still cursor of `form` everywhere: a 16x16 image at scale 1, its
 /// hotspot at (8, 8).
 fn declare_image(fixture: &mut Fixture, form: CursorForm) {
-    let rgba = vec![0x80; 16 * 16 * 4];
-    let key = ImageKey::of(16, 16, 120, &rgba).as_bytes().to_vec();
+    declare_image_at(fixture, form, 1, Point { x: 8.0, y: 8.0 });
+}
+
+/// [`declare_image`] of the same 16x16 logical px, made for `scale`, with the hotspot at
+/// `hotspot`.
+fn declare_image_at(fixture: &mut Fixture, form: CursorForm, scale: u32, hotspot: Point) {
+    let side = 16 * scale;
+    let rgba = vec![0x80; (side * side * 4) as usize];
+    let scale120 = 120 * scale;
+    let key = ImageKey::of(side, side, scale120, &rgba)
+        .as_bytes()
+        .to_vec();
     fixture.state_mut().restore_policy_images([DeclareImage {
         key: key.clone(),
-        width: 16,
-        height: 16,
-        scale120: 120,
+        width: side,
+        height: side,
+        scale120,
         rgba,
     }]);
     declare(
         fixture,
         &CursorDecl {
             look: CursorLook::Image(key),
-            hotspot: Point { x: 8.0, y: 8.0 },
+            hotspot,
             scope: CursorScope::Everywhere,
             form,
             brightness: 1.0,
@@ -374,6 +390,55 @@ fn a_replacing_cursor_stays_on_the_plane_at_a_half_pixel_side() {
         let shown = output.on_plane().map(|shown| (shown.size.w, shown.size.h));
         assert_eq!(shown, Some((26, 26)), "at {x}");
         assert!(drawn.is_empty(), "at {x}: {drawn:?}");
+    }
+}
+
+/// An output's last column of pixels shows the cursor whatever its scale: 2560 px at 3 are
+/// 853.33 logical px, laid out as 853. It shows there on the plane and composited alike, still or
+/// live, and is gone one pixel farther.
+#[test]
+fn a_replacing_cursor_shows_up_to_its_outputs_last_pixel() {
+    let frame = OutputFrame::new(
+        koke_geom::Point::new(0, 0),
+        koke_geom::Size::new(2560, 1440).expect("a mode"),
+        koke_geom::Scale120::from_wire(360).expect("a scale"),
+        koke_geom::Transform::Normal,
+    )
+    .expect("an output");
+    for (live, on_plane) in [(false, true), (false, false), (true, true), (true, false)] {
+        let what = format!("live: {live}, on the plane: {on_plane}");
+        let (mut fixture, _client) = on_window();
+        fixture.change_output(frame);
+        // 2558.7 px, the pixel 2559.
+        fixture.pointer_at(852.9, 20.0);
+        let id = fixture.output_id();
+        let mut output = plane_output(&fixture, id);
+        let mut scene_with = |right: f64| {
+            let hotspot = Point {
+                x: -right / 3.0,
+                y: 0.0,
+            };
+            if live {
+                declare_live_at(&mut fixture, CursorForm::Replace, 16, hotspot);
+            } else {
+                declare_image_at(&mut fixture, CursorForm::Replace, 3, hotspot);
+            }
+            fixture.state_mut().scene_for(id)
+        };
+        let scene = scene_with(0.0);
+        assert!(scene.cursor_decoration.is_some(), "{what}");
+        if !on_plane {
+            (output.state.presenter_mut().chain_mut())
+                .refuse_next(PlaneRefusal::Cursor(NotTakenAt::Test));
+        }
+        let (_, _, drawn) = output.present(&scene);
+        let at = rect(2559, 60, 48, 48);
+        assert_eq!(output.on_plane(), on_plane.then_some(at), "{what}");
+        assert_eq!(drawn.len(), usize::from(!on_plane), "{what}");
+        for tile in drawn {
+            assert!(tile.contains((2559, 60)), "{what}: {tile:?}");
+        }
+        assert!(scene_with(1.0).cursor_decoration.is_none(), "{what}");
     }
 }
 
