@@ -26,7 +26,7 @@
 //! | any | past the [`MAX_RULES`], [`MAX_ZONES`] or [`MAX_GROUPS`] first | |
 //! | an animation rule | its app id is over [`MAX_NAME`] bytes | a refused spec is not specified |
 //! | a snap zone | an id an earlier one has; a depth, a corner or a rectangle not finite; a rectangle with no width or height | its depth and corner are clamped to [`MAX_DEPTH`] and [`MAX_CORNER`], its rectangle to the usable area; a refused transition is not specified |
-//! | a group | an id an earlier one has, or its cell for the same monitor; a name over [`MAX_NAME`] bytes; a cell past [`GRID_CELLS`] | |
+//! | a group | an id an earlier one has, or its cell for the same monitor; a name, or a part of its monitor's identity, over [`MAX_NAME`] bytes; a cell past [`GRID_CELLS`] | |
 //!
 //! "On an output": the outputs that are powered, or every output while none is; without
 //! outputs, positions are not changed. A window keeps `REACH` × `REACH` logical pixels on
@@ -51,7 +51,8 @@ pub const MAX_EXTENT: f64 = 16384.0;
 /// The longest tag a policy may give a window, in bytes (of UTF-8).
 pub const MAX_TAG: usize = 256;
 
-/// The longest app id of a rule's match, or name of a group, in bytes (of UTF-8).
+/// The longest app id of a rule's match, name of a group, or part of the identity of a group's
+/// monitor, in bytes (of UTF-8).
 pub const MAX_NAME: usize = MAX_TAG;
 
 /// The most animation rules a policy may declare.
@@ -1523,6 +1524,28 @@ mod tests {
         expected.extend((MAX_GROUPS as u32..MAX_GROUPS as u32 + 7).map(|i| (kind, i)));
         assert_eq!(refused_items(&checked), expected);
         assert_eq!(taken.len(), MAX_GROUPS - 4);
+    }
+
+    #[test]
+    fn each_part_of_a_groups_monitor_is_bounded_as_its_name() {
+        let on = |bytes: usize, part: fn(&mut HeadIdentity) -> &mut String| {
+            let mut group = group(1, Some("OUT-1"), None);
+            let output = group.output.as_mut().expect("a monitor");
+            *part(output) = "m".repeat(bytes);
+            let checked = command(Command::DeclareGroups(vec![group]), &world());
+            refused_items(&checked.expect("groups"))
+        };
+        let parts: [fn(&mut HeadIdentity) -> &mut String; 4] = [
+            |id| &mut id.make,
+            |id| &mut id.model,
+            |id| &mut id.serial,
+            |id| &mut id.connector,
+        ];
+        for part in parts {
+            assert!(on(MAX_NAME, part).is_empty(), "taken");
+            let refused = on(MAX_NAME + 1, part);
+            assert_eq!(refused, [(DeclarationKind::Group, 0)]);
+        }
     }
 
     #[test]
