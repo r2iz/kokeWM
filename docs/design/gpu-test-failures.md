@@ -12,7 +12,7 @@
 | `effects::glass_gpu_tests::a_glass_past_the_area_keeps_its_blur_and_is_refreshed_through_the_app` | GPU が使用中だと失敗する。同じ GPU でゲームが動いているときに 1 回失敗し、単独では 8 回とも成功した |
 | `app::ui::drive::tests::loop_audit::over_many_loops_the_main_thread_builds_no_worker_tree_and_drops_no_revision` | 2000 周のうちにレイアウトのワーカーが追いつくことを前提にしている。`app::ui` などを並列に 9 回動かしたうち 1 回失敗し、単独では 10 回とも成功した |
 | `app::agent::tests::offered_window_gets_only_post_presentation_input_until_reclaimed` | 原因は調べていない。`scripts/check.sh` の全件の中で 1 回失敗し、単独では 8 回とも成功した |
-| `app::headless::gpu_tests::text_shadows::text_shadow_masks_are_uploaded_again_after_device_losses` | 原因は調べていない。1663 件を続けて動かしたうち 1 回、作り直した後の影のマスクの枚数が 6 枚のはずのところ 8 枚あって失敗した。単独では 12 回とも成功した |
+| `app::headless::gpu_tests::text_shadows::text_shadow_masks_are_uploaded_again_after_device_losses` | 原因は調べていない。ロードアベレージが 30 前後のときに 1,663 件を続けて動かして 1 回失敗し、同じビルドの単独では 12 回とも成功した。3 回起こすデバイスロストの 1 回目で、作り直した後の影のマスクのテクスチャが 8 枚あった（`loss 1: the masks uploaded again`、ロストの前は 6 枚）。その直前の検査（デバイスが 1 つだけであること、3 つの出力の絵が元と同じに戻ること）は通っていた |
 | 画像を `TMPDIR` に書いて待つもの（`app::portal::tests::only_the_portal_backend_takes_screenshots_on_a_private_bus`、`app::screenshot::bus_tests`、`app::headless::gpu_tests` の `a_screenshot_shows_what_each_output_shows` と `a_picks_cover_is_on_the_screen_and_in_no_capture` など） | 書き出しは `sync_all` を待つ。ゲートの `TMPDIR` はディスク上にあるので、反映に時間がかかると期限に間に合わないはずだが、実際に失敗したことはまだない。`h01_…` などこの原因で失敗したものは、書く先を `/dev/shm` にして直した |
 
 ## 負荷が高いと失敗することがある e2e
