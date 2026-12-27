@@ -242,14 +242,6 @@ pub(crate) struct OverlayCandidate {
 }
 
 impl SceneSnapshot {
-    /// What the plane policy reads of the frame of this scene on `out`, its cursor `cursor`
-    /// (the cursor's facts are the cursor's own, m5a-tables 2), whether a cursor of the
-    /// policy's decorates it (m6-plan 4.8): whether a backdrop reads the
-    /// framebuffer, whether a post pass warps the scene, the primary candidate
-    /// ([`Self::primary_candidate`]) and the overlay candidates, the surfaces that `video`
-    /// says look like video ([`Self::overlay_candidates`]); a candidate's dmabuf with what
-    /// `color` says of it, given the surface's data and the buffer's format (whether it may
-    /// bypass composition as it is, ADR-029 decision 27).
     /// The cursor of the policy's that is all the output shows of a cursor: one that replaces
     /// the plain cursor, or one that decorates it from another output.
     pub(crate) fn policy_cursor_alone(&self) -> Option<&SceneCursorDecoration> {
@@ -275,6 +267,14 @@ impl SceneSnapshot {
         })
     }
 
+    /// What the plane policy reads of the frame of this scene on `out`, its cursor `cursor`
+    /// (the cursor's facts are the cursor's own, m5a-tables 2), whether a cursor of the
+    /// policy's decorates it (m6-plan 4.8): whether a backdrop reads the
+    /// framebuffer, whether a post pass warps the scene, the primary candidate
+    /// ([`Self::primary_candidate`]) and the overlay candidates, the surfaces that `video`
+    /// says look like video ([`Self::overlay_candidates`]); a candidate's dmabuf with what
+    /// `color` says of it, given the surface's data and the buffer's format (whether it may
+    /// bypass composition as it is, ADR-029 decision 27).
     pub(crate) fn scanout_facts(
         &self,
         out: &OutputFrame,
@@ -290,6 +290,7 @@ impl SceneSnapshot {
         facts
     }
 
+    /// [`Self::scanout_facts`] without the overlay candidates.
     pub(crate) fn primary_scanout_facts(
         &self,
         out: &OutputFrame,
