@@ -219,6 +219,12 @@ impl Desk {
     fn live(&self) -> u64 {
         self.fixture.census().count(OSD_OVERLAYS)
     }
+
+    /// The overlays that live, the one behind first.
+    fn ids(&self) -> Vec<u32> {
+        let osd = &self.fixture.state().osd;
+        osd.overlays.iter().map(|shown| shown.id.0).collect()
+    }
 }
 
 /// The corner of a 120x40 overlay 20 px above the bottom of an 800x600 output's middle.
@@ -394,6 +400,33 @@ fn a_fifth_overlay_and_what_kokewm_does_not_take_are_refused() {
     assert_eq!(desk.show(fifth, below(bar(50.0))), None);
 }
 
+/// One the policy lets go leaves its room to the next as soon as nothing of it is left to see:
+/// at once if it was not drawn yet, else once it has faded out.
+#[test]
+fn an_overlay_that_is_over_leaves_its_room_to_the_next() {
+    let mut desk = Desk::new();
+    let shown = |n: u32| (OverlayId(n), Some(below(bar(50.0))));
+    let let_go = |n: u32| (OverlayId(n), None);
+    let refused = desk.batch([shown(1), shown(2), shown(3), shown(4), let_go(1), shown(5)]);
+    assert_eq!(refused, []);
+    assert_eq!(desk.ids(), [2, 3, 4, 5]);
+
+    desk.pin.set(ms(1500));
+    let refused = desk.batch([let_go(2), shown(6)]);
+    let [refused] = &refused[..] else {
+        panic!("one of them: {refused:?}");
+    };
+    assert_eq!(
+        (refused.index, refused.declared_id, refused.reason),
+        (4, Some(6), Some(DeclarationRefusal::Budget)),
+        "it still fades"
+    );
+    // It is gone, though no loop has run since.
+    desk.pin.set(ms(1700));
+    assert_eq!(desk.batch([shown(6)]), []);
+    assert_eq!(desk.ids(), [3, 4, 5, 6]);
+}
+
 /// A batch's first 64 are read, whatever they do; the others are refused, unread.
 #[test]
 fn a_batch_of_more_overlays_than_are_read_has_the_rest_refused() {
@@ -430,8 +463,10 @@ fn the_lock_ends_the_overlays_and_lets_none_in() {
     assert_eq!(desk.shown(left, 1010), [], "before the loop ends it");
     desk.run_at(1010);
     assert_eq!(desk.live(), 0);
-    assert_eq!(desk.show(LIGHT, below(bar(50.0))), None, "no refusal");
-    assert_eq!(desk.live(), 0);
+    for tree in [bar(50.0), with_unknown_image()] {
+        assert_eq!(desk.show(LIGHT, below(tree)), None, "no refusal");
+        assert_eq!(desk.live(), 0);
+    }
 
     for id in [left, right] {
         desk.fixture.state_mut().lock_frame_shown(id);
@@ -459,6 +494,38 @@ fn an_overlay_goes_with_its_output_and_shows_on_none_that_is_off() {
     desk.show(VOLUME, on(left, bar(50.0)));
     desk.show(VOLUME, below(bar(50.0)));
     assert_eq!(desk.live(), 0, "no output is lit");
+}
+
+/// What would show nowhere is not refused either for want of room or for what it holds.
+#[test]
+fn an_overlay_for_an_output_that_is_off_is_not_refused() {
+    let mut desk = Desk::new();
+    let [_, right] = desk.outputs();
+    for n in 0..MAX_OVERLAYS as u32 {
+        assert_eq!(desk.show(OverlayId(n), below(bar(50.0))), None);
+    }
+    desk.fixture.state_mut().outputs.set_lit(right, false);
+    for tree in [bar(50.0), with_unknown_image()] {
+        assert_eq!(desk.show(OverlayId(9), on(right, tree)), None);
+    }
+    assert_eq!(desk.live(), MAX_OVERLAYS as u64);
+}
+
+/// One that was to go to another output goes with that output, though it is still drawn on the
+/// one it leaves: it fades there from then on, and does not stay for the time it was to have.
+#[test]
+fn an_overlay_goes_with_the_output_it_was_to_go_to() {
+    let mut desk = Desk::new();
+    let [left, right] = desk.outputs();
+    desk.show(VOLUME, on(left, bar(50.0)));
+    desk.run_at(1500);
+    desk.show(VOLUME, on(right, labelled("42")));
+    desk.fixture.remove_output(right);
+    desk.run();
+    assert_eq!(desk.shown(left, 1500), [(AT, 1.0)]);
+    assert_eq!(desk.shown(left, 1600), [(AT, 0.5)], "going");
+    desk.run_at(1700);
+    assert_eq!(desk.live(), 0);
 }
 
 /// One shown again on another output goes there, though the output it leaves goes before the text
