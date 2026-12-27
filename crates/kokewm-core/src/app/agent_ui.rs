@@ -708,7 +708,8 @@ impl State {
         }
         view.cue = self.agent_cue(id);
         view.pressed = self.agent_cued().is_some_and(|(_, cue)| cue.pressed);
-        let at = self.input.pointer_inside().then(|| self.pointer_location());
+        let hovers = self.input.pointer_inside() && !self.cursor.is_touched();
+        let at = hovers.then(|| self.pointer_location());
         self.agent_ui.retain(|id| self.outputs.get(id).is_some());
         let time = FrameTime {
             now: self.clock.now(),

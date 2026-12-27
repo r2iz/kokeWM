@@ -319,9 +319,7 @@ impl State {
         let id = self
             .window_of(root)
             .or_else(|| self.popup_window_of(root))?;
-        let at = self.windows.shown_at(id)?;
-        let size = self.frame_size(self.windows.get(id)?.window());
-        Rect::new(at, size).ok()
+        self.shown_frame(id)
     }
 }
 

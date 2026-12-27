@@ -4,6 +4,8 @@
 
 use super::DeviceId;
 
+pub(crate) mod stand_in;
+
 /// What the fingers on one screen did since its last frame.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TouchFrame {

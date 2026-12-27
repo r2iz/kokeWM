@@ -379,6 +379,13 @@ impl State {
             .collect()
     }
 
+    /// The press on the open mode's own is taken back: its release is no click, and drops nothing.
+    pub(in crate::app::overview) fn declared_press_forgotten(&mut self) {
+        if let Some(open) = &mut self.overview.declared {
+            open.press = None;
+        }
+    }
+
     /// Every button went up while the open declared mode owns the pointer: a drag that held
     /// snaps, then its release's action (the module's table).
     pub(in crate::app::overview) fn declared_released(&mut self) {

@@ -17,6 +17,8 @@ use super::{LaunchOrigin, Outcome, PressKind, TOKEN_LIFETIME, TYPING_QUIET};
 use crate::app::census_keys::SURFACES;
 use crate::app::policy::bridge::{self, Effect};
 use crate::assert_census_eq;
+use crate::input::touch::{FingerAction, FingerChange, TouchFrame};
+use crate::input::{DeviceId, DeviceInfo, InputEvent};
 use crate::testkit::client::ClientToken;
 use crate::testkit::client::{
     ClientSurface, ClientToplevel, LayerSpec, ShmContents, TestClient, TokenSpec,
@@ -977,6 +979,36 @@ fn a_launched_window_opens_from_the_press_its_token_named() {
         (1, OriginFrom::Press(PressKind::Pointer), [0.0, 0.0])
     );
     assert_eq!((origin.at.x(), origin.at.y()), (80.0, 70.0));
+}
+
+/// The press may be a finger's: the window opens from where that came down.
+#[test]
+fn a_launched_window_opens_from_the_finger_its_token_named() {
+    let mut s = Session::new();
+    let screen = DeviceId(5);
+    let panel = DeviceInfo {
+        touch: true,
+        ..DeviceInfo::new(screen, "a panel")
+    };
+    s.fixture.inject(InputEvent::DeviceAdded(panel));
+    s.settle();
+    s.a.take_touch().expect("the fingers");
+    s.settle();
+    for action in [FingerAction::Down([0.0625, 0.0625]), FingerAction::Up] {
+        s.fixture.inject(InputEvent::Touch(TouchFrame {
+            screen,
+            changes: vec![FingerChange { slot: 0, action }],
+            time_us: 1_000_000,
+        }));
+    }
+    s.settle();
+
+    let token = s.token_of_a();
+    let (_, id) = s.b_opens_activated(&token);
+
+    let origin = s.origin(id).expect("an origin");
+    assert_eq!(origin.from, OriginFrom::Press(PressKind::Touch));
+    assert_eq!((origin.at.x(), origin.at.y()), (80.0, 50.0));
 }
 
 /// A client cannot forge a press origin: a token that names another client's press, or a

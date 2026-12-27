@@ -197,6 +197,9 @@ impl Existing {
         .into_iter()
         .flatten()
         .any(|focus| focus.client() == surface.client())
+            || surface
+                .client()
+                .is_some_and(|client| state.touched(&client))
         {
             self.clear();
             return Err("user is operating this client");

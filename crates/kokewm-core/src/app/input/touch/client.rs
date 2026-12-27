@@ -80,25 +80,28 @@ pub(super) fn takes_fingers(state: &State, surface: &WlSurface) -> bool {
         .is_some_and(|(touch, client)| touch.client_touch(&client).next().is_some())
 }
 
+/// A surface and where its (0, 0) is, for Smithay's pointer.
+pub(super) type PointerFocus = (WlSurface, smithay::utils::Point<f64, Logical>);
+
 /// Finger `id` comes down at `at` on `surface`, whose (0, 0) is at `origin`: what the client
-/// holds from now on, and the serial it has for it.
+/// holds from now on, where that is, and the serial it has for it.
 pub(super) fn down(
     state: &mut State,
     id: u32,
     (surface, origin): (WlSurface, Point<f64, GlobalLogical>),
     at: Point<f64, GlobalLogical>,
     time_us: u64,
-) -> (Held, Serial) {
+) -> (Held, PointerFocus, Serial) {
     let serial = SERIAL_COUNTER.next_serial();
+    let focus = (surface.clone(), global_point_f64_to_smithay(origin));
     if let Some(touch) = state.seat.seat.get_touch() {
-        let focus = (surface.clone(), global_point_f64_to_smithay(origin));
         let event = DownEvent {
             slot: slot(id),
             location: global_point_f64_to_smithay(at),
             serial,
             time: InputTime::from_micros(time_us),
         };
-        touch.down(state, Some(focus), &event);
+        touch.down(state, Some(focus.clone()), &event);
         state.input.touches.unframed.any = true;
     }
     let held = Held {
@@ -107,7 +110,7 @@ pub(super) fn down(
         origin,
         at,
     };
-    (held, serial)
+    (held, focus, serial)
 }
 
 /// Finger `id` is at `at`, and the (0, 0) of its surface at `origin`.

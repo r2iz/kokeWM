@@ -114,6 +114,11 @@ impl Selection {
         }
     }
 
+    /// The press of the left button is taken back: it made nothing.
+    pub(crate) fn forget_press(&mut self) {
+        self.gesture = None;
+    }
+
     /// The area held, if one is (what Enter chooses).
     pub(crate) fn held(&self) -> Option<Rect<i32, GlobalLogical>> {
         self.held

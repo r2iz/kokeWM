@@ -29,7 +29,6 @@ pub(crate) enum PressKind {
     /// A pointer button went down.
     Pointer,
     /// A touch point came down.
-    #[expect(dead_code, reason = "kokeWM takes no touch input yet (J-6124)")]
     Touch,
 }
 

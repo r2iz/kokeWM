@@ -318,6 +318,13 @@ impl State {
         self.redraw_moved();
     }
 
+    /// The press on the open mode is taken back: it is no click or drop of what it is on, and
+    /// what it turned lets go.
+    pub(crate) fn overview_press_forgotten(&mut self) {
+        self.declared_press_forgotten();
+        self.overview_released();
+    }
+
     /// Every button went up while a mode owns the pointer: the cube turns to the face nearest
     /// the front and asks for its group (see the module documentation).
     pub(crate) fn overview_released(&mut self) {

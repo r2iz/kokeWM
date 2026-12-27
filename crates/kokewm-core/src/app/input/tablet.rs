@@ -41,12 +41,13 @@ use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{SERIAL_COUNTER, Serial};
 
-use self::grab::ToolGrab;
+pub(super) use self::grab::ToolGrab;
 use self::tool::{Down, Near, Place, Tool, axis_frame, send_contact, send_leave};
 use super::control::{self, Stage};
 use super::mapping::{OwnScreen, Span, Why, screen_of};
 use super::report::PlaceReport;
-use super::{Origin, State, TOOLS, micros, pointer};
+use super::{Origin, State, TOOLS, micros, pointer, touch};
+use crate::app::activation::PressKind;
 use crate::app::client::{self, UserAction};
 use crate::app::focus::{FocusTarget, Hit};
 use crate::config::tablet::TabletConfig;
@@ -310,6 +311,23 @@ fn comes(state: &mut State, tool: &ToolId, tablet: DeviceId) {
         known.used_on.insert(tablet);
         known.near = Some(Near::new(tablet));
     }
+    let display = state.input.tablets.plugged.get(&tablet);
+    if let Some(display) = display.filter(|tablet| tablet.is_display()) {
+        let connector = display.span(state).0.connector().map(ToOwned::to_owned);
+        touch::pen_comes(state, connector.as_deref());
+    }
+}
+
+/// Whether a tool is near a display that shows output `connector`, or that may show any.
+pub(super) fn pen_is_near(state: &State, connector: Option<&str>) -> bool {
+    let tablets = &state.input.tablets;
+    let mut near = tablets.tools.values().filter_map(|tool| tool.near.as_ref());
+    near.any(|near| {
+        let tablet = tablets.plugged.get(&near.tablet);
+        tablet.is_some_and(|tablet| {
+            tablet.is_display() && touch::same_output(tablet.span(state).0.connector(), connector)
+        })
+    })
 }
 
 /// `tool` goes from its tablet, if it is near one: what it holds down goes up.
@@ -493,15 +511,18 @@ fn goes_on(
     }
 }
 
-/// Whether something else of the user's holds the pointer: another tool's touch, or a button
-/// of a mouse. The first to hold it does. A remote pointer's button keeps no tool away, as it
+/// Whether something else of the user's holds the pointer: another tool's touch, a finger, or a
+/// button of a mouse. The first to hold it does. A remote pointer's button keeps no tool away, as it
 /// keeps no mouse: the user can always reach an agent's controls.
 fn held_by_another(state: &State, tool: &ToolId) -> bool {
     let tablets = &state.input.tablets;
     let holds =
         tablets.leads(tool) && (tablets.near(tool)).is_some_and(|near| !near.down.is_empty());
     let mut buttons = state.input.button_sources.iter();
-    !holds && (tablets.another_touches(tool) || buttons.any(|&(source, _)| source.is_none()))
+    !holds
+        && (tablets.another_touches(tool)
+            || buttons.any(|&(source, _)| source.is_none())
+            || state.input.touches.hold_pointer())
 }
 
 /// Moves the pointer with `tool`: it leads from now on. It does not while something else
@@ -519,6 +540,7 @@ fn lead_pointer(state: &mut State, tool: &ToolId, lead: Lead, time_us: u64) {
         show_cursor(state);
         return;
     }
+    touch::gives_lead(state);
     state.input.tablets.leading = Some(tool.clone());
     show_cursor(state);
     match lead {
@@ -617,7 +639,8 @@ fn press(state: &mut State, tool: &ToolId, contact: Contact, stage: Stage, time_
         }
     }
     client::note_user_action(&focus.0, UserAction::ButtonPress, serial);
-    state.activation_pressed(Some(&focus.0), serial);
+    let at = state.pointer_location();
+    state.activation_pressed(Some(&focus.0), serial, PressKind::Pointer, at);
     send_contact(state, &handle, contact, true, serial, time_us);
 }
 
@@ -694,10 +717,7 @@ fn framed(state: &mut State, tool: &ToolId, time_us: u64) {
 
 /// A press or release of `button` as a mouse's: an agent's controls may take it first.
 fn pointer_press(state: &mut State, button: u32, pressed: bool, stage: Stage, time_us: u64) {
-    let taken = (stage == Stage::Arrival
-        && control::tool_button(state, button, pressed, Stage::Arrival))
-        || control::tool_button(state, button, pressed, Stage::Dispatch);
-    if !taken {
+    if !control::takes_button(state, TOOLS, button, pressed, stage) {
         pointer::button(state, TOOLS, button, pressed, time_us);
     }
 }
@@ -881,7 +901,7 @@ pub(super) fn touches_panel(state: &State, event: &ToolEvent) -> bool {
         let mut down = near.down.iter().filter(|down| down.contact == contact);
         down.any(|down| {
             down.button
-                .is_some_and(|button| state.input.control.captures_tools(button))
+                .is_some_and(|button| state.input.control.captures(TOOLS, button))
         })
     }
 }
@@ -963,7 +983,7 @@ fn place(state: &State, tool: &ToolId, at: Point<f64, GlobalLogical>) -> Option<
 impl State {
     /// Whether nothing but the client of `surface` has the pointer (its popups' grab, its
     /// constraint, a tool's touch).
-    fn pointer_free_for(&self, surface: &WlSurface) -> bool {
+    pub(super) fn pointer_free_for(&self, surface: &WlSurface) -> bool {
         let same = |other: &WlSurface| other.id().same_client_as(&surface.id());
         let grab = self.seat.pointer.with_grab(|_, grab| {
             grab.is::<ToolGrab>()

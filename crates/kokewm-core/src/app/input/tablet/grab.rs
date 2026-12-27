@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The pointer's grab while a client's own tool touches one of its surfaces.
+//! The pointer's grab while a client's own tool, or finger, touches one of its surfaces.
 //!
 //! The client gets the press from its tool, not from the pointer, but asks for what follows
 //! a press (a move or resize of its window, a drag, a popup's grab) by the press's serial,
 //! which Smithay and kokeWM look for on the pointer. This grab stands for the press there:
 //! it has its serial and its surface, and gives no client anything. It touches neither the
-//! tool nor the pointer when it ends or is replaced: `super::check_hold` sees that it went.
+//! tool nor the pointer when it ends or is replaced: `super::check_hold` sees that it went, and
+//! `touch::hand` for a finger.
 
 use smithay::input::SeatHandler;
 use smithay::input::pointer::{
@@ -18,9 +19,10 @@ use smithay::utils::{Logical, Point};
 
 use crate::app::State;
 
-/// Stands for a tool's press on a surface until the pointer's buttons are all up.
-pub(super) struct ToolGrab {
-    pub(super) start: GrabStartData<State>,
+/// Stands for the press of a tool or a finger on a surface until the pointer's buttons are all
+/// up.
+pub(in crate::app::input) struct ToolGrab {
+    pub(in crate::app::input) start: GrabStartData<State>,
 }
 
 type Focus = (<State as SeatHandler>::PointerFocus, Point<f64, Logical>);

@@ -210,6 +210,14 @@ impl State {
         }
     }
 
+    /// The left button's press is taken back: it selects nothing.
+    pub(crate) fn screenshot_press_forgotten(&mut self) {
+        self.screenshots.selection.forget_press();
+        if self.active_pick() {
+            self.redraw_moved();
+        }
+    }
+
     /// Every button is up again, the last release having gone to no client: what the left
     /// button's press made (see [`self`](super::pick)).
     pub(crate) fn screenshot_released(&mut self) {

@@ -152,6 +152,9 @@ pub(super) struct PointerCursor {
     /// What the client that has the tool of a tablet asked for, shown instead while one has
     /// the tool that leads the pointer.
     tool: Option<CursorImageStatus>,
+    /// The pointer is where a finger is, or left it: nothing shows there, kokeWM's own shape
+    /// neither.
+    touched: bool,
     /// The compositor's own shape, shown instead while set.
     overridden: Option<CursorIcon>,
     settings: CursorSettings,
@@ -185,6 +188,7 @@ impl PointerCursor {
         Self {
             requested: CursorImageStatus::default_named(),
             tool: None,
+            touched: false,
             overridden: None,
             images: theme_images(&settings, census),
             settings,
@@ -205,9 +209,17 @@ impl PointerCursor {
         self.overridden
     }
 
+    /// Whether the pointer is where a finger is, or left it.
+    pub(super) fn is_touched(&self) -> bool {
+        self.touched
+    }
+
     /// What shows: the compositor's shape, else what was asked for (the default shape for a
     /// cursor surface that is gone).
     fn shown(&self) -> CursorImageStatus {
+        if self.touched {
+            return CursorImageStatus::Hidden;
+        }
         match (&self.overridden, self.asked()) {
             (Some(shape), _) => CursorImageStatus::Named(*shape),
             (None, CursorImageStatus::Surface(surface)) if !surface.is_alive() => {
@@ -217,8 +229,12 @@ impl PointerCursor {
         }
     }
 
-    /// What the client under the tool, else the one under the pointer, asked for.
+    /// What the client under the tool, else the one under the pointer, asked for; nothing
+    /// under a finger.
     fn asked(&self) -> &CursorImageStatus {
+        if self.touched {
+            return &CursorImageStatus::Hidden;
+        }
         self.tool.as_ref().unwrap_or(&self.requested)
     }
 }
@@ -934,11 +950,22 @@ impl State {
     /// the client under the pointer did, or stops (`None`: no client has the tool that leads
     /// the pointer).
     pub(super) fn tool_cursor(&mut self, image: Option<CursorImageStatus>) {
-        if self.cursor.tool == image {
-            return;
+        if self.cursor.tool != image {
+            self.change_cursor(|cursor| cursor.tool = image);
         }
+    }
+
+    /// Hides the cursor, as the pointer is where a finger is (`touched`), or shows it again.
+    pub(super) fn touch_cursor(&mut self, touched: bool) {
+        if self.cursor.touched != touched {
+            self.change_cursor(|cursor| cursor.touched = touched);
+        }
+    }
+
+    /// Changes whose cursor shows: a surface that no longer does leaves the outputs.
+    fn change_cursor(&mut self, change: impl FnOnce(&mut PointerCursor)) {
         let before = self.cursor_surface();
-        self.cursor.tool = image;
+        change(&mut self.cursor);
         if let Some((old, _)) = before
             && self.cursor_surface().is_none_or(|(now, _)| now != old)
         {

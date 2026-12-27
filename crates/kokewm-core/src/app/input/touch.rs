@@ -7,11 +7,15 @@
 //!   (wl_touch). A surface that goes leaves its finger to nobody.
 //! - A finger's place is that on the screen's own output, or what `[input.touch]` says, as the
 //!   screen lay when the finger came down.
-//! - What ends a touch early ([`cancel`], [`reset`]) takes the fingers back from every client
-//!   at once. A finger that is still there does nothing more: only one that comes down is
-//!   anybody's.
+//! - The first finger leads the pointer, and stands in for a mouse where nobody takes the
+//!   fingers ([`hand`]).
+//! - What ends a touch early ([`cancel`], [`leave_clients`], [`reset`]) takes the fingers back
+//!   from every client at once. A finger that is still there does nothing more: only one that
+//!   comes down is anybody's.
+//! - A finger beside a pen on the same screen is the palm of its hand: nobody's.
 
 mod client;
+mod hand;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
 
@@ -19,12 +23,17 @@ use std::collections::BTreeMap;
 
 use koke_geom::{GlobalLogical, Point};
 use koke_time::Clock;
-use smithay::reexports::wayland_server::Resource;
+use smithay::reexports::wayland_server::{Client, Resource};
+use smithay::utils::Serial;
 
-use self::client::{Held, Unframed};
+use self::client::{Held, PointerFocus, Unframed};
+use self::hand::Hand;
+pub(super) use self::hand::gives_lead;
+use super::control::{Stage, pressed_by_touch};
 use super::mapping::{OwnScreen, Span, Why, screen_of};
 use super::report::PlaceReport;
-use super::{State, micros};
+use super::{State, micros, tablet};
+use crate::app::activation::PressKind;
 use crate::app::client::{UserAction, note_user_action};
 use crate::config::touch::TouchConfig;
 use crate::input::constraint::onto_desktop;
@@ -39,6 +48,10 @@ pub(super) struct Touches {
     /// In the order they came down.
     fingers: Vec<Finger>,
     unframed: Unframed,
+    /// The finger that leads the pointer.
+    hand: Option<Hand>,
+    /// The pointer is where a finger left it, on nothing.
+    rests: bool,
 }
 
 struct Screen {
@@ -63,8 +76,11 @@ struct Finger {
     id: u32,
     /// Where its screen lay on the desktop as it came down.
     laid: Space,
+    at: Point<f64, GlobalLogical>,
     /// What a client holds of it.
     held: Option<Held>,
+    /// It was taken back.
+    over: bool,
 }
 
 impl Touches {
@@ -162,25 +178,36 @@ pub(super) fn uses(state: &State, screen: DeviceId) -> bool {
 }
 
 /// Handles `frame`: see the module documentation.
-pub(super) fn handle(state: &mut State, frame: &TouchFrame) {
+pub(super) fn handle(state: &mut State, frame: &TouchFrame, stage: Stage) {
     let (screen, time_us) = (frame.screen, frame.time_us);
     if !uses(state, screen) {
         return;
+    }
+    // A finger that goes up as another comes down is no longer there for that one.
+    let first = |at: usize| {
+        let mut before = frame.changes[..at].iter();
+        before.all(|change| change.slot != frame.changes[at].slot)
+    };
+    for (at, change) in frame.changes.iter().enumerate() {
+        if change.action == FingerAction::Up && first(at) {
+            let slot = change.slot;
+            lifted(state, Name { screen, slot }, stage, time_us);
+        }
     }
     for &FingerChange { slot, action } in &frame.changes {
         let name = Name { screen, slot };
         match action {
             FingerAction::Down(at) => {
                 // The screen lost that the one before it went up.
-                lifted(state, name, time_us);
-                down(state, name, at, time_us);
+                lifted(state, name, stage, time_us);
+                down(state, name, at, stage, time_us);
             }
             FingerAction::Motion(at) => moved(state, name, at, time_us),
-            FingerAction::Up => lifted(state, name, time_us),
+            FingerAction::Up => lifted(state, name, stage, time_us),
             FingerAction::Cancel => {
                 if state.input.touches.finger_mut(name).is_some() {
                     cancel(state);
-                    lifted(state, name, time_us);
+                    lifted(state, name, stage, time_us);
                 }
             }
         }
@@ -188,25 +215,45 @@ pub(super) fn handle(state: &mut State, frame: &TouchFrame) {
     client::frame(state);
 }
 
-fn down(state: &mut State, name: Name, at: [f64; 2], time_us: u64) {
+fn down(state: &mut State, name: Name, at: [f64; 2], stage: Stage, time_us: u64) {
     let Some((laid, connector)) = laid(state, name.screen) else {
         return;
     };
+    if tablet::pen_is_near(state, connector.as_deref()) {
+        return;
+    }
     let Some(at) = place(state, &laid, at) else {
         return;
     };
     if connector.is_none() && is_dark(state, at) {
         return;
     }
+    let leads = hand::is_free(state);
     let id = state.input.touches.free_id();
-    let held = land(state, id, at, time_us);
-    let finger = Finger {
+    state.input.touches.fingers.push(Finger {
         name,
         id,
         laid,
-        held,
-    };
-    state.input.touches.fingers.push(finger);
+        at,
+        held: None,
+        over: false,
+    });
+    if leads && !hand::leads(state, name, at, stage, time_us) {
+        return;
+    }
+    let landed = land(state, id, at, time_us);
+    let (held, landed) = landed
+        .map(|(held, focus, serial)| (held, (focus, serial)))
+        .unzip();
+    if held.is_none() && !leads {
+        hand::joined(state, name, at);
+    }
+    if let Some(finger) = state.input.touches.finger_mut(name) {
+        finger.held = held;
+    }
+    if leads {
+        hand::landed(state, landed);
+    }
 }
 
 /// Whether the output at `at` shows nothing.
@@ -216,7 +263,12 @@ fn is_dark(state: &State, at: Point<f64, GlobalLogical>) -> bool {
 }
 
 /// Gives finger `id`, which comes down at `at`, to the client there if it takes fingers.
-fn land(state: &mut State, id: u32, at: Point<f64, GlobalLogical>, time_us: u64) -> Option<Held> {
+fn land(
+    state: &mut State,
+    id: u32,
+    at: Point<f64, GlobalLogical>,
+    time_us: u64,
+) -> Option<(Held, PointerFocus, Serial)> {
     let hit = state.hit(at)?;
     let (surface, origin) = hit.pointer_focus()?;
     if !client::takes_fingers(state, surface) {
@@ -225,22 +277,28 @@ fn land(state: &mut State, id: u32, at: Point<f64, GlobalLogical>, time_us: u64)
     let turned = state.turned_motion_origin(Some(&hit), at);
     let place = (surface.clone(), turned.unwrap_or(origin));
     state.agent_before_user_enter(&place.0);
-    let (held, serial) = client::down(state, id, place, at, time_us);
+    let (held, focus, serial) = client::down(state, id, place, at, time_us);
     note_user_action(&held.surface, UserAction::ButtonPress, serial);
-    Some(held)
+    state.activation_pressed(Some(&held.surface), serial, PressKind::Touch, at);
+    Some((held, focus, serial))
 }
 
 fn moved(state: &mut State, name: Name, at: [f64; 2], time_us: u64) {
-    let Some(finger) = state.input.touches.finger_mut(name) else {
+    let Some(laid) = (state.input.touches.finger_mut(name)).map(|finger| finger.laid) else {
         return;
     };
-    let (id, laid) = (finger.id, finger.laid);
-    let Some(mut held) = finger.held.take() else {
+    let Some(at) = place(state, &laid, at) else {
         return;
     };
-    if held.surface.is_alive()
-        && let Some(at) = place(state, &laid, at)
-    {
+    if let Some(finger) = state.input.touches.finger_mut(name) {
+        finger.at = at;
+    }
+    hand::moved(state, name, at, time_us);
+    let finger = state.input.touches.finger_mut(name);
+    let Some((id, mut held)) = finger.and_then(|f| Some((f.id, f.held.take()?))) else {
+        return;
+    };
+    if held.surface.is_alive() {
         let origin = state.touched_origin(&held.surface, at);
         client::moved(state, id, &mut held, at, origin, time_us);
     }
@@ -250,7 +308,8 @@ fn moved(state: &mut State, name: Name, at: [f64; 2], time_us: u64) {
 }
 
 /// Finger `name` is no longer there.
-fn lifted(state: &mut State, name: Name, time_us: u64) {
+fn lifted(state: &mut State, name: Name, stage: Stage, time_us: u64) {
+    hand::look(state);
     let fingers = &mut state.input.touches.fingers;
     let Some(at) = fingers.iter().position(|finger| finger.name == name) else {
         return;
@@ -259,12 +318,35 @@ fn lifted(state: &mut State, name: Name, time_us: u64) {
     // Of a surface that went as well: its client still counts the finger.
     if finger.held.is_some() {
         client::up(state, finger.id, time_us);
+        // The client has the whole of it before what it does to the pointer.
+        client::frame(state);
+    }
+    hand::lifted(state, name, stage, time_us);
+}
+
+/// Takes the fingers back: what they do until they go up is nobody's, and what they pressed
+/// goes up without a click.
+pub(super) fn cancel(state: &mut State) {
+    are_over(state);
+    hand::taken_back(state, micros(state.clock.now()));
+}
+
+/// Takes the fingers from the clients, as something else is about to have the pointer. What
+/// the finger that leads pressed goes up with it.
+pub(super) fn leave_clients(state: &mut State) {
+    are_over(state);
+    hand::spent(state);
+}
+
+/// The fingers that are down do nothing more by themselves.
+fn are_over(state: &mut State) {
+    take_from_clients(state);
+    for finger in &mut state.input.touches.fingers {
+        finger.over = true;
     }
 }
 
-/// Takes the fingers back from every client that has some: what they do until they go up is
-/// nobody's.
-pub(super) fn cancel(state: &mut State) {
+fn take_from_clients(state: &mut State) {
     let time_us = micros(state.clock.now());
     let fingers = state.input.touches.fingers.iter_mut();
     let held: Vec<_> = fingers
@@ -278,14 +360,103 @@ pub(super) fn forget(state: &mut State) {
     if state.input.touches.touches() {
         cancel(state);
         state.input.touches.fingers.clear();
+        state.settle_pointer();
     }
 }
 
 /// Forgets the fingers: nobody will tell when they go up (the session pauses, the input goes
-/// elsewhere).
+/// elsewhere). The pointer's buttons are about to go up by themselves.
 pub(super) fn reset(state: &mut State) {
-    cancel(state);
+    are_over(state);
+    hand::forgotten(state);
     state.input.touches.fingers.clear();
+}
+
+/// A pen came near the display that shows output `connector`, or that may show any: the
+/// fingers there are the palm of its hand.
+pub(super) fn pen_comes(state: &mut State, connector: Option<&str>) {
+    let fingers = &state.input.touches.fingers;
+    let beside = fingers.iter().any(|finger| {
+        let screen = state.input.touches.screens.get(&finger.name.screen);
+        let on = screen.and_then(|screen| screen.span(state).0?.connector());
+        same_output(connector, on)
+    });
+    if beside {
+        cancel(state);
+    }
+}
+
+/// Whether two devices with a picture may show the same output, as far as each knows its own.
+pub(super) fn same_output(one: Option<&str>, other: Option<&str>) -> bool {
+    one.is_none() || other.is_none() || one == other
+}
+
+/// A mouse is used: it has the pointer again, unless a finger holds it. `presses`: a button
+/// goes down.
+pub(super) fn mouse_used(state: &mut State, presses: bool) {
+    if presses {
+        hand::mouse_presses(state);
+    }
+    if gives_lead(state) {
+        state.refresh_pointer();
+    }
+}
+
+/// Whether a finger that only moves may press or open something.
+pub(super) fn may_begin(state: &State) -> bool {
+    let hand = state.input.touches.hand.as_ref();
+    hand.is_some_and(Hand::waits)
+}
+
+/// What is under the pointer may have changed: whether a finger keeps the pointer off it.
+pub(super) fn refresh(state: &mut State) -> bool {
+    hand::refresh(state)
+}
+
+/// When [`stays`] has something to do, in the time of the events.
+pub(super) fn stays_until_us(state: &State) -> Option<u64> {
+    hand::stays_until_us(state)
+}
+
+/// It is `now_us`: a finger that stayed long enough does what that does, if one did.
+pub(super) fn stays(state: &mut State, now_us: u64) -> bool {
+    hand::passes(state, now_us)
+}
+
+/// Whether `frame`, before which no motion waits, is one finger that touches an agent's panel,
+/// or goes from it: it does not wait for the policy's answer, as a mouse's button does not
+/// (`control::intercept`).
+pub(super) fn touches_panel(state: &State, frame: &TouchFrame) -> bool {
+    let [FingerChange { slot, action }] = frame.changes[..] else {
+        return false;
+    };
+    if state.session_locked()
+        || !state.agent_pointer_checks()
+        || state.input.held.pointer_motion_pending()
+    {
+        return false;
+    }
+    let screen = frame.screen;
+    match action {
+        FingerAction::Down(at) => {
+            let laid = laid(state, screen);
+            let at = laid.and_then(|(laid, _)| place(state, &laid, at));
+            hand::is_free(state) && at.is_some_and(|at| state.pointer_over_panel(at))
+        }
+        FingerAction::Up => {
+            hand::is_led_by(state, Name { screen, slot }) && pressed_by_touch(state)
+        }
+        FingerAction::Motion(_) | FingerAction::Cancel => false,
+    }
+}
+
+impl State {
+    /// Whether a finger is on a surface of `client`, which has it.
+    pub(in crate::app) fn touched(&self, client: &Client) -> bool {
+        let fingers = self.input.touches.fingers.iter();
+        let mut held = fingers.filter_map(|finger| finger.held.as_ref()?.surface.client());
+        held.any(|of| of.id() == client.id())
+    }
 }
 
 impl Screen {

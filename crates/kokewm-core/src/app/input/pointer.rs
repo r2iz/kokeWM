@@ -17,6 +17,7 @@
 use koke_geom::{GlobalLogical, OutputLogical, Point, Rect};
 use koke_time::Clock;
 use smithay::backend::input::{Axis, AxisSource as SmithayAxisSource, ButtonState, InputTime};
+use smithay::desktop::PopupPointerGrab;
 use smithay::input::pointer::{
     AxisFrame as SmithayAxisFrame, ButtonEvent, ClickGrab, CursorIcon, GestureHoldBeginEvent,
     GestureHoldEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
@@ -28,6 +29,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::SERIAL_COUNTER;
 
 use super::{Origin, State, micros, tablet, touch};
+use crate::app::activation::PressKind;
 use crate::app::client::{self, UserAction};
 use crate::app::decoration::part_cursor;
 use crate::app::focus::{FocusTarget, Hit};
@@ -250,8 +252,8 @@ fn dispatch_motion(
     hit: Option<Hit<WlSurface>>,
 ) -> Option<WindowId> {
     // A window crossing a sibling must not displace that client's agent seat; what a tool's
-    // stroke crosses is the stroke's client's still.
-    let stroke = state.input.tablets.held_by_client();
+    // stroke crosses is the stroke's client's still, and so is what a finger does.
+    let stroke = state.input.tablets.held_by_client() || state.input.touches.keep_pointer_off();
     let hit = hit.filter(|_| state.input.control.moving.is_none() && !stroke);
     let under = hit.clone().and_then(window_of);
     let held = state.turned_click_target(hit.as_ref());
@@ -420,7 +422,8 @@ pub(super) fn button(
         if let Some(focus) = &focus {
             client::note_user_action(focus, UserAction::ButtonPress, event.serial);
         }
-        state.activation_pressed(focus.as_ref(), event.serial);
+        let at = state.pointer_location();
+        state.activation_pressed(focus.as_ref(), event.serial, PressKind::Pointer, at);
     }
     if state.take_drop()
         && let Some(window) = hit.clone().and_then(window_of)
@@ -520,6 +523,53 @@ pub(super) fn reset(state: &mut State) {
     let hit = state.hit(state.pointer_location());
     show_compositor_cursor(state, hit.as_ref());
     state.hover_settle();
+}
+
+/// Takes the press of `button` by `source` back: the pointer goes off what it is on, and the
+/// button up on nothing, so that nobody has a click or a drop of it. A client's own popups'
+/// grab stays.
+pub(super) fn take_back(state: &mut State, source: Option<u64>, button: u32, time_us: u64) {
+    let sources = &mut state.input.button_sources;
+    if !sources.remove(&(source, button)) || sources.iter().any(|&(_, held)| held == button) {
+        return;
+    }
+    state.cancel_toplevel_drag();
+    state.input.control.moving = None;
+    state.input.pointer_given = None;
+    state.input.turned_origin = None;
+    let pointer = state.seat.pointer.clone();
+    let time = InputTime::from_micros(time_us);
+    let nowhere = MotionEvent {
+        location: pointer.current_location(),
+        serial: SERIAL_COUNTER.next_serial(),
+        time,
+    };
+    pointer.motion(state, None, &nowhere);
+    let menus = pointer.with_grab(|_, grab| grab.is::<PopupPointerGrab<State>>());
+    if menus == Some(false) {
+        // The focus goes to what the motion before said: none.
+        pointer.unset_grab(state, SERIAL_COUNTER.next_serial(), time);
+    }
+    state.input.buttons.retain(|&b| b != button);
+    let release = ButtonEvent {
+        serial: SERIAL_COUNTER.next_serial(),
+        time,
+        button,
+        state: ButtonState::Released,
+    };
+    pointer.button(state, &release);
+    pointer.frame(state);
+    state.take_drop();
+    state.decoration_button(None, button, false);
+    state.decorations_cancelled();
+    state.live_cursors_cancelled();
+    if state.input.buttons.is_empty() {
+        state.overview_press_forgotten();
+        state.screenshot_press_forgotten();
+    }
+    state.interactive.forget_snap();
+    state.finish_interactive();
+    state.finish_effect_drag();
 }
 
 /// The pointer left every output: the buttons down go up, then it leaves its surface.
@@ -694,6 +744,7 @@ impl State {
             || self.session_locked()
             || self.mode_owns_pointer()
             || self.hover_held()
+            || self.input.touches.pointer_rests()
             || self.drag.is_some()
             || self.seat.pointer.is_grabbed()
         {
@@ -821,7 +872,7 @@ impl State {
             }
             return;
         }
-        if tablet::refresh(self) {
+        if tablet::refresh(self) || touch::refresh(self) {
             return;
         }
         let hit = self.hit(at);
@@ -883,7 +934,7 @@ impl State {
     /// to what is under it.
     pub(crate) fn end_pointer_grab(&mut self) {
         tablet::leave_clients(self);
-        touch::cancel(self);
+        touch::leave_clients(self);
         if self.input.control.moving.is_some() {
             // Clear the press through its own grab before a lock or pick takes focus.
             reset(self);

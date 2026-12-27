@@ -3,13 +3,23 @@
 //! are not there, and the clients tell what they got.
 
 mod ends;
+mod interleaved;
+mod manages;
+mod mouse;
 mod native;
+mod palm;
 mod places;
 mod screens;
 
+use std::time::Duration;
+
 use koke_geom::{OutputFrame, Point, Rect, Scale120, Size, Transform};
+use koke_policy::contract::{Command, GridCell, GroupDecl, GroupId, PolicyOutputId};
+use koke_time::Clock as _;
 use smithay::reexports::wayland_server::protocol::wl_seat::Capability;
 
+use crate::app::clock::MonotonicClock;
+use crate::app::policy::bridge::policy_window;
 use crate::input::touch::{FingerAction, FingerChange, TouchFrame};
 use crate::input::{DeviceId, DeviceInfo, InputEvent};
 use crate::testkit::client::{ClientSurface, ClientToplevel, SeatEvent, TestClient, TouchSaid};
@@ -155,6 +165,8 @@ fn offers_touch(f: &mut Fixture, client: &mut TestClient) -> bool {
 fn assert_at_rest(f: &Fixture) {
     let state = f.state();
     assert!(!state.input.touches.touches());
+    assert!(!state.input.touches.hold_pointer());
+    assert!(state.input.gesture.is_none());
     assert!(state.input.buttons().is_empty());
     assert!(state.input.button_sources.is_empty());
     assert!(!state.seat.pointer.is_grabbed());
@@ -185,4 +197,34 @@ fn unlock(f: &mut Fixture, locker: &mut TestClient) {
     locker.unlock_session().expect("unlocked");
     f.roundtrip(locker).expect("a roundtrip");
     assert!(!f.state().session_locked());
+}
+
+/// A frame long after now: whatever opens is open.
+fn settles(f: &mut Fixture) {
+    let later = MonotonicClock.now().checked_add(Duration::from_secs(1));
+    let output = f.output_id();
+    f.state_mut().scene_at(output, later.expect("a time"));
+}
+
+/// Two workspaces side by side, the first with every window.
+fn workspaces(f: &mut Fixture) {
+    f.bypass_trial_markers();
+    let grid = (0..2).map(|column| GroupDecl {
+        id: GroupId(column + 1),
+        name: format!("{column}"),
+        output: None,
+        cell: Some(GridCell { column, row: 0 }),
+    });
+    let output = PolicyOutputId(f.output_id().0);
+    let mut commands = vec![Command::DeclareGroups(grid.collect())];
+    commands.extend(window_ids(f).into_iter().map(|id| Command::SetGroup {
+        id: policy_window(id),
+        group: Some(GroupId(1)),
+    }));
+    commands.push(Command::ActivateGroup {
+        output,
+        group: GroupId(1),
+        transition: None,
+    });
+    f.state_mut().apply_commands(commands, 2);
 }
