@@ -757,14 +757,16 @@ fn decorated_cards_let_go_of_their_layers_with_the_last_mode_on_the_gpu() {
 }
 
 /// W8-R3#5's wiring (its L0 is `thumbnails::tests::a_failed_turn_counts_every_image_it_lets_go`;
-/// T3.8's shape): a card of a window whose decoration rounds its client's corners and whose
-/// client has two surfaces leases its thumbnail's image, its decorated layer's and its client
-/// layer's, in that order. With the pool's budget what it held before less a byte past those
-/// three, the card's turn leases the first two and the pool refuses the third: the turn lets
-/// go of both, which come back at the next maintenance, and that is no room the refusal waits
-/// for. Of three maintenances (each after the GPU is waited for and the caches swept) none asks
-/// the overview's output for a frame. Read the premises first: the full turn leased three
-/// images, the refused one two, and the first maintenance took two back.
+/// T3.8's shape): a card of a minimized window (one on the output has its client layer from the
+/// frame's own windows, not from the card) whose decoration rounds its client's corners and
+/// whose client has two surfaces leases its thumbnail's image, its decorated layer's and its
+/// client layer's, in that order. With the pool's budget what it held before less a byte past
+/// those three, the card's turn leases the first two and the pool refuses the third: the turn
+/// lets go of both, which come back at the next maintenance, and that is no room the refusal
+/// waits for. Of three maintenances (each after the GPU is waited for and the caches swept)
+/// none asks the overview's output for a frame. Read the premises first: the full turn leased
+/// three images, the refused one two and no client layer, and the first maintenance took two
+/// back.
 #[test]
 fn a_rounded_cards_images_let_go_for_its_refused_client_layer_wake_no_frame_on_the_gpu() {
     use koke_ui::{Fill, Style};
@@ -782,7 +784,7 @@ fn a_rounded_cards_images_let_go_for_its_refused_client_layer_wake_no_frame_on_t
         ..Style::default()
     };
     let rounded = framed_looking((WINDOW.0 as u32, WINDOW.1 as u32), look, None);
-    let (toplevel, id) = map(&mut gpu, &mut client, Some(rounded));
+    let (toplevel, id) = map(&mut gpu, &mut client, Some(rounded.clone()));
     let sub = client
         .create_subsurface(toplevel, (8, 8))
         .expect("a subsurface");
@@ -799,6 +801,7 @@ fn a_rounded_cards_images_let_go_for_its_refused_client_layer_wake_no_frame_on_t
     gpu.fixture().roundtrip(&mut client).expect("a roundtrip");
     assert!(gpu.present(), "the desktop");
     gpu.read_output();
+    minimize(&mut gpu, &mut client, toplevel, id, rounded);
     let output = gpu.fixture().output_id();
     let frame = frame_of(&mut gpu, id);
     let card = || card_mode(half_card(frame, Scale120::ONE));
@@ -845,6 +848,7 @@ fn a_rounded_cards_images_let_go_for_its_refused_client_layer_wake_no_frame_on_t
         2,
         "the premise: its thumbnail's image and its decorated layer leased"
     );
+    assert_eq!(gpu.window_layers(), 0, "the premise: and no client layer");
     assert!(
         !gpu.fixture().state().declared_draw_needs_frame(output),
         "the refused frame asks for no other"
@@ -1030,7 +1034,9 @@ fn a_decorated_card_turned_back_is_measured_over_its_band_on_the_gpu() {
     );
     let t = MonotonicClock.now();
     for n in 1..=3 {
-        let scene = gpu.present_prepared_at(after(t, 20 * n));
+        // Nothing of the still card changes after the first frame: no damage of its own.
+        let scene = gpu.prepared_scene_at(after(t, 20 * n));
+        assert!(gpu.present_scene_in_full(&scene), "frame {n}: drawn");
         gpu.release_host_buffers();
         if n == 1 {
             let node = the_card(&scene);

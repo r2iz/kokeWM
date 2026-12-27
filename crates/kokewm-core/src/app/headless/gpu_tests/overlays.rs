@@ -159,7 +159,9 @@ fn colours(image: &Image8) -> Vec<[u8; 4]> {
         .collect()
 }
 
-/// The outputs settle, and are drawn no more while nothing changes.
+/// The outputs settle, and are drawn no more while nothing changes. After an overlay's end, only
+/// once it was let go of: its last frame shows it no more, and the outputs are drawn once again
+/// as it goes.
 fn rests(s: &mut Session, client: &mut TestClient, what: &str) {
     s.until(client, what, |s, _| s.settled());
     let quiet = s.app.stop.frames();
@@ -204,10 +206,9 @@ fn an_overlay_is_shown_moves_in_place_and_leaves_nothing() {
 
     show(&mut s, 1, None);
     iterate_until(&mut s, &mut client, "it is gone", |s| {
-        colours(&s.screen(0, &second)) == before
+        colours(&s.screen(0, &second)) == before && count(s, OSD_OVERLAYS) == 0
     });
     rests(&mut s, &mut client, "the desktop rests");
-    assert_eq!(count(&mut s, OSD_OVERLAYS), 0);
     assert_eq!(s.app.runtime.overlay_pictures(), 0);
     drop(client);
     s.end();
@@ -247,10 +248,9 @@ fn an_overlay_goes_by_itself_on_an_output_of_scale_2() {
         "not on the other"
     );
     iterate_until(&mut s, &mut client, "it goes by itself", |s| {
-        colours(&s.screen(1, &second)) == before[1]
+        colours(&s.screen(1, &second)) == before[1] && count(s, OSD_OVERLAYS) == 0
     });
     rests(&mut s, &mut client, "the desktop rests");
-    assert_eq!(count(&mut s, OSD_OVERLAYS), 0);
     drop(client);
     s.end();
     drop(second);

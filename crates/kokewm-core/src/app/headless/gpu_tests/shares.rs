@@ -67,7 +67,9 @@ const BLUE_PIXEL: [u8; 4] = [255, 0, 0, 255];
 pub(super) const AT: (f64, f64) = (100.0, 60.0);
 
 /// Maps a white [`WINDOW`] toplevel that kokeWM decorates (server-side) and waits until the
-/// outputs show it and settle.
+/// outputs show it and settle, with its frame's texts measured: their first measure (the fonts
+/// load on the text worker's thread) lays the frame out again, over a decoration a test put
+/// there before, and is damage of its own.
 pub(super) fn map_decorated_window(s: &mut Session, client: &mut TestClient) -> ClientToplevel {
     let toplevel = client.create_toplevel_without_commit().expect("a toplevel");
     client
@@ -84,6 +86,9 @@ pub(super) fn map_decorated_window(s: &mut Session, client: &mut TestClient) -> 
     client.request_frame(toplevel).expect("a frame request");
     s.until(client, "the window's frame callback is done", |_, c| {
         c.frames_done(toplevel) >= 1
+    });
+    s.until(client, "the frame's texts are measured", |s, _| {
+        s.app.runtime.state().ui_paint.texts_measured()
     });
     s.until(client, "the outputs settle", |s, _| s.settled());
     toplevel
