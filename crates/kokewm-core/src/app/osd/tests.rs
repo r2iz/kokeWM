@@ -20,9 +20,10 @@ use crate::app::census_keys::{OSD_OVERLAYS, POLICY_IMAGES_PINNED};
 use crate::app::clock::pinned::Pin;
 use crate::app::policy::images::ImageKey;
 use crate::app::presentation::Redraw;
-use crate::input::OutputId;
+use crate::input::touch::FingerAction;
+use crate::input::{DeviceId, OutputId};
 use crate::output::FrameId;
-use crate::testkit::client::{ClientToplevel, TestClient};
+use crate::testkit::client::{ClientToplevel, TestClient, TouchSaid};
 use crate::testkit::fixture::Fixture;
 use crate::testkit::input_codes::BTN_LEFT;
 
@@ -90,6 +91,15 @@ fn below(tree: UiNode) -> Overlay {
         anchor: OverlayAnchor::Bottom,
         margin: UiVec2 { x: 0.0, y: 20.0 },
         duration_ms: 1000,
+    }
+}
+
+/// At the outputs' corner, where the [`Desk`]'s window is.
+fn over_the_window() -> Overlay {
+    Overlay {
+        anchor: OverlayAnchor::TopLeft,
+        margin: UiVec2 { x: 0.0, y: 0.0 },
+        ..below(bar(50.0))
     }
 }
 
@@ -632,12 +642,7 @@ fn nothing_but_the_eye_notices_an_overlay() {
     let of_the_window = Some(desk.top.into());
     let usable = |desk: &Desk| desk.fixture.state().outputs.get(left).map(|o| o.usable);
     let area = usable(&desk);
-    let over_the_window = Overlay {
-        anchor: OverlayAnchor::TopLeft,
-        margin: UiVec2 { x: 0.0, y: 0.0 },
-        ..below(bar(50.0))
-    };
-    desk.show(VOLUME, over_the_window);
+    desk.show(VOLUME, over_the_window());
     assert_eq!(desk.shown(left, 1500), [((0, 0), 1.0)]);
     desk.fixture.pointer_at(12.0, 12.0);
     desk.fixture.button(BTN_LEFT, true);
@@ -648,6 +653,33 @@ fn nothing_but_the_eye_notices_an_overlay() {
     assert_eq!(usable(&desk), area);
     let scene = desk.fixture.state_mut().scene_at(left, ms(1500));
     assert!(scene.overlays.is_empty(), "nothing a capture shows");
+}
+
+/// A finger that comes down on one is on the window beneath, and stays there as it ends.
+#[test]
+fn a_finger_goes_through_an_overlay() {
+    const PANEL: DeviceId = DeviceId(5);
+    let mut desk = Desk::new();
+    let [left, _] = desk.outputs();
+    desk.fixture.plug_touch_screen(PANEL);
+    desk.run();
+    desk.client.take_touch().expect("the fingers");
+    desk.run();
+    desk.show(VOLUME, over_the_window());
+    assert_eq!(desk.shown(left, 1500), [((0, 0), 1.0)]);
+    // The screen spans both outputs.
+    let there = FingerAction::Down([10.0 / 1600.0, 10.0 / 600.0]);
+    desk.fixture.finger(PANEL, there);
+    desk.run();
+    let down = TouchSaid::Down(0, Some(desk.top.into()), 10.0, 10.0);
+    assert_eq!(desk.client.take_touch_events(), [down, TouchSaid::Frame]);
+
+    desk.run_at(5000);
+    assert_eq!(desk.live(), 0, "it is over");
+    desk.fixture.finger(PANEL, FingerAction::Up);
+    desk.run();
+    let up = [TouchSaid::Up(0), TouchSaid::Frame];
+    assert_eq!(desk.client.take_touch_events(), up);
 }
 
 /// They outlive their host, but not the policy's handover by hand.

@@ -6,7 +6,7 @@
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 
-use koke_geom::{GlobalLogical, Homography};
+use koke_geom::{GlobalLogical, Homography, Point};
 use smithay::backend::renderer::Color32F;
 use smithay::backend::renderer::element::{Element as _, Id};
 use smithay::backend::renderer::utils::CommitCounter;
@@ -30,7 +30,11 @@ use crate::elements::scene::{
     SceneThumbnail,
 };
 use crate::elements::withheld::Withheld;
-use crate::testkit::client::{ClientToplevel, LayerSpec, PopupParent, PopupSpec, TextInputRequest};
+use crate::input::DeviceId;
+use crate::input::touch::FingerAction;
+use crate::testkit::client::{
+    ClientToplevel, LayerSpec, PopupParent, PopupSpec, SourceEvent, TextInputRequest,
+};
 use crate::testkit::input_codes::BTN_LEFT;
 use crate::testkit::recording::RecordingRenderer;
 
@@ -353,6 +357,50 @@ fn the_icon_dragged_out_of_a_hidden_window_is_black() {
     let (displayed, _) = h.displayed(&scene);
     let (clients, black) = h.drawn(&scene, Audience::Share);
     assert_eq!(displayed.len(), 2, "the icon and the window");
+    assert!(clients.is_empty(), "{clients:?}");
+    assert_eq!(black, displayed);
+}
+
+/// So is the icon a finger drags out of it, where the finger is and not the mouse; once the
+/// screen takes the finger back, the captures show no icon.
+#[test]
+fn the_icon_a_finger_drags_out_of_a_hidden_window_is_black() {
+    const PANEL: DeviceId = DeviceId(5);
+    let mut h = Hiding::new(HIDE_SECRET);
+    h.fixture.plug_touch_screen(PANEL);
+    let at = |x: f64, y: f64| [x / 1280.0, y / 800.0];
+    let mut app = h.fixture.connect().expect("a client");
+    h.fixture.roundtrip(&mut app).expect("a roundtrip");
+    app.take_touch().expect("the fingers");
+    app.create_data_device().expect("a data device");
+    let secret = h.window(&mut app, SECRET);
+    h.fixture.pointer_at(900.0, 700.0);
+    (h.fixture).finger(PANEL, FingerAction::Down(at(10.0, 10.0)));
+    h.fixture.roundtrip(&mut app).expect("a roundtrip");
+    app.start_drag(secret, "text/plain", b"secret", true)
+        .expect("a drag");
+    h.fixture.roundtrip(&mut app).expect("a roundtrip");
+    (h.fixture).finger(PANEL, FingerAction::Motion(at(600.0, 400.0)));
+    h.fixture.roundtrip(&mut app).expect("a roundtrip");
+
+    let mut grim = h.fixture.connect().expect("a client");
+    let scene = h.captured(&mut grim);
+    let icon = scene.drag_icon.as_ref().expect("the icon");
+    assert_eq!(icon.loc, Point::new(600.0, 400.0));
+    let (displayed, _) = h.displayed(&scene);
+    let (clients, black) = h.drawn(&scene, Audience::Share);
+    assert_eq!(displayed.len(), 2, "the icon and the window");
+    assert!(clients.is_empty(), "{clients:?}");
+    assert_eq!(black, displayed);
+
+    h.fixture.finger(PANEL, FingerAction::Cancel);
+    h.fixture.roundtrip(&mut app).expect("a roundtrip");
+    assert_eq!(app.source_events().last(), Some(&SourceEvent::Cancelled));
+    let scene = h.captured(&mut grim);
+    assert!(scene.drag_icon.is_none());
+    let (displayed, _) = h.displayed(&scene);
+    let (clients, black) = h.drawn(&scene, Audience::Share);
+    assert_eq!(displayed.len(), 1, "the window");
     assert!(clients.is_empty(), "{clients:?}");
     assert_eq!(black, displayed);
 }

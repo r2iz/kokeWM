@@ -17,7 +17,8 @@ use super::declared::{CursorDeclaration, CursorForm, CursorId, CursorScope};
 use super::plane_tests::{PlaneOutput, on_window, output_frame};
 use crate::app::policy::images::ImageKey;
 use crate::elements::scene::SceneSnapshot;
-use crate::input::OutputId;
+use crate::input::touch::FingerAction;
+use crate::input::{DeviceId, OutputId};
 use crate::output::planes::{CursorMisfit, CursorPath, CursorReason, ScanoutReason};
 use crate::output::render_state::FrameOutcome;
 use crate::output::{CursorOutcome, NotTakenAt};
@@ -166,6 +167,42 @@ fn a_replacing_cursor_is_on_the_plane_and_not_drawn() {
         assert_eq!(output.on_plane(), Some(rect(2, 12, 16, 16)), "live: {live}");
         assert_eq!(plane_pixels(&mut output), picture(&scene), "live: {live}");
         assert!(imports(&output).is_empty(), "live: {live}");
+    }
+}
+
+/// While a finger leads the pointer no cursor shows, the policy's neither: not in
+/// place of the plain cursor, nor around it. The mouse brings it back to the plane.
+#[test]
+fn a_finger_hides_the_policys_cursor_until_the_mouse_moves() {
+    const PANEL: DeviceId = DeviceId(5);
+    for form in [CursorForm::Replace, CursorForm::Decorate] {
+        let (mut fixture, mut client) = on_window();
+        fixture.plug_touch_screen(PANEL);
+        declare_live(&mut fixture, form, 16);
+        let id = fixture.output_id();
+        let mut output = plane_output(&fixture, id);
+        let scene = fixture.state_mut().scene_for(id);
+        assert!(scene.cursor_decoration.is_some(), "{form:?}");
+        output.present(&scene);
+        let plane = output.on_plane();
+        assert!(plane.is_some(), "{form:?}");
+
+        let there = [30.0 / 1280.0, 20.0 / 800.0];
+        fixture.finger(PANEL, FingerAction::Down(there));
+        fixture.finger(PANEL, FingerAction::Up);
+        fixture.roundtrip(&mut client).expect("a roundtrip");
+        let scene = fixture.state_mut().scene_for(id);
+        assert!(scene.cursor.is_none(), "{form:?}");
+        assert!(scene.cursor_decoration.is_none(), "{form:?}");
+        let (_, _, drawn) = output.present(&scene);
+        assert_eq!(output.on_plane(), None, "{form:?}");
+        assert!(drawn.is_empty(), "{form:?}: {drawn:?}");
+
+        fixture.pointer_at(10.0, 20.0);
+        let scene = fixture.state_mut().scene_for(id);
+        assert!(scene.cursor_decoration.is_some(), "{form:?}");
+        output.present(&scene);
+        assert_eq!(output.on_plane(), plane, "{form:?}");
     }
 }
 

@@ -55,7 +55,9 @@ use crate::app::{BackendControl, ConfigureMode, ControlError, actions, input};
 use crate::config::Config;
 use crate::input::OutputId;
 #[cfg(test)]
-use crate::input::{InputEvent, KeySource};
+use crate::input::touch::{FingerAction, FingerChange, TouchFrame};
+#[cfg(test)]
+use crate::input::{DeviceId, DeviceInfo, InputEvent, KeySource};
 use crate::output::configure::HeadId;
 #[cfg(test)]
 use crate::output::configure::{DesiredColor, KmsStep, Power};
@@ -621,6 +623,26 @@ impl Fixture {
     #[cfg(test)]
     pub(crate) fn backend(&self) -> &FixtureBackend {
         &self.backend
+    }
+
+    /// Plugs in a touch screen, `id`: the configuration says which outputs it spans.
+    #[cfg(test)]
+    pub(crate) fn plug_touch_screen(&mut self, id: DeviceId) {
+        self.inject(InputEvent::DeviceAdded(DeviceInfo {
+            touch: true,
+            ..DeviceInfo::new(id, "a touch screen")
+        }));
+    }
+
+    /// The one finger on touch screen `screen` does `action`.
+    #[cfg(test)]
+    pub(crate) fn finger(&mut self, screen: DeviceId, action: FingerAction) {
+        let time_us = self.next_input_time();
+        self.inject(InputEvent::Touch(TouchFrame {
+            screen,
+            changes: vec![FingerChange { slot: 0, action }],
+            time_us,
+        }));
     }
 
     /// A millisecond after the latest injected event.

@@ -6,7 +6,7 @@ use super::*;
 use crate::config::parse;
 use crate::testkit::client::{
     ClientPopup, ClientSurface, ConstraintEvent, ConstraintLifetime, DragEvent, PopupParent,
-    PopupSpec, ResizeEdge, ShmContents,
+    PopupSpec, ResizeEdge, ShmContents, SourceEvent,
 };
 use crate::testkit::input_codes::{BTN_LEFT, BTN_STYLUS, BTN_STYLUS2};
 
@@ -285,7 +285,7 @@ fn a_drag_goes_on_with_the_tool_and_drops_where_the_tip_goes_up() {
 }
 
 #[test]
-fn a_drag_whose_tool_goes_away_drops_there() {
+fn a_drag_whose_tool_goes_away_is_cancelled() {
     let (mut f, mut source, window) = with_tablet();
     source.create_data_device().expect("a data device");
     let mut pen = Hand::pen();
@@ -298,6 +298,7 @@ fn a_drag_whose_tool_goes_away_drops_there() {
     f.settle(&mut [&mut source]).expect("settled");
     unplug(&mut f, TABLET);
     f.settle(&mut [&mut source]).expect("settled");
+    assert_eq!(source.source_events().last(), Some(&SourceEvent::Cancelled));
     assert!(f.state().drag.is_none());
     assert!(!f.state().seat.pointer.is_grabbed());
     assert!(f.state().input.buttons().is_empty());
