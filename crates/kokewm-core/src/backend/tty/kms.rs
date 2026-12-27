@@ -591,10 +591,9 @@ impl ConnectorRamps for KmsDevice {
             .is_some_and(|(_, writer)| writer.ramp_due())
     }
 
-    fn has_ramp(&self, connector: u32) -> bool {
-        self.colors
-            .get(&connector)
-            .is_some_and(|(_, writer)| writer.has_ramp())
+    fn ramp_crtc(&self, connector: u32) -> Option<u32> {
+        let (crtc, writer) = self.colors.get(&connector)?;
+        writer.has_ramp().then_some(*crtc)
     }
 
     /// [`RampError::NotNow`] while the seat has the session paused or the device is not

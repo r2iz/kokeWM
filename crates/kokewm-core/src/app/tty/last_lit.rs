@@ -2,9 +2,9 @@
 //! The last head left is lit as it was. A mode may be wanted that KMS does not drive a head in:
 //! asked while the head was off, saved for it, or taken before and no longer. While another head
 //! shows the desktop the refused one stays off, and still wanted so. Once none does (the others
-//! went, were put off, or are refused too), it is lit in the mode and color it was lit in last, or
-//! in its preferred mode, and that is what the session wants of it from then on
-//! ([`OutputWishes::kept_lit`]).
+//! went, were put off, or are refused too), it is lit in the mode and color it was lit in last, in
+//! the mode wanted for its SDR if HDR was refused, or in its preferred mode, and that is what the
+//! session wants of it from then on ([`OutputWishes::kept_lit`]).
 //!
 //! [`OutputWishes::kept_lit`]: crate::app::profiles::OutputWishes::kept_lit
 
@@ -33,6 +33,10 @@ impl Lit {
             color: output.color,
         }
     }
+
+    fn is_hdr(&self) -> bool {
+        matches!(self.color, DesiredColor::Hdr(_))
+    }
 }
 
 /// How each monitor was lit last.
@@ -49,8 +53,9 @@ impl LastLit {
         }
     }
 
-    /// How to light `head`, which was `refused`, the best way first.
-    fn ways(&self, head: &Head, refused: Lit) -> Vec<Lit> {
+    /// How to light `head`, which was `refused`, the best way first. `in_sdr` is the mode it is
+    /// wanted in while it shows SDR, which may not be the one refused in HDR.
+    fn ways(&self, head: &Head, refused: Lit, in_sdr: Option<Mode>) -> Vec<Lit> {
         let last = self.0.get(&head.identity).copied();
         let last = last.filter(|last| head.modes.contains(&last.mode));
         let sdr = |mode| Lit {
@@ -59,7 +64,8 @@ impl LastLit {
         };
         let preferred = head.modes.first().copied();
         let mut ways: Vec<Lit> = Vec::new();
-        for way in [last, last.map(|last| sdr(last.mode)), preferred.map(sdr)] {
+        let last_in_sdr = last.map(|last| sdr(last.mode));
+        for way in [last, in_sdr.map(sdr), last_in_sdr, preferred.map(sdr)] {
             ways.extend(way.filter(|way| *way != refused && !ways.contains(way)));
         }
         ways
@@ -114,7 +120,12 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             let Some(head) = heads.iter().find(|head| head.id == id).cloned() else {
                 continue;
             };
-            for way in self.last_lit.ways(&head, Lit::of(&output)) {
+            let in_sdr = self.wishes.kept_color(&head.identity, DesiredColor::Sdr);
+            let in_sdr = self.wanted(&in_sdr, &self.shown).get(id).map(|o| o.mode);
+            // What it showed by itself, or the user no longer wants, is not to be kept.
+            let may_be_hdr = self.wishes.asks_for_hdr(&head.identity);
+            let ways = self.last_lit.ways(&head, Lit::of(&output), in_sdr);
+            for way in (ways.into_iter()).filter(|way| may_be_hdr || !way.is_hdr()) {
                 let tried = self.light_as(&head, way, left_off);
                 if matches!(tried, Tried::Refused) {
                     continue;
@@ -224,22 +235,28 @@ mod tests {
     fn a_refused_head_is_lit_as_it_was_or_as_it_prefers() {
         let head = head(&[60_000, 90_000, 120_000]);
         let mut last = LastLit::default();
-        assert_eq!(last.ways(&head, sdr(120_000)), [sdr(60_000)], "never lit");
-        assert_eq!(last.ways(&head, sdr(60_000)), []);
+        let ways = |last: &LastLit, refused: Lit| last.ways(&head, refused, None);
+        assert_eq!(ways(&last, sdr(120_000)), [sdr(60_000)], "never lit");
+        assert_eq!(ways(&last, sdr(60_000)), []);
 
         last.lit(
             std::slice::from_ref(&head),
             &lit_as(&head, hdr(90_000), true),
         );
-        let ways = [hdr(90_000), sdr(90_000), sdr(60_000)];
-        assert_eq!(last.ways(&head, sdr(120_000)), ways);
-        assert_eq!(last.ways(&head, hdr(90_000)), ways[1..], "no longer so");
+        let was = [hdr(90_000), sdr(90_000), sdr(60_000)];
+        assert_eq!(ways(&last, sdr(120_000)), was);
+        assert_eq!(ways(&last, hdr(90_000)), was[1..], "no longer so");
+        assert_eq!(
+            last.ways(&head, hdr(90_000), Some(mode(120_000))),
+            [sdr(120_000), sdr(90_000), sdr(60_000)],
+            "HDR has a mode of its own"
+        );
 
         last.lit(
             std::slice::from_ref(&head),
             &lit_as(&head, sdr(120_000), false),
         );
-        assert_eq!(last.ways(&head, sdr(120_000)), ways, "it went off");
+        assert_eq!(ways(&last, sdr(120_000)), was, "it went off");
     }
 
     #[test]
@@ -250,6 +267,7 @@ mod tests {
             std::slice::from_ref(&before),
             &lit_as(&before, sdr(90_000), true),
         );
-        assert_eq!(last.ways(&head(&[60_000]), sdr(120_000)), [sdr(60_000)]);
+        let ways = last.ways(&head(&[60_000]), sdr(120_000), None);
+        assert_eq!(ways, [sdr(60_000)]);
     }
 }

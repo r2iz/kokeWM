@@ -36,7 +36,7 @@ use crate::testkit::fake_color_kms::dp2;
 use crate::testkit::fake_scanout::FakePlanes;
 use crate::testkit::tty_journal::TtyEntry;
 
-const SIZE: GammaEvent = GammaEvent::Size(dp2::GAMMA_LUT_SIZE);
+pub(super) const SIZE: GammaEvent = GammaEvent::Size(dp2::GAMMA_LUT_SIZE);
 
 /// A ramp of DP-2 written as `commit` says.
 const fn written(commit: RampCommit) -> TtyEntry {
@@ -70,7 +70,7 @@ fn table(blue: u16) -> Vec<u16> {
 
 impl Session {
     /// The blue at full of the ramp on `crtc`, as KMS holds it; `None` for the identity.
-    fn blue_on(&self, crtc: u32) -> Option<u16> {
+    pub(super) fn blue_on(&self, crtc: u32) -> Option<u16> {
         let kms = self.app.kms.color_kms();
         let kms = kms.borrow();
         let blob = kms.value(crtc, dp2::GAMMA_LUT).filter(|&blob| blob != 0)?;
@@ -87,7 +87,11 @@ impl Session {
     }
 
     /// A gamma control of the output `name` for `client`, told its size.
-    fn gamma_control(&mut self, client: &mut TestClient, name: &str) -> ClientGammaControl {
+    pub(super) fn gamma_control(
+        &mut self,
+        client: &mut TestClient,
+        name: &str,
+    ) -> ClientGammaControl {
         let control = client.gamma_control(name).expect("a control");
         self.until(client, "the control is told its size", |_, c| {
             c.gamma_events(control) == [SIZE]
@@ -96,7 +100,7 @@ impl Session {
     }
 
     /// `client` sets a ramp whose blue ends at `blue`, which is on `crtc` before long.
-    fn set_and_show(
+    pub(super) fn set_and_show(
         &mut self,
         client: &mut TestClient,
         control: ClientGammaControl,
@@ -110,7 +114,7 @@ impl Session {
     }
 
     /// `client` binds the outputs it was offered, and is told of them.
-    fn learn_of_outputs(&mut self, client: &mut TestClient) {
+    pub(super) fn learn_of_outputs(&mut self, client: &mut TestClient) {
         for _ in 0..2 {
             let token = client.sync();
             self.until(client, "the client is up to date", |_, c| {

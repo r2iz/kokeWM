@@ -69,7 +69,7 @@ pub(crate) trait ConnectorColor {
     /// The state written last ([`ConnectorColorState::SDR`] before any).
     fn written(&self) -> &ConnectorColorState;
 
-    /// Whether a gamma ramp is on the CRTC ([`ConnectorRamps::has_ramp`]). False where no ramp
+    /// Whether a gamma ramp is on the CRTC ([`ConnectorRamps::ramp_crtc`]). False where no ramp
     /// is written.
     fn has_ramp(&self) -> bool {
         false
@@ -112,8 +112,9 @@ pub(crate) trait ConnectorRamps {
     /// that one.
     fn ramp_due(&self, connector: u32) -> bool;
 
-    /// Whether a ramp is on `connector`'s CRTC, due to go or not.
-    fn has_ramp(&self, connector: u32) -> bool;
+    /// `connector`'s CRTC, if it put a ramp there that KMS has not taken off since, due to go
+    /// or not.
+    fn ramp_crtc(&self, connector: u32) -> Option<u32>;
 
     /// Puts on `connector`'s CRTC the ramp it is to hold now, in a commit of its own. A ramp
     /// KMS refuses is given up until another one is wanted
@@ -124,7 +125,7 @@ pub(crate) trait ConnectorRamps {
     /// wanted, and goes from the CRTC at once.
     fn drop_ramp(&mut self, connector: u32) {
         self.want_ramp(connector, None);
-        if self.has_ramp(connector)
+        if self.ramp_crtc(connector).is_some()
             && let Err(e) = self.write_ramp(connector, RampCommit::AtOnce)
         {
             tracing::warn!(%e, connector, "the gamma ramp of a head let go stays on its CRTC");
@@ -191,7 +192,7 @@ impl<K: ConnectorColors> ConnectorColor for OnConnector<'_, K> {
     }
 
     fn has_ramp(&self) -> bool {
-        self.colors.has_ramp(self.connector)
+        self.colors.ramp_crtc(self.connector).is_some()
     }
 }
 

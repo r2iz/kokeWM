@@ -33,7 +33,7 @@ use crate::vk_smithay::testing::{read_image, read_image_10bit};
 /// Where nothing covers the black behind the windows.
 const NOTHING: (u32, u32) = (317, 237);
 /// What [`strong`] makes of black.
-const BLACK: [u8; 3] = [255, 0, 51];
+pub(super) const BLACK: [u8; 3] = [255, 0, 51];
 
 fn rgb(image: &Image8, x: u32, y: u32) -> [u8; 3] {
     let [r, g, b, _] = image.rgba(x, y);
@@ -42,7 +42,7 @@ fn rgb(image: &Image8, x: u32, y: u32) -> [u8; 3] {
 
 impl Session {
     /// `head`'s frames go through `lut` from the next one on.
-    fn show_through(&mut self, head: HeadId, lut: Option<Arc<Lut3>>) {
+    pub(super) fn show_through(&mut self, head: HeadId, lut: Option<Arc<Lut3>>) {
         self.app.heads.show_through(head, lut);
     }
 
@@ -88,7 +88,7 @@ impl Session {
 
     /// Iterates until `done` holds, and gives `head`'s picture at [`NOTHING`] in every frame
     /// it showed meanwhile.
-    fn blacks_until(
+    pub(super) fn blacks_until(
         &mut self,
         client: &mut TestClient,
         head: HeadId,

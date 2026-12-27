@@ -5,6 +5,8 @@
 //! panel nobody sees is tried first, and the last head left is lit as it was if it cannot be as
 //! wanted.
 
+mod colors;
+
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -64,15 +66,16 @@ impl Session {
 
     /// [`Self::start_laptop`] with `more` heads.
     fn start_laptop_and(dir: &tempfile::TempDir, outputs: &str, more: Vec<ConnectorFacts>) -> Self {
-        Self::start_laptop_on(dir, outputs, more, &Rc::default())
+        Self::start_laptop_on(dir, outputs, more, None, &Rc::default())
     }
 
-    /// [`Self::start_laptop_and`], out of file descriptors for the panel's frames while
-    /// `out_of_fds`.
+    /// [`Self::start_laptop_and`], with the EDID `panel_edid` of the panel, and out of file
+    /// descriptors for its frames while `out_of_fds`.
     fn start_laptop_on(
         dir: &tempfile::TempDir,
         outputs: &str,
         more: Vec<ConnectorFacts>,
+        panel_edid: Option<&[u8]>,
         out_of_fds: &Rc<Cell<bool>>,
     ) -> Self {
         let text = format!("[outputs]\n{outputs}\n");
@@ -83,9 +86,9 @@ impl Session {
             ..small(dp4_connector(), 320, 240)
         };
         panel.modes.push(fast());
-        let heads = [small(dp2_connector(), 600, 360), panel];
-        let heads = (more.into_iter().chain(heads))
-            .map(|connector| HeadFacts::read(connector, None))
+        let monitors = more.into_iter().chain([small(dp2_connector(), 600, 360)]);
+        let heads = (monitors.map(|connector| HeadFacts::read(connector, None)))
+            .chain([HeadFacts::read(panel, panel_edid)])
             .collect();
         let cfg = super::config(&["--config-dir", path]);
         let journal = TtyJournal::new();
@@ -495,7 +498,7 @@ fn the_last_head_is_lit_once_there_are_files_for_it() {
     let dir = tempfile::tempdir().expect("a directory");
     let out_of_fds = Rc::new(Cell::new(false));
     let outputs = "panel_off_when_lid_closed = true";
-    let mut s = Session::start_laptop_on(&dir, outputs, Vec::new(), &out_of_fds);
+    let mut s = Session::start_laptop_on(&dir, outputs, Vec::new(), None, &out_of_fds);
     s.turn_lid(true);
     s.change_heads(&[(PANEL, in_fast())]);
     s.refuse_fast(false);

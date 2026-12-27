@@ -29,6 +29,7 @@ use super::power::HeadPower;
 use crate::backend::tty::color::{ConnectorColors, RampCommit};
 use crate::backend::tty::error::TtyError;
 use crate::backend::tty::kms::KmsSession;
+use crate::backend::tty::lease::LeaseKms as _;
 use crate::backend::tty::seat::VtSwitch;
 use crate::output::configure::HeadId;
 use crate::output::drm::ScanoutChain;
@@ -237,9 +238,10 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         self.ramp_timer.fired();
     }
 
-    /// Switches to VT `vt` with no ramp left on the CRTCs: the seat takes the DRM master away
-    /// before it tells of the pause, so this is the last chance (a switch from outside gives
-    /// none). A head whose flip is stuck keeps its ramp.
+    /// Switches to VT `vt` with no ramp left on the CRTCs, nor on one whose head went before KMS
+    /// took its ramp off: the seat takes the DRM master away before it tells of the pause, so
+    /// this is the last chance (a switch from outside gives none). A head whose flip is stuck
+    /// keeps its ramp.
     pub(super) fn leave_for_vt(&mut self, vt: u32) -> Result<(), TtyError> {
         let now = self.runtime.now();
         for (_, h) in self.heads.iter() {
@@ -251,6 +253,17 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 tracing::warn!(connector = %h.name, "a flip is stuck; a gamma ramp stays on the CRTC");
             } else if let Err(e) = self.kms.withdraw_ramp(h.connector) {
                 tracing::warn!(%e, connector = %h.name, "the gamma ramp cannot be taken off the CRTC");
+            }
+        }
+        // A CRTC that a lessee has is as little kokeWM's to write as another head's.
+        let mut taken = self.kms.leased_crtcs();
+        taken.extend(self.heads.iter().map(|(_, h)| h.crtc));
+        for connector in self.kms.colored() {
+            let on = self.kms.ramp_crtc(connector);
+            if on.is_some_and(|crtc| !taken.contains(&crtc))
+                && let Err(e) = self.kms.withdraw_ramp(connector)
+            {
+                tracing::warn!(%e, connector, "the gamma ramp of a head let go stays on its CRTC");
             }
         }
         self.leaving_until = now.checked_add(LEAVING);

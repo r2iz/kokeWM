@@ -53,6 +53,11 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         if !(turned || opened || wants_else) {
             return;
         }
+        for panel in self.wishes.covered(self.configured.heads()) {
+            if let Some(identity) = self.identity_of(panel) {
+                self.wishes.forget_auto_hdr(&identity);
+            }
+        }
         if self.panels_are_to_change() || (asked && opened && self.is_a_panel_missed()) {
             self.want_connected_heads();
         }

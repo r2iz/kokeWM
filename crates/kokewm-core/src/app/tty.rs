@@ -3133,11 +3133,17 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     }
 
     /// Asks `head`'s HDR driver for `color` (a switch); refused for a head that is not
-    /// driven, one that is powered off, a color its sink cannot show, and the color KMS
+    /// driven, one that is powered off (unless it was made in `color`, and lights in it: a head
+    /// driven anew and kept off), a color its sink cannot show, and the color KMS
     /// refused when the head was made in its mode just before (m2-plan 3.24: it shows its
     /// new mode in SDR).
     fn set_color(&mut self, head: HeadId, color: DesiredColor) -> Result<(), ControlError> {
-        if self.heads.get(head).is_some() && !self.head_on(head) {
+        if let Some(h) = self.heads.get(head)
+            && !self.head_on(head)
+        {
+            if h.hdr.is_driven_for(color) {
+                return Ok(());
+            }
             return Err(ControlError::Refused(
                 "the head is powered off; it takes a color once it is on".into(),
             ));

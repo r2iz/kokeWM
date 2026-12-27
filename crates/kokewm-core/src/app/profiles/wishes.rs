@@ -592,6 +592,15 @@ impl OutputWishes {
             .unwrap_or(false)
     }
 
+    /// Whether the user wants the monitor of `id` in HDR: what turns to it by itself is not.
+    pub(crate) fn asks_for_hdr(&self, id: &HeadIdentity) -> bool {
+        [&self.runtime, &self.session]
+            .iter()
+            .find_map(|layer| layer.get(id)?.hdr)
+            .or_else(|| self.saved.for_head(id)?.hdr)
+            .unwrap_or(false)
+    }
+
     pub(crate) fn allows_auto_hdr(&self, id: &HeadIdentity) -> bool {
         self.saved
             .for_head(id)

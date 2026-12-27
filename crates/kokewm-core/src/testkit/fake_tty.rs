@@ -959,10 +959,9 @@ impl ConnectorRamps for FakeKms {
             .is_some_and(|(_, writer)| writer.ramp_due())
     }
 
-    fn has_ramp(&self, connector: u32) -> bool {
-        self.writers
-            .get(&connector)
-            .is_some_and(|(_, writer)| writer.has_ramp())
+    fn ramp_crtc(&self, connector: u32) -> Option<u32> {
+        let (crtc, writer) = self.writers.get(&connector)?;
+        writer.has_ramp().then_some(*crtc)
     }
 
     /// [`RampError::NotNow`] while paused or not activated, as `KmsDevice`.
@@ -1017,7 +1016,7 @@ impl ConnectorColor for FakeKms {
     }
 
     fn has_ramp(&self) -> bool {
-        ConnectorRamps::has_ramp(self, dp2::CONNECTOR)
+        self.ramp_crtc(dp2::CONNECTOR).is_some()
     }
 }
 
