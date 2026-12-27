@@ -19,13 +19,14 @@ use std::rc::Rc;
 
 use koke_geom::{Affine2, OutputPhysical, Point, Rect, Scale120};
 use koke_ui::{Backdrop, Item, Part, UiScene};
+use smithay::backend::renderer::Color32F;
 use smithay::backend::renderer::element::{Element, Id, RenderElement};
 use smithay::backend::renderer::utils::CommitCounter;
 use smithay::utils::{Buffer, Physical, Rectangle, Scale, user_data::UserDataMap};
 
 use super::pieces::{self, reach, read_region};
 use super::region::{GlassRegion, MAX_BOXES, MAX_HOLES, Shown, boxes, cut, largest};
-use super::{AeroFrame, GlassMap};
+use super::{AeroFrame, FillElement, GlassMap, LyingImage};
 use crate::elements::commit::{DrawnBits, commit_of};
 use crate::elements::effect::{
     EffectOps, EffectRenderer, GlassBlur, Radii, RoundedArea, SdfShape, ShapePlace, SnapshotKey,
@@ -212,13 +213,14 @@ impl GlassElement {
         match self.under {
             _ if self.lie.multiply[3] < 1.0 => Vec::new(),
             None => self.regions().collect(),
-            Some(_) => self
-                .lie
-                .placed(None)
-                .map(|p| p.bounds)
-                .into_iter()
-                .collect(),
+            Some(_) => self.whole().into_iter().collect(),
         }
+    }
+
+    /// Its whole box where it lies (absolute physical px, out to whole ones), wherever its
+    /// pieces are cut and whatever part of it is on the output; `None` if it covers nothing.
+    pub(crate) fn whole(&self) -> Option<Rectangle<i32, Physical>> {
+        self.lie.placed(None).map(|p| p.bounds)
     }
 
     /// The rectangles of a client's region it draws on, absolute physical px; none for a
@@ -261,11 +263,30 @@ impl GlassElement {
     /// that lies where its item does (a glass moved by its item's map draws its whole box, as
     /// its pieces do). A client's glass covers its region but `holes`.
     pub(crate) fn coverage<T>(&self, holes: &[Rectangle<i32, Physical>]) -> Vec<UiPiece<T>> {
-        let white = smithay::backend::renderer::Color32F::new(1.0, 1.0, 1.0, 1.0);
-        let shape = SdfShape::Fill {
-            area: self.area,
-            color: white,
-        };
+        let white = Color32F::new(1.0, 1.0, 1.0, 1.0);
+        self.covered(holes)
+            .into_iter()
+            .map(|clip| filled(self.area, self.map, clip, white))
+            .collect()
+    }
+
+    /// Its [`Self::coverage`] in the colors of `layer` (its window's bent layer where the
+    /// window rests) in place of white, over opaque black: the mask a user's shader draws as it
+    /// draws the layer. The shader finds the layer's own colors in it, so that one that keeps
+    /// or clears the window by them decides the same for the blur.
+    pub(crate) fn coverage_showing<T: Clone>(
+        &self,
+        holes: &[Rectangle<i32, Physical>],
+        layer: &LyingImage<T>,
+    ) -> Vec<UiPiece<T>> {
+        showing(self.area, self.map, self.covered(holes), layer)
+    }
+
+    /// The parts of its box it draws, `holes` cut out ([`Self::coverage`]); `None`: all of it.
+    fn covered(
+        &self,
+        holes: &[Rectangle<i32, Physical>],
+    ) -> Vec<Option<Rect<f64, OutputPhysical>>> {
         let clips: Vec<Option<Rectangle<i32, Physical>>> = match &self.lie.region {
             // All of it, off the output too: the mesh may bring that onto it.
             Some(region) => {
@@ -287,14 +308,9 @@ impl GlassElement {
         };
         clips
             .into_iter()
-            .map(|clip| UiPiece::Shape {
-                id: Id::new(),
-                shape,
-                map: self.map,
-                clip: clip
-                    .and_then(|c| rect_from_smithay(c).ok())
-                    .map(|c| Box::new(c.to_f64())),
-                opaque: false,
+            .map(|clip| {
+                clip.and_then(|c| rect_from_smithay(c).ok())
+                    .map(|c| c.to_f64())
             })
             .collect()
     }
@@ -436,6 +452,45 @@ impl<R: EffectRenderer> RenderElement<R> for GlassElement {
         }
         self.draw_blurs(&mut ops, &blurs, dst, damage)
     }
+}
+
+/// The parts `clips` (`None`: all) of `area` under `map` filled with `color`.
+fn filled<T>(
+    area: RoundedArea,
+    map: Affine2<OutputPhysical>,
+    clip: Option<Rect<f64, OutputPhysical>>,
+    color: Color32F,
+) -> UiPiece<T> {
+    UiPiece::Shape {
+        id: Id::new(),
+        shape: SdfShape::Fill { area, color },
+        map,
+        clip: clip.map(Box::new),
+        opaque: false,
+    }
+}
+
+/// The parts `clips` (`None`: all) of `area` under `map`, each showing `image` over opaque
+/// black, front to back.
+fn showing<T: Clone>(
+    area: RoundedArea,
+    map: Affine2<OutputPhysical>,
+    clips: Vec<Option<Rect<f64, OutputPhysical>>>,
+    image: &LyingImage<T>,
+) -> Vec<UiPiece<T>> {
+    let black = Color32F::new(0.0, 0.0, 0.0, 1.0);
+    clips
+        .into_iter()
+        .flat_map(|clip| {
+            let place = ShapePlace {
+                map: map.homography(),
+                clip,
+            };
+            let shown = FillElement::showing(area, place, image.clone());
+            let shown = shown.map(|fill| UiPiece::Fill(Box::new(fill)));
+            (shown.into_iter()).chain([filled(area, map, clip, black)])
+        })
+        .collect()
 }
 
 /// A backdrop's glass where it lies, before a frame makes it (judgment-log 139): its glass's
@@ -583,6 +638,18 @@ impl GlassLie {
                 .then(&Affine2::translation(x, y)),
             ..self.clone()
         })
+    }
+
+    /// Its whole shape where it lies, showing `image` over opaque black
+    /// ([`GlassElement::coverage_showing`]); a client's on its region.
+    pub(crate) fn coverage_showing<T: Clone>(&self, image: &LyingImage<T>) -> Vec<UiPiece<T>> {
+        let clips = match &self.region {
+            None => vec![None],
+            Some(region) => (region.rects().iter())
+                .filter_map(|r| Some(Some(rect_from_smithay(*r).ok()?.to_f64())))
+                .collect(),
+        };
+        showing(self.area, self.item_map, clips, image)
     }
 
     /// The same glass as the ghost whose image is `ghost` holds it (judgment-log 139.5, 145):

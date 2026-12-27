@@ -691,6 +691,7 @@ fn snapshots_are_adapted_from_the_decodes_they_were_taken_with() {
         decodes,
         glass: Default::default(),
         clip: None,
+        look: None,
     };
     with_ghosts.ghosts = vec![ghost(old, vec![decode]), ghost(new, Vec::new())];
     let elements = elements_at(&fixture, &mut renderer, &with_ghosts, AdaptTarget::sdr());

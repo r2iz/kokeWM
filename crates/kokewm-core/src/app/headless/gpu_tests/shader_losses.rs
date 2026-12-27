@@ -45,7 +45,10 @@ use koke_resource::retire::GpuPoint;
 use koke_time::Clock as _;
 use sha2::{Digest as _, Sha256};
 
-use super::losses::{LONG, Untimed, count, expect_back, iterate_until, still_census, window_ids};
+use super::losses::{
+    BentGhost, LONG, Untimed, all_built, count, expect_back, iterate_until, losses, still_census,
+    window_ids,
+};
 use super::{Session, WINDOW};
 use crate::app::cli::ValidationMode;
 use crate::app::ipc::IpcTarget as _;
@@ -63,6 +66,7 @@ use crate::app::transitions::{AnimationCurve, RuleTiming, TransitionChoice, Tran
 use crate::app::trial::{BuildId, TrialPlace, TrialState, Trials};
 use crate::testkit::client::{DecorationMode, ShmContents, TestClient};
 use crate::testkit::ledger::Ledger;
+use crate::testkit::user_shaders::CUT;
 use crate::wm::WindowId;
 use crate::wm::ops::WmOp;
 
@@ -728,13 +732,6 @@ fn lose(
     rebuilt
 }
 
-/// Whether every user's shader the session holds has its pipeline built.
-fn all_built(s: &Session) -> bool {
-    let rows = s.app.runtime.state().shader_rows();
-    rows.iter()
-        .all(|row| row.pipeline == Some(crate::app::ipc::shaders::Pipeline::Built))
-}
-
 /// A build in the current generation stopped at `point`: the effect's shader is forgotten
 /// (its pipeline leaves the table) and named again, which asks the table for it again; the
 /// worker stops at the point.
@@ -895,6 +892,46 @@ fn ten_losses_with_users_shaders_drawing() {
     s.end();
     drop(helper_device);
     env.finish();
+}
+
+/// Losses in the middle of a close a policy's own effect bends and its `WindowMesh` shader draws
+/// (the user's decision of 2026-12-26), with the mask of the window's glass, in an image the
+/// output's scene keeps from frame to frame: each ends the ghost, and that image with the lost
+/// device's scene; the next close blurs its glass by the shader on the new device, from the kept
+/// blob.
+#[test]
+fn losses_in_the_middle_of_a_close_a_users_mesh_shader_draws() {
+    let env = GpuTestEnv::new("losses_in_the_middle_of_a_close_a_users_mesh_shader_draws");
+    let helper_device = GpuDevice::open(DeviceOptions {
+        node: env.device().info().render_node,
+        census: Census::default(),
+        validation: Validation::Off,
+        max_in_flight: NonZeroU32::MIN,
+        epoch: DeviceEpoch::FIRST,
+        timeline_from: GpuPoint::ZERO,
+    })
+    .expect("the helper's device");
+    let helper = Helper::new(helper_device.pipeline_builder());
+    let (mut s, client) = session(&env);
+    let cut = declaration(WireKind::WindowMesh, CUT);
+    let state = s.app.runtime.state_mut();
+    state.set_policy_shaders(DeclaredShaders::new(Box::new(|inbox| {
+        Box::new(Checks(inbox))
+    })));
+    state.set_policy_pipelines(helper.pipelines());
+    state.declare_policy_shader(cut.clone());
+    // It keeps the window whole, a little translucent.
+    let shader = EffectShader {
+        key: cut.key.clone(),
+        params: vec![1.0, 0.8, 0.0, 0.0],
+        second: None,
+    };
+    crate::app::windows::closing::testing::close_bent_drawn_by(state, shader);
+    let mut ghost = BentGhost {
+        shader: Some(key_of(&cut)),
+    };
+    losses(env, s, client, &mut ghost, 3);
+    drop(helper_device);
 }
 
 /// The common budget's sibling of the ten losses (m7-plan 4.7's 共通の予算, CX2-11; G6): a

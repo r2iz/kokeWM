@@ -7,6 +7,7 @@ use koke_gpu::{ForeignImage, Fourcc, Image, ImageFormat};
 
 use crate::cursor::CursorTile;
 use crate::encode::CursorDraw;
+use crate::mask_images::MaskImages;
 use crate::texture::Texture;
 
 /// The persistent FP16 scene of one output (census category SceneBuffer), and the tile its
@@ -24,6 +25,8 @@ pub struct SceneBuffer {
     held: Option<Rect<i32, Framebuffer>>,
     /// A transparent 1×1 texture, once a user draw needed one (binding 1 of a user's shader).
     blank: Option<Texture>,
+    /// The images its frames draw their glasses' masks in ([`MaskImages`]).
+    masks: MaskImages<Texture>,
     /// The part that does not hold the latest frame ([`SceneBuffer::is_stale`]).
     stale: Region,
 }
@@ -37,6 +40,7 @@ impl SceneBuffer {
             cover: CursorTile::default(),
             held: None,
             blank: None,
+            masks: MaskImages::default(),
             stale: Region::default(),
         }
     }
@@ -71,6 +75,11 @@ impl SceneBuffer {
     /// Keeps `blank` as its transparent 1×1 texture.
     pub(crate) fn set_blank(&mut self, blank: Texture) {
         self.blank = Some(blank);
+    }
+
+    /// The images its frames draw their glasses' masks in.
+    pub(crate) fn mask_images(&mut self) -> &mut MaskImages<Texture> {
+        &mut self.masks
     }
 
     /// The size in pixels.

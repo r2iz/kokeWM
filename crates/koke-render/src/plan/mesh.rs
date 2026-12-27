@@ -506,6 +506,7 @@ mod tests {
                 None,
             ),
             mask: tex,
+            shade: None,
             draw,
             damage,
         }

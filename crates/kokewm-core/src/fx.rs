@@ -63,7 +63,7 @@ use koke_ui::animate::Precision;
 pub(crate) use crate::wm::turn::Tilt;
 use crate::wm::turn::WindowTurn;
 pub(crate) use crossfade::CrossfadeId;
-pub(crate) use ghost::{GhostId, GhostPlace};
+pub(crate) use ghost::{GhostId, GhostLook, GhostPlace};
 pub(crate) use look::{ShaderDrawn, ShaderLook, ShaderSecond, Squeeze, VisualState};
 pub(crate) use meshes::DeclaredSim;
 pub(crate) use meshes::SimulationChoice;

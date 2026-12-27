@@ -12,8 +12,8 @@ use koke_geom::{Framebuffer, Homography, OutputPhysical, Point, Rect};
 use koke_render::BackdropKey;
 use koke_render::ops::{
     BlendMode, BlurFilter, DrawOp, Filter, Glass, GlassId, Gradient, GradientShape, GradientStop,
-    ImageAnchor, ImagePaint, Paint, Piece, Premultiplied, RoundedRect, SdfShape as RenderShape,
-    Straight,
+    ImageAnchor, ImagePaint, MaskShade, Paint, Piece, Premultiplied, RoundedRect,
+    SdfShape as RenderShape, Straight,
 };
 use smithay::backend::renderer::{Color32F, TextureFilter};
 use smithay::utils::{Physical, Rectangle};
@@ -108,10 +108,14 @@ fn shape(
 }
 
 /// `mesh` (a mesh's draw of a bent window's glass mask) as the glass on that mesh of the
-/// blur of `key`, limited to what the mesh may draw (its damage in the glass's read margin
-/// alone draws nothing: judgment-log 145); `None` for another draw, or for one that draws
-/// nothing.
-pub(crate) fn mesh_glass_draw<T>(key: &BackdropKey, mesh: DrawOp<T>) -> Option<DrawOp<T>> {
+/// blur of `key`, the mask drawn by `shade` if any, limited to what the mesh may draw (its
+/// damage in the glass's read margin alone draws nothing: judgment-log 145); `None` for
+/// another draw, or for one that draws nothing.
+pub(crate) fn mesh_glass_draw<T>(
+    key: &BackdropKey,
+    mesh: DrawOp<T>,
+    shade: Option<MaskShade>,
+) -> Option<DrawOp<T>> {
     let DrawOp::Mesh {
         tex,
         draw,
@@ -124,6 +128,7 @@ pub(crate) fn mesh_glass_draw<T>(key: &BackdropKey, mesh: DrawOp<T>) -> Option<D
     (!damage.is_empty()).then(|| DrawOp::MeshGlass {
         key: key.clone(),
         mask: tex,
+        shade,
         draw,
         damage,
     })
@@ -388,9 +393,11 @@ pub(crate) fn reference_of_in(
                 backdrop,
                 mask,
                 effect,
+                shade,
                 dst,
                 damage,
             } => {
+                assert!(shade.is_none(), "the reference runs no user's shader");
                 let Some((key, _)) = blurs.get(backdrop) else {
                     continue;
                 };
@@ -401,7 +408,10 @@ pub(crate) fn reference_of_in(
                     src_transform: mask.2,
                 };
                 let ops = space.mesh(source, effect, *dst, damage, TextureFilters::default());
-                for op in ops.into_iter().filter_map(|op| mesh_glass_draw(key, op)) {
+                for op in ops
+                    .into_iter()
+                    .filter_map(|op| mesh_glass_draw(key, op, None))
+                {
                     record(&mut scene, op, blend, &pieces);
                 }
             }

@@ -1094,9 +1094,10 @@ fn the_blur_goes_with_a_closing_window() {
         decodes: Vec::new(),
         glass: Default::default(),
         clip: None,
+        look: None,
     };
     let mut scene = SceneSnapshot {
-        ghosts: vec![ghost.with_glasses([taken].into(), &output(&fixture))],
+        ghosts: vec![ghost.with_glasses([taken].into(), Vec::new(), &output(&fixture))],
         ..SceneSnapshot::default()
     };
     let mut frame = frame_of(&fixture);

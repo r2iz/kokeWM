@@ -3,7 +3,7 @@
 //! its bent layer until the effect ends, and then goes back to the direct draw path; the
 //! mesh bends the bent layer alone (a layer that cannot be had leaves M4's path); the pieces
 //! lie in the layer as on the output, moved by whole px, a glass as its tint; the glass under
-//! the layer is left out while a user's shader draws the mesh (Q29), and only then; the pointer
+//! the layer takes the user's shader that draws the mesh, if one does; the pointer
 //! hits the decoration on its rest rectangle while it bends.
 
 use std::rc::Rc;
@@ -20,7 +20,7 @@ use smithay::backend::renderer::element::{Element, Id};
 use smithay::utils::{Rectangle, Scale, Transform};
 
 use super::bent_windows;
-use super::testing::{INSETS, after, fling, framed, rect, ssd};
+use super::testing::{INSETS, aero_pieces, after, fling, framed, rect, ssd};
 use crate::app::clock::MonotonicClock;
 use crate::app::color::planned_colors;
 use crate::app::policy::images::{ImageBudget, ImageStore};
@@ -492,61 +492,104 @@ fn shade(scene: &mut SceneSnapshot, look: Option<ShaderLook>) {
     scene.windows[0].visual.as_mut().expect("it wobbles").shader = look;
 }
 
-/// Q29 (J-8077, J-8271; judgment-log 125.2): while a user's shader draws a bent window's mesh,
-/// the shader draws the bent layer (the decoration's tints are in it) and nothing is drawn
-/// under it: no glass, whose blur would stay where the shader makes the window clear.
-#[test]
-fn a_users_shader_on_the_mesh_draws_the_bent_layer_with_no_glass_under_it() {
-    use crate::elements::effect::UserSurface;
-    use crate::testkit::recording::{RecordedOp, RecordingFramebuffer};
+/// What the recording renderer draws of `elements` on the output of `out`.
+fn drawn_ops(
+    renderer: &mut RecordingRenderer,
+    out: &OutputFrame,
+    elements: &[OutputElement<RecordingRenderer>],
+) -> Vec<crate::testkit::recording::RecordedOp> {
+    use crate::testkit::recording::RecordingFramebuffer;
     use smithay::backend::renderer::damage::OutputDamageTracker;
-
-    let (_fixture, mut scene, out, mut renderer) = bent_glass_scene();
-    shade(&mut scene, Some(user_look(Some(UserVertex::Mesh))));
-    let elements = output_elements(&mut renderer, &scene, &out, &mut OverlayCache::new())
-        .expect("the elements")
-        .elements;
-    assert_eq!(kinds(&elements), ["mesh"], "the layer alone: {elements:?}");
 
     let size = out.mode_size();
     let mut framebuffer = RecordingFramebuffer::new((size.w(), size.h()).into());
     let mut tracker = OutputDamageTracker::new((size.w(), size.h()), 1.0, Transform::Normal);
     tracker
         .render_output(
-            &mut renderer,
+            renderer,
             &mut framebuffer,
             0,
-            &elements,
+            elements,
             smithay::backend::renderer::Color32F::new(0.0, 0.0, 0.0, 1.0),
         )
         .expect("the recording renderer does not fail");
-    let ops = &renderer.frames().last().expect("a frame").ops;
-    assert!(
-        ops.iter().any(|op| matches!(
+    renderer.frames().last().expect("a frame").ops.clone()
+}
+
+/// While a user's shader draws a bent window's mesh, it draws the mask of the glass under the
+/// bent layer too, on the same surface with the same values: the blur stays where the shader
+/// keeps the window, and none is left where it makes the window clear (J-8077; until 2026-12-27
+/// no glass was drawn at all: Q29, J-8271).
+#[test]
+fn a_users_shader_draws_the_mask_of_the_glass_under_the_bent_layer_it_draws() {
+    use crate::elements::effect::UserSurface;
+    use crate::testkit::recording::RecordedOp;
+
+    let (_fixture, mut scene, out, mut renderer) = bent_glass_scene();
+    shade(&mut scene, Some(user_look(Some(UserVertex::Mesh))));
+    let elements = output_elements(&mut renderer, &scene, &out, &mut OverlayCache::new())
+        .expect("the elements")
+        .elements;
+    assert_eq!(kinds(&elements), ["mesh", "ui"], "its glass: {elements:?}");
+    let ops = drawn_ops(&mut renderer, &out, &elements);
+    let window = ops.iter().position(|op| {
+        matches!(
             op,
             RecordedOp::User {
                 surface: UserSurface::Mesh(_),
                 ..
             }
-        )),
-        "the shader draws the layer: {ops:?}"
-    );
-    assert!(
-        !ops.iter().any(|op| matches!(
-            op,
-            RecordedOp::Glass { .. } | RecordedOp::DrawMeshGlass { .. }
-        )),
-        "nothing blurs under it: {ops:?}"
-    );
+        )
+    });
+    let glass = (ops.iter()).position(|op| matches!(op, RecordedOp::DrawMeshGlass { .. }));
+    let (Some(window), Some(glass)) = (window, glass) else {
+        panic!("the shader's window and its glass: {ops:?}");
+    };
+    assert!(glass < window, "under the window: {ops:?}");
+    let (
+        RecordedOp::User {
+            surface: UserSurface::Mesh(on),
+            shade: drawn,
+            ..
+        },
+        RecordedOp::DrawMeshGlass { effect, shade, .. },
+    ) = (&ops[window], &ops[glass])
+    else {
+        unreachable!()
+    };
+    assert_eq!((effect, shade.as_ref()), (on, Some(drawn)));
 }
 
-/// Q29's rule is the shader's alone: the mesh keeps its glass under its bent layer while no
-/// user's shader draws it: a built-in effect (the CPU watch's fallback to one among them:
+/// A shader whose values change draws the window and the mask of its glass again, on a mesh
+/// that stays where it is: both elements' commits follow the values.
+#[test]
+fn a_shaders_values_draw_its_windows_glass_again() {
+    let (_fixture, mut scene, out, mut renderer) = bent_glass_scene();
+    let mut commits = |value: f32| {
+        let mut look = user_look(Some(UserVertex::Mesh));
+        let drawn = look.drawn.as_mut().expect("drawn");
+        drawn.values = UserValues::packed(&[value], &[], UserVertex::Mesh).expect("one value");
+        shade(&mut scene, Some(look));
+        let elements = output_elements(&mut renderer, &scene, &out, &mut OverlayCache::new())
+            .expect("the elements")
+            .elements;
+        assert_eq!(kinds(&elements), ["mesh", "ui"], "{elements:?}");
+        [elements[0].current_commit(), elements[1].current_commit()]
+    };
+    let first = commits(0.25);
+    assert_eq!(commits(0.25), first, "the same values");
+    let [window, glass] = commits(0.5);
+    assert_ne!(window, first[0], "the window");
+    assert_ne!(glass, first[1], "its glass");
+}
+
+/// The mask of a glass is drawn as it lies while no user's shader draws the mesh over it: a built-in effect (the CPU watch's fallback to one among them:
 /// J-7988), a shader that does not draw this frame (A11: not ready, refused, sent back), and a
 /// shader of the plane's kind, which the mesh draws without (J-7228).
 #[test]
-fn the_mesh_keeps_its_glass_while_no_users_shader_draws_it() {
+fn a_glasss_mask_is_drawn_as_it_lies_while_no_users_shader_draws_the_mesh() {
     use crate::elements::ui::aero::AeroElement;
+    use crate::testkit::recording::RecordedOp;
 
     let (_fixture, mut scene, out, mut renderer) = bent_glass_scene();
     let looks = [
@@ -570,42 +613,11 @@ fn the_mesh_keeps_its_glass_while_no_users_shader_draws_it() {
             matches!(&**glass, AeroElement::BentGlass(g) if g.blur().id == 7),
             "{what}: its glass under the layer: {glass:?}"
         );
-    }
-}
-
-/// The colors of a test's pieces (premultiplied, untinted) and an output's Aero frame whose
-/// glasses blur, of no texture.
-struct AeroDraw(crate::elements::ui::aero::AeroFrame);
-
-impl crate::elements::ui::UiDraw<RecordingTexture> for AeroDraw {
-    fn shape_color(
-        &self,
-        color: Color,
-        opacity: f32,
-        _tint: Color,
-    ) -> smithay::backend::renderer::Color32F {
-        let [r, g, b, a] = color.rgba().map(|c| f32::from(c) / 255.0);
-        let a = a * opacity;
-        smithay::backend::renderer::Color32F::new(r * a, g * a, b * a, a)
-    }
-
-    fn texture_tint(&self, opacity: f32, _tint: Color) -> [f32; 4] {
-        [opacity; 4]
-    }
-
-    fn text(
-        &mut self,
-        _run: &crate::elements::ui::UiTextRun<'_>,
-    ) -> Option<crate::elements::ui::UiTextBands<RecordingTexture>> {
-        None
-    }
-
-    fn image(&mut self, _key: &[u8]) -> Option<crate::elements::ui::UiImage<RecordingTexture>> {
-        None
-    }
-
-    fn aero(&mut self) -> Option<&mut crate::elements::ui::aero::AeroFrame> {
-        Some(&mut self.0)
+        let ops = drawn_ops(&mut renderer, &out, &elements);
+        assert!(
+            (ops.iter()).any(|op| matches!(op, RecordedOp::DrawMeshGlass { shade: None, .. })),
+            "{what}: its mask as it lies: {ops:?}"
+        );
     }
 }
 
@@ -615,8 +627,6 @@ impl crate::elements::ui::UiDraw<RecordingTexture> for AeroDraw {
 /// out, its tint drawn alone.
 #[test]
 fn the_pieces_lie_in_the_bent_layer_as_on_the_output_moved_by_whole_px() {
-    use crate::elements::ui::aero::{AeroFrame, ClientCover};
-    use crate::elements::ui::{UiElementIds, UiOps, UiPlace, scene_pieces};
     let revision = framed(
         (SIZE.0 as u32, SIZE.1 as u32),
         RED,
@@ -651,23 +661,7 @@ fn the_pieces_lie_in_the_bent_layer_as_on_the_output_moved_by_whole_px() {
             ..Style::default()
         }),
     );
-    let window = WindowId::from_parts(1, 1);
-    let mut frame = AeroFrame::new((400, 300).into(), true);
-    frame.window(window, ClientCover::none());
-    let mut draw = AeroDraw(frame);
-    let place = UiPlace {
-        window,
-        origin: Point::new(40.0, 30.0),
-        scale: Scale120::ONE,
-    };
-    let pieces: Vec<UiPiece<RecordingTexture>> = scene_pieces(
-        revision.scene(),
-        &place,
-        &mut draw,
-        &mut UiElementIds::default(),
-        &mut UiOps::per_frame(),
-        false,
-    );
+    let pieces = aero_pieces(&revision, (40.0, 30.0));
     let lying: Vec<UiElement<RecordingRenderer>> = ui_elements(&pieces, None);
     let by = (-37, 11);
     let moved: Vec<UiElement<RecordingRenderer>> = bent_elements(&pieces, by);
@@ -707,13 +701,10 @@ fn the_pieces_lie_in_the_bent_layer_as_on_the_output_moved_by_whole_px() {
 
 /// Judgment-log 134 (J-10053): only a glass that may blur anew makes bent glass on the mesh; a
 /// glass past the output's blur area (it draws the blur it kept, never a new one) makes none,
-/// and the bent window draws its tint alone, as before; no glass makes any while `glassed` is
-/// false.
+/// and the bent window draws its tint alone, as before.
 #[test]
 fn a_glass_past_the_area_makes_no_bent_glass() {
     use super::mesh_glasses;
-    use crate::elements::ui::aero::{AeroFrame, ClientCover};
-    use crate::elements::ui::{UiElementIds, UiOps, UiPlace, scene_pieces};
     let revision = framed(
         (SIZE.0 as u32, SIZE.1 as u32),
         RED,
@@ -727,39 +718,14 @@ fn a_glass_past_the_area_makes_no_bent_glass() {
             ..Style::default()
         }),
     );
-    let window = WindowId::from_parts(1, 1);
-    let mut frame = AeroFrame::new((400, 300).into(), true);
-    frame.window(window, ClientCover::none());
-    let mut draw = AeroDraw(frame);
-    let place = UiPlace {
-        window,
-        origin: Point::new(40.0, 30.0),
-        scale: Scale120::ONE,
-    };
-    let mut pieces: Vec<UiPiece<RecordingTexture>> = scene_pieces(
-        revision.scene(),
-        &place,
-        &mut draw,
-        &mut UiElementIds::default(),
-        &mut UiOps::per_frame(),
-        false,
-    );
-    assert_eq!(mesh_glasses(&pieces, true).count(), 1, "a glass that blurs");
-    assert_eq!(
-        mesh_glasses(&pieces, false).count(),
-        0,
-        "no glass under the mesh"
-    );
+    let mut pieces = aero_pieces(&revision, (40.0, 30.0));
+    assert_eq!(mesh_glasses(&pieces).count(), 1, "a glass that blurs");
     for piece in &mut pieces {
         if let UiPiece::Glass(glass) = piece {
             glass.keep_only(true);
         }
     }
-    assert_eq!(
-        mesh_glasses(&pieces, true).count(),
-        0,
-        "a glass past the area"
-    );
+    assert_eq!(mesh_glasses(&pieces).count(), 0, "a glass past the area");
 }
 
 /// A host of the third stage that said `Hello`, connected to `fixture`, and declared
@@ -907,4 +873,81 @@ fn the_decoration_is_hit_on_its_rest_rectangle_while_it_bends() {
         "nothing where only the bent drawing is"
     );
     drop(client);
+}
+
+/// The mask that a user's shader draws holds the bent layer's own colors, opaque, in the
+/// glass's shape: on each part the plain mask covers, the layer's image over black. It is drawn
+/// again when the layer shows something else, and not while the window moves by whole px.
+#[test]
+fn a_mask_for_a_users_shader_shows_the_bent_layer_in_the_glasss_shape() {
+    use crate::elements::ui::aero::{AeroElement, LyingImage};
+
+    let revision = crate::app::effects::glass_tests::tinted_glass_decoration(
+        (SIZE.0 as u32, SIZE.1 as u32),
+        6.0,
+        Color(0x3040_6080),
+        None,
+        None,
+    );
+    let mut renderer = RecordingRenderer::new();
+    let whole = Rectangle::new((0, 0).into(), (SIZE.0 + 12, SIZE.1 + 30).into());
+    let layer = stand_in(&mut renderer, whole);
+    let texture = (layer.texture)
+        .downcast_ref::<RecordingTexture>()
+        .expect("the renderer's")
+        .clone();
+    let scale = Scale::from(1.0);
+    let mask = |at: (i32, i32), identity: u64| {
+        let pieces = aero_pieces(&revision, (f64::from(at.0), f64::from(at.1)));
+        let glass = (pieces.iter())
+            .find_map(|piece| match piece {
+                UiPiece::Glass(glass) => Some(glass.clone()),
+                _ => None,
+            })
+            .expect("a glass");
+        let holes = [Rectangle::new(
+            (at.0 + 16, at.1 + 34).into(),
+            (20, 12).into(),
+        )];
+        let (left, top) = (f64::from(at.0), f64::from(at.1));
+        let image = LyingImage {
+            texture: texture.clone(),
+            size: (whole.size.w as u32, whole.size.h as u32),
+            at: koke_geom::Rect::from_edges(
+                left,
+                top,
+                left + f64::from(whole.size.w),
+                top + f64::from(whole.size.h),
+            )
+            .expect("a rect"),
+            identity,
+        };
+        let by = (-at.0, -at.1);
+        let plain: Vec<UiElement<RecordingRenderer>> = bent_elements(&glass.coverage(&holes), by);
+        let shown: Vec<UiElement<RecordingRenderer>> =
+            bent_elements(&glass.coverage_showing(&holes, &image), by);
+        (plain, shown)
+    };
+    let (plain, shown) = mask((40, 30), 1);
+    assert!(plain.len() > 1, "cut around the hole: {plain:?}");
+    assert_eq!(shown.len(), 2 * plain.len(), "{shown:?}");
+    for (part, over) in plain.iter().zip(shown.chunks(2)) {
+        let [UiElement::Aero(image), UiElement::Shape(black)] = over else {
+            panic!("the image in front of black: {over:?}");
+        };
+        assert!(matches!(&**image, AeroElement::Fill(_)), "{image:?}");
+        let there = part.geometry(scale);
+        assert_eq!(
+            (image.geometry(scale), black.geometry(scale)),
+            (there, there)
+        );
+    }
+    let commits = |elements: &[UiElement<RecordingRenderer>]| -> Vec<_> {
+        (elements.iter())
+            .map(|e| (e.current_commit(), e.geometry(scale)))
+            .collect()
+    };
+    let first = commits(&shown);
+    assert_eq!(commits(&mask((48, 25), 1).1), first, "moved by whole px");
+    assert_ne!(commits(&mask((40, 30), 2).1), first, "another layer");
 }

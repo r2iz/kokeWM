@@ -2,6 +2,8 @@
 //! The scene of one output as data (its windows, layer-shell surfaces, the input method's
 //! popups, overlays, cursor and drag icon), and the Smithay render elements made from it.
 
+mod ghost_look;
+
 use std::any::Any;
 use std::rc::Rc;
 use std::sync::Once;
@@ -56,7 +58,7 @@ use super::effect::{
 };
 use super::effect::{MeshEffect, MeshPart, MeshShape, Radii, UserBinding, UserShade};
 use super::folded::{FoldedElement, Lying, SceneFold, ShadeElement};
-use super::ghost::{GhostElement, GhostGlass};
+use super::ghost::{GhostElement, GhostGlass, GhostMask};
 use super::image::ImageElement;
 use super::layer::{ClientClip, layer_geometry};
 use super::mirrored::{MirroredElement, SceneMirrored};
@@ -67,7 +69,7 @@ use super::scanout::{ScanoutElement, ScanoutShapeElement};
 use super::sky::{SceneSky, SkyElement};
 use super::ui::aero::GlassMap;
 use super::ui::{UiElement, UiPiece, UiUnder, ui_elements};
-use crate::fx::{ShaderSecond, Squeeze, VisualState};
+use crate::fx::{GhostLook, ShaderSecond, Squeeze, VisualState};
 use crate::geom_bridge::{
     global_point_from_smithay, point_to_smithay, rect_from_smithay, rect_to_smithay,
     render_scale_to_smithay,
@@ -1027,25 +1029,50 @@ pub(crate) struct SceneGhost {
     /// image of the window's surfaces as they are: only that box is drawn, through them
     /// (UB4-7's rest: a ghost no image is composed for); `None`: its image whole.
     pub(crate) clip: Option<ClientClip>,
+    /// How its close effect bends, turns or shades it on this frame; `None`: it is drawn over
+    /// `drawn` as it is.
+    pub(crate) look: Option<GhostLook>,
 }
 
 impl SceneGhost {
     /// The same ghost holding `glasses`, its decoration's as its image holds them, made and
     /// drawn under its map on `out` ([`Self::glass_map`]), which is made here once for the
-    /// frame (J-10227: a glass made under a map is drawn under that same map alone).
-    pub(crate) fn with_glasses(self, glasses: Rc<[GhostGlass]>, out: &OutputFrame) -> Self {
+    /// frame (J-10227: a glass made under a map is drawn under that same map alone), with
+    /// their `masks` for a ghost bent on a mesh.
+    pub(crate) fn with_glasses(
+        self,
+        glasses: Rc<[GhostGlass]>,
+        masks: Vec<GhostMask<SnapshotKey>>,
+        out: &OutputFrame,
+    ) -> Self {
         let map = if glasses.is_empty() {
             None
         } else {
-            self.glass_map(out)
+            self.map_of_glasses(!masks.is_empty(), out)
         };
         Self {
             glass: SceneGhostGlass {
                 glasses,
                 map,
+                masks,
                 pieces: None,
             },
             ..self
+        }
+    }
+
+    /// The map its glasses are made under on `out`, `masked` if it has masks of them: where its
+    /// image is drawn. On a mesh a glass is drawn through its mask, at the mesh's alpha, so that
+    /// it is made at an alpha of 1; without masks, and on a turned plane or one a user's shader
+    /// draws, none is.
+    fn map_of_glasses(&self, masked: bool, out: &OutputFrame) -> Option<GlassMap> {
+        let map = self.glass_map(out)?;
+        match &self.look {
+            None => Some(map),
+            Some(look) if look.visual.squeeze.is_some() && masked => {
+                Some(GlassMap { alpha: 1.0, ..map })
+            }
+            Some(_) => None,
         }
     }
 
@@ -1080,6 +1107,8 @@ pub(crate) struct SceneGhostGlass {
     /// The ghost's map from its image's px to the output's, at its alpha
     /// ([`SceneGhost::glass_map`]); `None`: none drawn.
     pub(crate) map: Option<GlassMap>,
+    /// The masks of its glasses that have one, for a ghost bent on a mesh.
+    pub(crate) masks: Vec<GhostMask<SnapshotKey>>,
     /// The glasses' pieces as the frame's preparation made and admitted them (a
     /// `Vec<UiPiece<T>>` of the renderer's texture `T`: `app::ui::paint::frames`), front to
     /// back; `None`: none to draw.
@@ -1123,39 +1152,30 @@ pub(crate) struct SceneWindow {
 }
 
 impl SceneWindow {
-    /// Whether its decoration's glasses blur under its bent layer while fx bends it: not while
-    /// a user's shader draws its mesh (the shader the app resolved for the frame is of the
-    /// mesh's kind: m7-plan 4.7), which draws the layer alone, the glasses' tints in it (Q29;
-    /// judgment-log J-8312).
-    pub(crate) fn glass_under_mesh(&self) -> bool {
-        !self
-            .visual
+    /// Whether a user's shader draws the window on its mesh this frame, if fx bends it: the
+    /// shader the app resolved for the frame is a mesh's (m7-plan 4.7). It draws the masks of
+    /// the decoration's glasses then, as it draws the bent layer over them.
+    pub(crate) fn shaded_on_a_mesh(&self) -> bool {
+        self.visual
             .as_ref()
             .is_some_and(|v| shader_draws(v, koke_render::UserVertex::Mesh))
     }
 
     /// Whether the scene draws its decoration's glasses: where they lie while fx does not draw
-    /// the window, under its bent layer while fx bends it on a mesh
-    /// ([`Self::glass_under_mesh`]), or mapped with it while fx draws it mapped and seen
-    /// ([`Self::glass_map`]; judgment-log 136). Otherwise (fx turns it, a user's shader draws
-    /// its plane, it is unseen) its decoration is mapped with it, the tints and not the
-    /// glasses (J-9087).
+    /// the window, under its bent layer while fx bends it on a mesh, or mapped with it while
+    /// fx draws it mapped and seen ([`Self::glass_map`]; judgment-log 136). Otherwise (fx turns
+    /// it, a user's shader draws its plane, it is unseen) its decoration is mapped with it, the
+    /// tints and not the glasses (J-9087).
     pub(crate) fn glass_is_drawn(&self) -> bool {
         self.visual.as_ref().is_none_or(|v| {
-            v.alpha > 0.0
-                && if v.mesh.is_some() || v.squeeze.is_some() {
-                    self.glass_under_mesh()
-                } else {
-                    self.glass_mapped()
-                }
+            v.alpha > 0.0 && (v.mesh.is_some() || v.squeeze.is_some() || self.glass_mapped())
         })
     }
 
     /// How fx draws the window's decoration's glasses mapped with it on `out`, if it does
     /// (judgment-log 136): while it draws the window's frame scaled about its middle and moved
     /// (no mesh, no squeeze, no turn), at its alpha (faded, in grid's crossfade, or opaque),
-    /// and no user's shader draws its plane (J-10231, as [`Self::glass_under_mesh`] for a
-    /// mesh). Its map is the one the decoration's tints are drawn under ([`effect_map`]), its
+    /// and no user's shader draws its plane (J-10231). Its map is the one the decoration's tints are drawn under ([`effect_map`]), its
     /// alpha theirs: at 0 no glass is made (J-10219).
     pub(crate) fn glass_map(&self, out: &OutputFrame) -> Option<GlassMap> {
         let visual = self.visual.as_ref().filter(|_| self.glass_mapped())?;
@@ -1430,9 +1450,8 @@ pub(crate) struct SceneUi {
     /// the pieces are drawn on their own.
     pub(crate) bent: Option<SceneWindowLayer>,
     /// The glasses of the decoration drawn on the mesh under the bent layer (the user's
-    /// request of 2026-11-16), front to back; none while it is not bent, a user's shader draws
-    /// its mesh ([`SceneWindow::glass_under_mesh`]), or its glasses do not blur (their tints,
-    /// in the bent layer, are drawn alone).
+    /// request of 2026-11-16), front to back; none while it is not bent, or its glasses do not
+    /// blur (their tints, in the bent layer, are drawn alone).
     pub(crate) bent_glasses: Vec<SceneBentGlass>,
 }
 
@@ -1846,7 +1865,8 @@ where
 
 /// The elements of `ghosts` on `out`, front to back, as [`ghost_elements`] makes them: each
 /// adapted to `color`'s target from its snapshot's decodes, its decoration's glasses right
-/// behind it, drawn under the map they were made for ([`SceneGhostGlass`]; judgment-log 139).
+/// behind it, drawn under the map they were made for ([`SceneGhostGlass`]; judgment-log 139);
+/// one its close effect bends, turns or shades as [`ghost_look`] draws it.
 fn ghosts_on<R>(
     r: &mut R,
     ghosts: &[SceneGhost],
@@ -1864,6 +1884,14 @@ where
         let Some(texture) = r.snapshot_texture(ghost.key) else {
             continue;
         };
+        let adapt = color.adapt_of(&ghost.decodes);
+        if let Some(look) = &ghost.look {
+            match ghost_look::elements(r, ghost, look, texture, adapt, out, effects) {
+                Ok(drawn) => elements.extend(drawn),
+                Err(e) => unplaced.push(e),
+            }
+            continue;
+        }
         let geometry = match out.rect_to_physical(ghost.drawn) {
             Ok(geometry) => geometry,
             Err(e) => {
@@ -1875,7 +1903,6 @@ where
             continue;
         }
         let src = Rectangle::from_size(ghost.content.to_f64());
-        let adapt = color.adapt_of(&ghost.decodes);
         let clipped = ghost.clip.and_then(|clip| {
             clipped_ghost(
                 ghost,
@@ -2594,8 +2621,8 @@ where
         )?
     {
         // The layer shows the popups, the surfaces and the decoration: nothing else is drawn
-        // but the decoration's glasses under it, on the same mesh (none under a user's shader).
-        let glasses = bent_glasses(w, bent.mesh.effect(), out, effects);
+        // but the decoration's glasses under it, on the same mesh, by the same shader.
+        let glasses = bent_glasses(w, bent.mesh.effect(), shade, out, effects);
         let bent = WindowMesh {
             mesh: shaded(bent.mesh),
             ..bent
@@ -2844,11 +2871,12 @@ where
 
 /// The glasses of window `w`'s decoration bent with it in its bent layer (the user's request
 /// of 2026-11-16), each on the mesh `effect` that draws the bent layer (its masks are of the
-/// bent layer's rectangle), front to back: none of another renderer's, and none while a
-/// user's shader draws the mesh ([`SceneWindow::glass_under_mesh`]).
+/// bent layer's rectangle), its mask drawn by the user's shader `shade` that draws the layer,
+/// if any, front to back: none of another renderer's.
 fn bent_glasses<R>(
     w: &SceneWindow,
     effect: &MeshEffect,
+    shade: Option<UserShade>,
     out: &OutputFrame,
     effects: EffectNamespace,
 ) -> Vec<OutputElement<R>>
@@ -2856,12 +2884,7 @@ where
     R: EffectRenderer + ImportAll,
     R::TextureId: Clone + 'static,
 {
-    let Some(ui) = w
-        .decoration
-        .as_ref()
-        .map(|d| &d.ui)
-        .filter(|_| w.glass_under_mesh())
-    else {
+    let Some(ui) = w.decoration.as_ref().map(|d| &d.ui) else {
         return Vec::new();
     };
     let size = out.physical_size();
@@ -2886,6 +2909,10 @@ where
                 glass.blur,
                 output,
             )?;
+            let element = match shade {
+                Some(shade) => element.with_user(shade),
+                None => element,
+            };
             let ui: crate::elements::ui::UiElement<R> =
                 crate::elements::ui::aero::AeroElement::BentGlass(Box::new(element)).into();
             Some(OutputElement::Ui(ui))
@@ -5600,8 +5627,8 @@ mod tests {
 
     /// Judgment-log 136 (J-10223, J-10230, J-10231, J-10234, J-10235; J-9087, J-8312): which
     /// windows' glasses the scene draws, and under which map of fx's. Where they lie with no
-    /// visual; under the bent layer of a squeeze, with no map (not while a user's shader draws
-    /// the mesh); mapped with the window under its tints' map (the rest frame's corners onto
+    /// visual; under the bent layer of a squeeze, with no map (a user's shader that draws the
+    /// mesh draws their masks); mapped with the window under its tints' map (the rest frame's corners onto
     /// the drawn frame's) at its alpha while fx draws it scaled and moved, opaque, faded or in
     /// a crossfade, a declared shader of the mesh's kind drawing its plane the built-in way.
     /// Not while fx turns it or a user's shader draws its plane; unseen (an alpha of 0), the
@@ -5655,7 +5682,7 @@ mod tests {
                     shader: Some(shader(UserVertex::Mesh)),
                     ..squeezed
                 }),
-                false,
+                true,
                 false,
             ),
             ("scaled and moved", Some(scaled.clone()), true, true),

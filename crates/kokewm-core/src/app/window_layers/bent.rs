@@ -15,7 +15,7 @@
 //! | only a window whose surfaces need no adaptation (`RootColor::is_plain`) | the mesh adapts the whole layer, and the decoration never goes through a window's adaptation; a color-managed window keeps M4's path (its decoration mapped onto the box of the mesh's corners) |
 //! | the pieces moved by whole px ([`bent_elements`]) | the decoration lies in the layer as it lies on the output, pixel for pixel |
 //! | a glass draws its tint in the layer, and its blur on the mesh under the layer where its mask covers it (the user's request of 2026-11-16) | a layer is drawn before any output's scene, with nothing under it to blur: each glass (that the output's frame admitted: its blur area, the output's glass rules) gets a mask of the layer's size in the same layer pass (its coverage in opaque white, moved as the pieces are; what the window's surfaces surely cover cut out while its opacity is 1, as the direct path cuts it), and the scene draws koke-render's mesh glass (`DrawOp::MeshGlass`: the blur of the backdrop under the mesh's bounds at each pixel, times the mask through the same mesh) under the layer; a glass refused, or a mask that cannot be had, leaves the tint alone (J-4417's cut candidate) |
-//! | no glass under the layer, and so no mask, while a user's shader draws the mesh (`SceneWindow::glass_under_mesh`; Q29, J-8312) | the shader draws the layer alone, the tints in it; a blur under it would stay where the shader makes the window clear (J-8077) |
+//! | while a user's shader draws the mesh, it draws the glasses' masks on it too, with the same values (`koke_render`'s `MaskShade`; before 2026-12-27 no glass was drawn: Q29, J-8312), and a mask holds the layer's own colors, opaque, in the glass's whole shape ([`GlassElement::coverage_showing`]: nothing cut out, as the shader may show the desktop through an opaque client) | the blur stays where the shader keeps the window and goes where it makes the window clear (J-8077), whether it decides so by the place, by its values or by the window's colors; a mask koke-render cannot draw (past the frame's common budget) leaves the tint alone |
 //! | the hit path stays on the rest rectangle | the layer is drawn only; the pointer hits the decoration where the window manager has it (ADR-027 decision 5) |
 //!
 //! The layers and their glass masks live in the renderer's generation and are kept by the
@@ -42,7 +42,7 @@ use crate::elements::effect::Radii;
 use crate::elements::layer::{client_geometry, client_layer_elements, window_layer_elements};
 use crate::elements::plane::rounded_coverage;
 use crate::elements::scene::{SceneBentGlass, SceneSnapshot, SceneWindowLayer};
-use crate::elements::ui::aero::{ClientCover, GlassElement};
+use crate::elements::ui::aero::{ClientCover, GlassElement, LyingImage};
 use crate::elements::ui::{UiElement, UiPiece, bent_elements};
 use crate::geom_bridge::{rect_from_smithay, render_scale_to_smithay};
 use crate::vk_smithay::layer_store::{ChangeCounter, LayerRevision};
@@ -82,12 +82,11 @@ pub(crate) fn bent_windows(scene: &SceneSnapshot, colors: &SceneColor) -> Vec<us
 
 /// The glasses of a bent window's decoration (`pieces`, front to back) drawn on its mesh under
 /// its bent layer: those that may blur anew (the output's frame admitted them within its blur
-/// area), none while `glassed` is false (no glass under the mesh:
-/// `SceneWindow::glass_under_mesh`). A glass past the area keeps its blur only where it lies:
-/// the bent window draws its tint alone (judgment-log 134, J-10053).
-fn mesh_glasses<T>(pieces: &[UiPiece<T>], glassed: bool) -> impl Iterator<Item = &GlassElement> {
-    pieces.iter().filter_map(move |piece| match piece {
-        UiPiece::Glass(glass) if glassed && glass.blurs_anew() => Some(&**glass),
+/// area). A glass past the area keeps its blur only where it lies: the bent window draws its
+/// tint alone (judgment-log 134, J-10053).
+fn mesh_glasses<T>(pieces: &[UiPiece<T>]) -> impl Iterator<Item = &GlassElement> {
+    pieces.iter().filter_map(|piece| match piece {
+        UiPiece::Glass(glass) if glass.blurs_anew() => Some(&**glass),
         _ => None,
     })
 }
@@ -122,11 +121,10 @@ impl WindowLayers {
                 continue;
             };
             let window = w.window.clone();
+            let shaded = w.shaded_on_a_mesh();
             // m6-plan 4.3a's rule: the glass is left out only under what surely covers it,
-            // its opacity 1 (fx's too).
-            let opaque = w.visual.as_ref().is_some_and(|v| v.alpha >= 1.0);
-            // No mask for a glass the scene does not draw.
-            let glassed = w.glass_under_mesh();
+            // its opacity 1 (fx's too); a user's shader may give the window any.
+            let opaque = !shaded && w.visual.as_ref().is_some_and(|v| v.alpha >= 1.0);
             let radii = w.client_radii();
             let frame = LayerDecoration {
                 pieces,
@@ -151,17 +149,22 @@ impl WindowLayers {
             let Some(layer) = layer else {
                 continue;
             };
-            let holes = if opaque && mesh_glasses(pieces, glassed).next().is_some() {
+            let holes = if opaque && mesh_glasses(pieces).next().is_some() {
                 surely_covered(vk, &window, loc, scale, radii)
             } else {
                 Vec::new()
             };
+            let colors = shaded.then(|| lying(&layer, loc)).flatten();
             let mut bent_glasses = Vec::new();
-            for (n, glass) in mesh_glasses(pieces, glassed).enumerate() {
+            for (n, glass) in mesh_glasses(pieces).enumerate() {
                 let Some(blur) = glass.blur() else {
                     continue;
                 };
-                let mask = match self.bent_mask(vk, &window, n, glass, &layer, loc, scale, &holes) {
+                let coverage = match &colors {
+                    Some(colors) => glass.coverage_showing(&holes, colors),
+                    None => glass.coverage(&holes),
+                };
+                let mask = match self.bent_mask(vk, &window, n, &coverage, &layer, loc, scale) {
                     Ok(mask) => mask,
                     Err(e) => {
                         static TOLD: Once = Once::new();
@@ -216,12 +219,12 @@ impl WindowLayers {
         }
     }
 
-    /// The mask of `window`'s `n`th glass `glass` (front to back) in its bent layer `layer`,
-    /// the window's surface tree's origin at `loc` on the output, at `scale`: the glass's
-    /// coverage but `holes` (absolute physical px), moved by whole px into the layer as its
-    /// pieces are, in an image of the layer's size kept by the layers' rules (drawn again only
-    /// when what it shows changed). `None` if the glass covers nothing, or its move into the
-    /// layer does not fit the coordinates.
+    /// The mask of `window`'s `n`th glass (front to back) in its bent layer `layer`, the
+    /// window's surface tree's origin at `loc` on the output, at `scale`: the glass's
+    /// `coverage` where it lies there, moved by whole px into the layer as its pieces are, in
+    /// an image of the layer's size kept by the layers' rules (drawn again only when what it
+    /// shows changed). `None` if the glass covers nothing, or its move into the layer does not
+    /// fit the coordinates.
     #[allow(
         clippy::too_many_arguments,
         reason = "the window, its glass, its layer and where it lies"
@@ -231,11 +234,10 @@ impl WindowLayers {
         vk: &mut VkRenderer,
         window: &Window,
         n: usize,
-        glass: &GlassElement,
+        coverage: &[UiPiece<VkTexture>],
         layer: &WindowLayer,
         loc: Point<i32, Physical>,
         scale: Scale120,
-        holes: &[Rectangle<i32, Physical>],
     ) -> Result<
         Option<(
             crate::vk_smithay::renderer::generation::OffscreenImage,
@@ -254,8 +256,7 @@ impl WindowLayers {
             return Ok(None);
         };
         let by = (x, y);
-        let coverage: Vec<UiPiece<VkTexture>> = glass.coverage(holes);
-        let elements: Vec<UiElement<LayerRenderer<'_>>> = bent_elements(&coverage, by);
+        let elements: Vec<UiElement<LayerRenderer<'_>>> = bent_elements(coverage, by);
         if elements.is_empty() {
             return Ok(None);
         }
@@ -307,6 +308,23 @@ impl WindowLayers {
         self.store.drawing(key, stored, revision, draw);
         Ok(Some((image, revision)))
     }
+}
+
+/// What bent layer `layer` shows where its window rests on the output, the window's surface
+/// tree's origin at `loc` there; `None` for an empty one.
+fn lying(layer: &WindowLayer, loc: Point<i32, Physical>) -> Option<LyingImage<VkTexture>> {
+    let Rectangle { loc: corner, size } = layer.rect;
+    let (left, top) = (
+        f64::from(loc.x) + f64::from(corner.x),
+        f64::from(loc.y) + f64::from(corner.y),
+    );
+    let (right, bottom) = (left + f64::from(size.w), top + f64::from(size.h));
+    Some(LyingImage {
+        texture: layer.image.texture().clone(),
+        size: (size.w.try_into().ok()?, size.h.try_into().ok()?),
+        at: koke_geom::Rect::from_edges(left, top, right, bottom).ok()?,
+        identity: revision_count(&layer.revision),
+    })
 }
 
 /// What `window`'s surfaces at `scale` surely cover where its surface tree's origin lies at

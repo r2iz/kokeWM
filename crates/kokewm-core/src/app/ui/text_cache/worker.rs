@@ -313,6 +313,21 @@ impl TextService {
         self.worker.as_ref().map(TextWorker::accounts)
     }
 
+    /// Whether nothing the layouts asked for is still to come, for the tests that put a
+    /// decoration of their own over the emergency frame: the worker's fonts are loaded and
+    /// every request made of it was answered.
+    #[cfg(all(test, feature = "gpu-tests"))]
+    pub(crate) fn answered(&self) -> bool {
+        self.estimated.is_empty()
+            && self.worker.as_ref().is_some_and(|worker| {
+                let accounts = worker.accounts();
+                worker.learned_measures().epoch() != koke_text::FontEpoch::NONE
+                    && [accounts.requests, accounts.in_flight, accounts.results]
+                        .iter()
+                        .all(|usage| usage.count == 0)
+            })
+    }
+
     fn start(&mut self) {
         let Some(fonts) = self.fonts.take() else {
             return;

@@ -16,6 +16,7 @@ use crate::offscreen::Phase;
 use crate::ops::{BackdropEffect, ColorPaths, DrawOp, Glass, ScanoutOp, UserSecond};
 use crate::pass_times::{Pass, timed_runs};
 use crate::plan::{self, DisplayList, DrawPass, EncodeSpec, PipelineKind, Source, TileRead};
+use crate::pool::OffscreenKind;
 use crate::post::Warp;
 use crate::renderer::{RenderError, Renderer, drawn_color_paths};
 use crate::scene::{EncodeFormat, RenderTarget, SceneBuffer};
@@ -429,6 +430,18 @@ impl FrameRecorder<'_> {
             fill.verdict = crate::user_fill::verdict(&fill.draw, filled, &mut budget, &ready);
         }
         let drawn_effects = plan::resolve_user_draws(&mut list.ops, area, &mut budget, ready);
+        // After every window's own draw: a glass's mask takes only what they leave.
+        let of_scene = scene.size();
+        let images = scene.mask_images();
+        list.masks =
+            plan::resolve_shaded_masks(&mut list.ops, of_scene, &mut budget, ready, |size| {
+                images.next(size, |size| mask_image(renderer, size))
+            })?;
+        images.end_frame();
+        let drawn_masks = list.masks.iter().filter_map(|mask| match &mask.op {
+            DrawOp::User { draw, .. } => Some(draw.pipeline),
+            _ => None,
+        });
         // J-7397: what the budget let draw, for the trials and the watch of the app.
         let mut user_drawn: Vec<crate::UserDrawKey> = Vec::new();
         let drawn_fills = renderer
@@ -438,7 +451,11 @@ impl FrameRecorder<'_> {
             .chain(list.fills.iter().map(|fill| (&fill.draw, fill.verdict)))
             .filter(|(_, verdict)| *verdict == crate::user_fill::FillVerdict::Draw)
             .map(|(draw, _)| draw.pipeline);
-        for key in drawn_fills.chain(drawn_layers).chain(drawn_effects) {
+        for key in drawn_fills
+            .chain(drawn_layers)
+            .chain(drawn_effects)
+            .chain(drawn_masks)
+        {
             if !user_drawn.contains(&key) {
                 user_drawn.push(key);
             }
@@ -689,8 +706,8 @@ fn capture_pass(color: &EncodePlan) -> Pass {
 /// before the submission's uploads for a snapshot (ADR-014's M4 addendum, 4). With a frame's
 /// lookup in `users` its user draws draw their shaders (the frame's budget resolved them),
 /// binding 1 the transparent image where it reads nothing else, each run of them timed apart
-/// ([`Pass::User`], the layer's draws before it [`Pass::Layer`]; J-7313); without one, their
-/// fallbacks.
+/// if the lookup's frame asks for that ([`Pass::User`], the layer's draws before it
+/// [`Pass::Layer`]; J-7313); without one, their fallbacks.
 pub(crate) fn record_offscreen<'p>(
     s: &mut Submission<'_>,
     target: &Texture,
@@ -735,14 +752,16 @@ pub(crate) fn record_offscreen<'p>(
             Some((index.expect("every sampled texture is an input"), filter))
         }
     };
+    let timed_apart = users.is_some_and(|users| users.timed_apart);
     for run in timed_runs(pass) {
         let area = px_rect(run.area);
+        let apart = timed_apart && run.timed == Pass::User;
         let render = match phase {
             Phase::Snapshot => {
                 s.render_before_uploads(Target::Image(image), run.load, area, &inputs)?
             }
             Phase::Layer | Phase::Thumbnail => {
-                if run.timed == Pass::User {
+                if apart {
                     s.mark_time(Pass::Layer.tag());
                     s.begin_exact_section();
                 }
@@ -750,7 +769,7 @@ pub(crate) fn record_offscreen<'p>(
             }
         };
         record_draws(render, run.draws, pipeline, texture)?;
-        if run.timed == Pass::User {
+        if apart {
             s.end_exact_section(Pass::User.tag());
         }
     }
@@ -851,6 +870,7 @@ fn submit(
     let of_frame = backdrops.is_some();
     let blank = if list.ops.iter().any(|op| matches!(op, DrawOp::User { .. }))
         || !list.fills.is_empty()
+        || !list.masks.is_empty()
         || of_frame
             && (renderer.fills.recorded().next().is_some() || renderer.layers_have_user_draws())
     {
@@ -873,6 +893,7 @@ fn submit(
     let frame_users = of_frame.then_some(crate::renderer::FrameUsers {
         users,
         blank: blank.as_ref(),
+        timed_apart: true,
     });
     let paths = renderer.record_prologue(&mut s, frame_users)?
         | drawn_color_paths(&list.ops)
@@ -883,6 +904,26 @@ fn submit(
     let pipelines: &Renderer = renderer;
     let pipeline = |kind, format| pipelines.pipeline(kind, format);
     let scene_format = None;
+    // The glasses' masks, timed with the scene passes, as the glasses that read them are.
+    let mask_users = crate::renderer::FrameUsers {
+        users,
+        blank: blank.as_ref(),
+        timed_apart: false,
+    };
+    for mask in &list.masks {
+        let ops = std::slice::from_ref(&mask.op);
+        record_offscreen(
+            &mut s,
+            &mask.image,
+            ops,
+            Phase::Layer,
+            Some(&mask_users),
+            |kind| pipeline(kind, scene_format),
+        )?;
+    }
+    if !list.masks.is_empty() {
+        s.mark_time(Pass::Scene.tag());
+    }
     let scene_input = |source| match source {
         Source::Scene => Some((0, Filter::Nearest)),
         Source::WarpedScene { filter } => Some((0, filter)),
@@ -1255,6 +1296,30 @@ fn users_bound<'p>(
         true
     });
     Cow::Owned(bound)
+}
+
+/// An image of `renderer`'s pool to draw a glass's mask of `size` in; `None` if the pool or the
+/// device has no room for it (warned of once: the glass then draws nothing). A lost device is
+/// an error.
+fn mask_image(
+    renderer: &mut Renderer,
+    size: Size<i32, Buffer>,
+) -> Result<Option<Texture>, RenderError> {
+    match renderer.lease_offscreen(OffscreenKind::Layer, size) {
+        Ok(image) => Ok(Some(image)),
+        Err(e @ RenderError::Gpu(GpuError::DeviceLost)) => Err(e),
+        Err(e) => {
+            static TOLD: std::sync::Once = std::sync::Once::new();
+            TOLD.call_once(|| {
+                tracing::warn!(
+                    %e,
+                    "no image for the mask a user's shader draws of a glass: the glass shows no \
+                     blur (told once)"
+                );
+            });
+            Ok(None)
+        }
+    }
 }
 
 /// The scene's transparent 1×1 texture (binding 1 of a user's shader that reads nothing

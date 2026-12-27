@@ -611,6 +611,7 @@ impl EffectOps for &mut VkFrame<'_, '_> {
         backdrop: &VkBackdrop,
         mask: PlaneTexture<'_, VkTexture>,
         effect: &MeshEffect,
+        shade: Option<&UserShade>,
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
     ) -> Result<(), VkSmithayError> {
@@ -626,7 +627,11 @@ impl EffectOps for &mut VkFrame<'_, '_> {
         }
         let source = self.plane_source(mask)?;
         let mesh = (self.space).mesh_op(source, effect, dst, damage, self.filters);
-        if let Some(op) = mesh.and_then(|op| aero::mesh_glass_draw(&backdrop.0, op)) {
+        let shade = shade.map(|shade| koke_render::ops::MaskShade {
+            pipeline: shade.pipeline,
+            values: shade.values,
+        });
+        if let Some(op) = mesh.and_then(|op| aero::mesh_glass_draw(&backdrop.0, op, shade)) {
             self.recorder.glass_drawn(&backdrop.0);
             self.record(op);
         }

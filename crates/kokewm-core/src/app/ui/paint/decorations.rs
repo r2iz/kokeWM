@@ -986,6 +986,13 @@ impl<T: Clone> UiPaint<T> {
         self.service.set_fonts(fonts);
     }
 
+    /// Whether every layout was made with its texts' own measures, for tests: none is made
+    /// again until something else changes.
+    #[cfg(all(test, feature = "gpu-tests"))]
+    pub(crate) fn texts_measured(&self) -> bool {
+        !self.remeasure && self.service.answered()
+    }
+
     /// The text worker, for tests.
     #[cfg(test)]
     pub(crate) fn service(&self) -> &TextService {

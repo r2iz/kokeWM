@@ -13,8 +13,9 @@ use koke_color::{
     SurfaceDecode, TargetGamut, Tf,
 };
 use koke_geom::{Affine2, Homography, Point, Rect, Size};
-use koke_render::ops::{BlendMode, ImageAnchor, TextureColor, UserValues};
+use koke_render::ops::{BlendMode, TextureColor, UserValues};
 use koke_render::{UserDrawKey, UserVertex};
+use koke_ui::Anchor;
 use smithay::backend::renderer::Color32F;
 use smithay::backend::renderer::element::Id;
 use smithay::backend::renderer::utils::CommitCounter;
@@ -567,13 +568,13 @@ impl Moved for BlendMode {
     }
 }
 
-impl Moved for ImageAnchor {
+impl Moved for Anchor {
     fn sample() -> Self {
-        ImageAnchor::Target
+        Anchor::Window
     }
 
     fn moved(&self) -> Vec<Self> {
-        others(self, &[ImageAnchor::Shape, ImageAnchor::Target])
+        others(self, &[Anchor::Node, Anchor::Window, Anchor::Screen])
     }
 }
 

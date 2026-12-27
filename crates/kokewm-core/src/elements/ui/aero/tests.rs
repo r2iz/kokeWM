@@ -2057,13 +2057,16 @@ fn fills_and_blends_are_their_elements() {
     }
 }
 
-/// The fills' clip rectangles of `ops`, in order.
+/// Where the fills' clips of `ops`, which lie in the units their maps map from, are drawn, in
+/// order.
 fn fill_clips(ops: &[RecordedOp]) -> Vec<(f64, f64, f64, f64)> {
     ops.iter()
         .filter_map(|op| match op {
-            RecordedOp::Fill { place, .. } => place
-                .clip
-                .map(|c| (c.left(), c.top(), c.width(), c.height())),
+            RecordedOp::Fill { place, .. } => place.clip.map(|c| {
+                let at = |x, y| place.map.map(Point::new(x, y)).expect("in front");
+                let (from, to) = (at(c.left(), c.top()), at(c.right(), c.bottom()));
+                (from.x(), from.y(), to.x() - from.x(), to.y() - from.y())
+            }),
             _ => None,
         })
         .collect()
@@ -2256,6 +2259,299 @@ fn an_image_fixed_to_the_window_or_the_screen_moves_into_the_bent_layer_with_its
                 ImageAnchor::Shape
             }
         );
+    }
+}
+
+/// The pieces of `scene` at `place` in a frame of their own.
+fn own_pieces(scene: &UiScene, place: &UiPlace) -> Vec<UiPiece<RecordingTexture>> {
+    pieces_for(&mut AeroFrame::new(OUTPUT.into(), false), scene, place)
+}
+
+/// `pieces` as an effect that maps their window by `map` at `alpha` draws them.
+fn under(
+    pieces: &[UiPiece<RecordingTexture>],
+    map: &Affine2<OutputPhysical>,
+    alpha: f32,
+) -> Vec<UiElement<RecordingRenderer>> {
+    let under = UiUnder {
+        map: &map.homography(),
+        alpha,
+        effects: rig_effects(),
+    };
+    ui_elements::<RecordingRenderer>(pieces, Some(under))
+}
+
+/// A gradient from an opaque red to a clear blue.
+fn red_to_clear() -> Fill {
+    Fill::Gradient(Gradient {
+        shape: Some(GradientShape::Linear(90.0)),
+        stops: vec![
+            Stop {
+                offset: 0.0,
+                color: Color(0xFF00_00FF),
+            },
+            Stop {
+                offset: 1.0,
+                color: Color(0x0000_FF00),
+            },
+        ],
+    })
+}
+
+/// J-12546: while an effect draws the window, a gradient fill is mapped after its node's own
+/// map and its stops fade with the window (their straight colors kept, a clear one's hue
+/// too); it is named in the effect's namespace, the same each frame, and its commit follows
+/// the map and the alpha.
+#[test]
+fn a_gradient_under_an_effect_is_mapped_and_fades_with_its_window() {
+    let bar = Style {
+        fill: Some(red_to_clear()),
+        offset: Some(koke_ui::Vec2 { x: 3.0, y: 0.0 }),
+        ..Style::default()
+    };
+    let place = place_at(window(1), 20.0, 30.0);
+    let pieces = own_pieces(&decoration(Style::default(), bar), &place);
+    let lying = ui_elements::<RecordingRenderer>(&pieces, None);
+    let map = Affine2::scaling(0.5, 0.5).then(&Affine2::translation(7.0, 9.0));
+    let mapped = under(&pieces, &map, 0.5);
+    let [UiElement::Aero(fill)] = &mapped[..] else {
+        panic!("the bar's fill alone: {mapped:?}");
+    };
+    assert_ne!(fill.id(), lying[0].id(), "named apart from the plain one");
+    let same = under(&pieces, &map, 0.5);
+    assert_eq!(fill.id(), same[0].id());
+    assert_eq!(fill.current_commit(), same[0].current_commit());
+    for (what, other) in [
+        ("its alpha", under(&pieces, &map, 0.25)),
+        ("its map", under(&pieces, &Affine2::identity(), 0.5)),
+    ] {
+        assert_eq!(fill.id(), other[0].id());
+        assert_ne!(fill.current_commit(), other[0].current_commit(), "{what}");
+    }
+
+    let frames = render(mapped, &mut RecordingRenderer::new());
+    let fills: Vec<_> = (frames[0].iter())
+        .filter_map(|op| match op {
+            RecordedOp::Fill { paint, place, .. } => Some((paint, place)),
+            _ => None,
+        })
+        .collect();
+    let [(RecordedFill::Gradient(gradient), at)] = fills[..] else {
+        panic!("one gradient: {fills:?}");
+    };
+    let own = Affine2::translation(3.0, 0.0);
+    assert_eq!(at.map, own.then(&map).homography());
+    assert_eq!(
+        gradient.stops,
+        [(0.0, [1.0, 0.0, 0.0, 0.5]), (1.0, [0.0, 0.0, 1.0, 0.0])]
+    );
+}
+
+/// J-12546: what a decoration cuts around its client (a gradient, a solid fill, the glass's
+/// tint) is still cut around it under an effect: the cuts' edges that meet lie on whole px of
+/// the output while the map scales and moves (no pixel is covered in part by two of them),
+/// and those on the box's own edge lie past it (the box covers its edge once). A map that
+/// turns the window keeps the cuts where they are in it.
+#[test]
+fn what_is_cut_around_the_client_keeps_its_cuts_under_an_effect() {
+    let around = |fill| {
+        let mut root = glass(0.0);
+        root.backdrop.as_mut().expect("a backdrop").under_client = Some(false);
+        root.fill = fill;
+        root
+    };
+    let place = place_at(window(1), 20.0, 30.0);
+    let clips = |elements| -> Vec<koke_geom::Rect<f64, OutputPhysical>> {
+        render(elements, &mut RecordingRenderer::new())[0]
+            .iter()
+            .filter_map(|op| match op {
+                RecordedOp::Fill { place, .. } | RecordedOp::Sdf { place, .. } => {
+                    Some(place.clip.expect("cut around the client"))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    for (what, fill, kinds) in [
+        ("the tint", None, 1),
+        ("a gradient and the tint", Some(red_to_clear()), 2),
+        (
+            "a solid fill and the tint",
+            Some(Fill::Solid(Color(0x2050_C080))),
+            2,
+        ),
+    ] {
+        let scene = decoration(around(fill), Style::default());
+        let (whole, client) = (place.rect(scene.outer()), place.rect(scene.client()));
+        let pieces = own_pieces(&scene, &place);
+        let lying = clips(ui_elements::<RecordingRenderer>(&pieces, None));
+        assert_eq!(lying.len(), 4 * kinds, "{what}: four sides: {lying:?}");
+
+        let map = zoomed(whole, 0.85, 0.3, 0.7);
+        // The whole px inside the mapped client: its edges' pixels, which it covers in part,
+        // are the pieces' too.
+        let hole = {
+            let at = |x: f64, y: f64| map.map(Point::new(x, y));
+            let (from, to) = (
+                at(client.left(), client.top()),
+                at(client.right(), client.bottom()),
+            );
+            let (x, y) = (from.x().ceil() as i32, from.y().ceil() as i32);
+            let (right, bottom) = (to.x().floor() as i32, to.y().floor() as i32);
+            rect(x, y, right - x, bottom - y)
+        };
+        // The window's pixels each clip shows, on the output: whole ones but at its box's edge.
+        let shown: Vec<Rectangle<i32, Physical>> = clips(under(&pieces, &map, 1.0))
+            .iter()
+            .map(|clip| {
+                let edge = |x: f64, y: f64| map.map(Point::new(x, y));
+                let (from, to) = (
+                    edge(clip.left(), clip.top()),
+                    edge(clip.right(), clip.bottom()),
+                );
+                let on_px = |v: f64, past_the_box: bool| {
+                    let near = (v - v.round()).abs() < 1e-6;
+                    assert!(near || past_the_box, "{what}: an edge at {v} of {clip:?}");
+                    v.round() as i32
+                };
+                let (x, y) = (
+                    on_px(from.x(), clip.left() < whole.left() - 1.0),
+                    on_px(from.y(), clip.top() < whole.top() - 1.0),
+                );
+                let (right, bottom) = (
+                    on_px(to.x(), clip.right() > whole.right() + 1.0),
+                    on_px(to.y(), clip.bottom() > whole.bottom() + 1.0),
+                );
+                rect(x, y, right - x, bottom - y)
+            })
+            .collect();
+        assert_eq!(shown.len(), 4 * kinds, "{what}: {shown:?}");
+        for sides in shown.chunks(4) {
+            for (i, a) in sides.iter().enumerate() {
+                assert!(!a.overlaps(hole), "{what}: {a:?} in the hole {hole:?}");
+                let twice = sides[i + 1..].iter().find(|b| a.overlaps(**b));
+                assert!(twice.is_none(), "{what}: {a:?} and {twice:?}");
+            }
+            let (left, top) = (hole.loc.x, hole.loc.y);
+            let (right, bottom) = (left + hole.size.w, top + hole.size.h);
+            for (x, y) in [
+                (left - 1, top + 9),
+                (right, top + 9),
+                (left + 9, top - 1),
+                (left + 9, bottom),
+            ] {
+                let beside = sides.iter().any(|s| s.overlaps(rect(x, y, 1, 1)));
+                assert!(
+                    beside,
+                    "{what}: ({x}, {y}) beside the hole {hole:?}: {sides:?}"
+                );
+            }
+        }
+
+        let turned = Affine2::rotation(0.4).about(Point::new(100.0, 90.0));
+        for clip in clips(under(&pieces, &turned, 1.0)) {
+            let within = client.grown(-1.0).expect("the client's inside");
+            assert!(
+                clip.intersection(&within).is_none_or(|r| r.is_empty()),
+                "{what}: {clip:?} is around the client {client:?}"
+            );
+        }
+    }
+}
+
+/// J-12546: under an effect an image fixed to the node or the window goes with the window
+/// (its copy where the map has it, or in the node's units while the window is turned), one
+/// fixed to the screen stays where the screen has it; each fades with the window.
+#[test]
+fn images_under_an_effect_go_with_the_window_or_stay_on_the_screen() {
+    use koke_render::ops::ImageAnchor;
+    let place = place_at(window(1), 20.0, 30.0);
+    let grown = Affine2::scaling(2.0, 2.0).then(&Affine2::translation(-30.0, -50.0));
+    let turned = Affine2::rotation(0.3).about(Point::new(100.0, 90.0));
+    let upside_down = Affine2::rotation(std::f64::consts::PI).about(Point::new(100.0, 90.0));
+    for (anchor, lies_in, grown_in) in [
+        (
+            koke_ui::Anchor::Node,
+            ImageAnchor::Shape,
+            ImageAnchor::Shape,
+        ),
+        (
+            koke_ui::Anchor::Window,
+            ImageAnchor::Target,
+            ImageAnchor::Target,
+        ),
+        (
+            koke_ui::Anchor::Screen,
+            ImageAnchor::Target,
+            ImageAnchor::Target,
+        ),
+    ] {
+        let bar = Style {
+            fill: Some(Fill::Image(ImageFill {
+                image_key: vec![4],
+                anchor: Some(anchor),
+                fit: Some(koke_ui::Fit::Stretch),
+                opacity: None,
+            })),
+            offset: Some(koke_ui::Vec2 { x: 3.0, y: 0.0 }),
+            ..Style::default()
+        };
+        let pieces = {
+            let mut draw = AeroDraw::new(Some(AeroFrame::new(OUTPUT.into(), true)));
+            let scene = decoration(Style::default(), bar);
+            let mut ids = UiElementIds::default();
+            scene_pieces(
+                &scene,
+                &place,
+                &mut draw,
+                &mut ids,
+                &mut UiOps::per_frame(),
+                false,
+            )
+        };
+        let copies = |elements| {
+            let ops = render(elements, &mut RecordingRenderer::new());
+            let tints: Vec<[f32; 4]> = (ops[0].iter())
+                .filter_map(|op| match op {
+                    RecordedOp::Fill {
+                        paint: RecordedFill::Image { tint, .. },
+                        ..
+                    } => Some(*tint),
+                    _ => None,
+                })
+                .collect();
+            (fill_copies(&ops[0]), tints)
+        };
+        let (lying, tints) = copies(ui_elements::<RecordingRenderer>(&pieces, None));
+        let [(at_rest, (x, y, w, h))] = lying[..] else {
+            panic!("{anchor:?}: one image fill: {lying:?}");
+        };
+        assert_eq!(
+            (at_rest, &tints[..]),
+            (lies_in, &[[1.0; 4]][..]),
+            "{anchor:?}"
+        );
+
+        let goes = matches!(anchor, koke_ui::Anchor::Window);
+        let expected = if goes {
+            (2.0 * x - 30.0, 2.0 * y - 50.0, 2.0 * w, 2.0 * h)
+        } else {
+            (x, y, w, h)
+        };
+        let (copy, tints) = copies(under(&pieces, &grown, 0.5));
+        assert_eq!(copy, [(grown_in, expected)], "{anchor:?}: grown");
+        assert_eq!(tints, [[0.5; 4]], "{anchor:?}: faded");
+
+        // The node lies 3 px right of its own units.
+        let expected = if goes {
+            (ImageAnchor::Shape, (x - 3.0, y, w, h))
+        } else {
+            (lies_in, (x, y, w, h))
+        };
+        for (what, map) in [("turned", &turned), ("half a turn", &upside_down)] {
+            let (copy, _) = copies(under(&pieces, map, 1.0));
+            assert_eq!(copy, [expected], "{anchor:?}: {what}");
+        }
     }
 }
 

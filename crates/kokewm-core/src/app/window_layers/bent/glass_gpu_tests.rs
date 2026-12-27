@@ -8,8 +8,8 @@
 //! top, and outside the mesh the edge stays sharp. Where the client is opaque nothing is
 //! blurred under it, and an output whose glasses fell back to the tint draws the tint alone.
 //! The blur reads what lies behind the window, never the window's own content, and keeps on
-//! outputs of fractional scale and on HDR outputs. While a user's shader draws the mesh, the
-//! window has no glass mask and nothing blurs under it (Q29).
+//! outputs of fractional scale and on HDR outputs. Where a user's shader draws the mesh, it
+//! draws the glass's mask too: the blur shows where it keeps the window alone.
 
 use std::time::Duration;
 
@@ -322,6 +322,88 @@ fn a_glass_window_squeezed_by_squeezimize_keeps_its_blur_on_the_gpu() {
     finish(gpu, client);
 }
 
+/// Gives glass window `id` a clear glass (its blur alone, no tint: nothing of it is drawn in
+/// the bent layer) in place of [`glass_scene`]'s tinted one.
+fn clear_glass(gpu: &mut GpuFixture, id: WindowId) {
+    let revision = crate::app::effects::glass_tests::tinted_glass_decoration(
+        (CLIENT.0 as u32, CLIENT.1 as u32),
+        6.0,
+        koke_ui::Color(0),
+        None,
+        None,
+    );
+    gpu.fixture()
+        .state_mut()
+        .ui_paint
+        .published(id, Some(UiShows::Decoration(revision)));
+}
+
+/// A clear glass draws nothing in the bent layer (it has no tint), but its blur is bent with the
+/// window all the same: under its bar and under its client the edge behind it is blurred while
+/// the window wobbles and while it squeezes, and sharp outside the mesh.
+#[test]
+fn a_clear_glass_keeps_its_blur_around_the_client_while_bent_on_the_gpu() {
+    use crate::app::effects::declared::default_package;
+    use crate::fx::Trigger;
+    let name = "a_clear_glass_keeps_its_blur_around_the_client_while_bent_on_the_gpu";
+    let mut gpu = GpuFixture::new(name);
+    let (client, id, rest) = glass_scene(&mut gpu, false);
+    clear_glass(&mut gpu, id);
+    at_rest(&mut gpu);
+    let blurred = |gpu: &mut GpuFixture, what: &str| {
+        let image = gpu.read_output();
+        for (row, part) in [(BAR_ROW, "the bar"), (CLIENT_ROW, "the client")] {
+            let contrast = edge_contrast(&image, row);
+            assert!(
+                contrast < BLURRED,
+                "{what}: the edge under {part} is blurred: {contrast:#x} {:?} {:?}",
+                image.rgba(EDGE - 1, row),
+                image.rgba(EDGE, row)
+            );
+        }
+        let outside = edge_contrast(&image, OUTSIDE_ROW);
+        assert!(outside > SHARP, "{what}: sharp outside: {outside:#x}");
+    };
+    let start = fling_declared(&mut gpu, id, rest);
+    for ms in [30, 60, 120] {
+        let scene = gpu.present_prepared_at(after(start, ms));
+        assert!(
+            scene.windows.iter().any(|w| w.visual.is_some()),
+            "{ms} ms: bent"
+        );
+        blurred(&mut gpu, &format!("wobbling at {ms} ms"));
+    }
+    finish(gpu, client);
+
+    let mut gpu = GpuFixture::new(&format!("{name}-squeezed"));
+    let (client, id, _) = glass_scene(&mut gpu, false);
+    clear_glass(&mut gpu, id);
+    at_rest(&mut gpu);
+    let start = MonotonicClock.now();
+    let spec = TransitionSpec {
+        effect: EffectKind::Squeezimize,
+        duration: Duration::from_millis(500),
+        curve: Curve::wf_sigmoid(),
+        params: Some(EffectParams::Squeezimize {
+            target: Some(rect(100.0, 160.0, 0.0, 0.0)),
+        }),
+    };
+    let state = gpu.fixture().state_mut();
+    state.hold_the_default_package();
+    let choice = default_package::choice(state, id, Trigger::Minimize, false, &spec);
+    state.bypass_trial_markers();
+    state.fx_mut().hide(id, &choice, start);
+    for ms in [40, 80] {
+        let scene = gpu.present_prepared_at(after(start, ms));
+        assert!(
+            scene.windows.iter().any(|w| w.visual.is_some()),
+            "{ms} ms: squeezed"
+        );
+        blurred(&mut gpu, &format!("squeezing at {ms} ms"));
+    }
+    finish(gpu, client);
+}
+
 /// C-45 while bent: under a client whose opaque region covers it nothing is blurred (the
 /// edge shows through its transparent pixels sharp, under the tint), while the glass's bar
 /// still blurs.
@@ -504,60 +586,110 @@ fn a_glass_window_bent_on_an_hdr_output_keeps_its_blur_on_the_gpu() {
     finish(gpu, client);
 }
 
-/// Q29 (judgment-log 125.2: J-8312, J-8318): while a user's shader draws the bent glass
-/// window's mesh (set by hand on the scene before it is prepared, where the app resolves it),
-/// the window gets its bent layer but no glass mask, and nothing blurs under it: the edge
-/// under its bar and its client is the raw edge under the tint. The frame's lookup holds no
-/// pipeline of the stand-in shader, so koke-render draws the layer on the built-in mesh in its
-/// place (J-8314). A frame of the same fling without the shader has the mask.
-#[test]
-fn a_glass_window_whose_mesh_a_users_shader_draws_has_no_mask_and_no_blur_on_the_gpu() {
-    let name = "a_glass_window_whose_mesh_a_users_shader_draws_has_no_mask_and_no_blur_on_the_gpu";
-    let mut gpu = GpuFixture::new(name);
-    let (client, id, rest) = glass_scene(&mut gpu, false);
-    at_rest(&mut gpu);
-    let start = fling_declared(&mut gpu, id, rest);
-    let bent_ui = |scene: &crate::elements::scene::SceneSnapshot| {
-        scene
-            .windows
-            .iter()
-            .filter(|w| w.visual.is_some())
-            .find_map(|w| w.decoration.as_ref())
-            .map(|d| d.ui.clone())
-            .expect("the bent window's UI decoration")
-    };
-    let plain = gpu.present_prepared_at(after(start, 30));
-    let ui = bent_ui(&plain);
-    assert!(
-        ui.bent.is_some() && !ui.bent_glasses.is_empty(),
-        "without the shader: its layer and its glass's mask"
-    );
-
-    let mesh = koke_render::UserVertex::Mesh;
-    let look = crate::fx::ShaderLook {
-        key: [9; 32],
-        effect: 1,
-        values: Vec::new(),
-        time: 0.25,
-        second: None,
-        drawn: Some(crate::fx::ShaderDrawn {
-            pipeline: koke_render::UserDrawKey {
-                shader: [9; 32],
-                vertex: mesh,
-            },
-            values: koke_render::ops::UserValues::packed(&[], &[], mesh).expect("no values"),
-        }),
-    };
-    let shaded = gpu.prepared_scene_with(after(start, 60), |scene| {
+/// Output `gpu`'s frame of target `at` in which the user's shader of `look` draws the bent
+/// windows' meshes (set by hand on the scene before it is prepared, where the app resolves it).
+fn shaded_frame(gpu: &mut GpuFixture, at: MonoTime, look: &crate::fx::ShaderLook) -> Image8 {
+    let scene = gpu.prepared_scene_with(at, |scene| {
         for visual in scene.windows.iter_mut().filter_map(|w| w.visual.as_mut()) {
             visual.shader = Some(look.clone());
         }
     });
-    let ui = bent_ui(&shaded);
-    assert!(ui.bent.is_some(), "its bent layer");
-    assert!(ui.bent_glasses.is_empty(), "no glass mask");
-    assert!(gpu.present_scene(&shaded), "a frame committed");
-    let image = gpu.read_output();
+    assert!(gpu.present_scene(&scene), "a frame committed");
+    gpu.read_output()
+}
+
+/// A window bent by an effect whose user's shader draws it (a policy's `WindowMesh`) keeps the
+/// blur of its glass where the shader keeps the window, and leaves none where the shader makes
+/// the window clear: by the place in the window, by its values alone (nothing moves between the
+/// first two frames), and by the window's own colors.
+#[test]
+fn a_glass_window_a_users_shader_draws_keeps_its_blur_where_it_is_kept_on_the_gpu() {
+    use crate::testkit::user_shaders::{cutting, install};
+    let name = "a_glass_window_a_users_shader_draws_keeps_its_blur_where_it_is_kept_on_the_gpu";
+    let mut gpu = GpuFixture::new(name);
+    let (client, id, rest) = glass_scene(&mut gpu, false);
+    install(&mut gpu);
+    at_rest(&mut gpu);
+    let start = fling_declared(&mut gpu, id, rest);
+    let rows = [(BAR_ROW, "the bar"), (CLIENT_ROW, "the client")];
+
+    let image = shaded_frame(&mut gpu, after(start, 60), &cutting(1.0, 1.0, 0.0));
+    for (row, what) in rows {
+        let contrast = edge_contrast(&image, row);
+        assert!(
+            contrast < BLURRED,
+            "kept whole: the edge under {what} is blurred: {contrast:#x} {:?} {:?}",
+            image.rgba(EDGE - 1, row),
+            image.rgba(EDGE, row)
+        );
+    }
+    let [r, _, b, _] = image.rgba(80, CLIENT_ROW);
+    assert!(r < 0xC8 && b > 0x30, "the tint on top: {r:#x} {b:#x}");
+    let outside = edge_contrast(&image, OUTSIDE_ROW);
+    assert!(outside > SHARP, "sharp outside: {outside:#x}");
+
+    // The window, 92 px wide, starts between its rest at 54 and 64, where it was let go: a
+    // quarter of it ends between 77 and 87.
+    let raw = |image: &Image8, xs: &[u32], what: &str| {
+        for (row, part) in rows {
+            for &x in xs {
+                assert_eq!(
+                    image.rgba(x, row),
+                    image.rgba(x, OUTSIDE_ROW),
+                    "{what}: nothing of the window or its glass at {x} under {part}"
+                );
+            }
+        }
+    };
+    let image = shaded_frame(&mut gpu, after(start, 60), &cutting(0.25, 1.0, 0.0));
+    raw(&image, &[EDGE - 8, EDGE - 1, EDGE, EDGE + 20], "cut");
+    let [r, ..] = image.rgba(70, CLIENT_ROW);
+    assert!(r < 0xC8, "the tint left of the cut: {r:#x}");
+
+    // The glass's tint and the transparent client are all darker than that.
+    let image = shaded_frame(&mut gpu, after(start, 61), &cutting(1.0, 1.0, 0.5));
+    raw(&image, &[70, EDGE - 1, EDGE, EDGE + 20], "cleared by color");
+    finish(gpu, client);
+}
+
+/// A user's shader may let an opaque client be seen through: what shows of the desktop there is
+/// blurred as under the rest of the window (without a shader nothing is under what surely
+/// covers it).
+#[test]
+fn a_shader_that_makes_an_opaque_client_translucent_shows_the_blur_under_it_on_the_gpu() {
+    use crate::testkit::user_shaders::{cutting, install};
+    let name = "a_shader_that_makes_an_opaque_client_translucent_shows_the_blur_under_it";
+    let mut gpu = GpuFixture::new(name);
+    let (width, height) = CLIENT;
+    let white = ShmContents::White { width, height };
+    let (client, id, rest) = glass_scene_of(&mut gpu, koke_geom::Scale120::ONE, white, true);
+    install(&mut gpu);
+    at_rest(&mut gpu);
+    let start = fling_declared(&mut gpu, id, rest);
+    let image = shaded_frame(&mut gpu, after(start, 60), &cutting(1.0, 0.5, 0.0));
+    // Half of the edge shows through the client, and half of that is the blur's.
+    let under = edge_contrast(&image, CLIENT_ROW);
+    assert!(under < SHARP, "the edge under the client: {under:#x}");
+    let [r, g, b, _] = image.rgba(80, CLIENT_ROW);
+    assert!(
+        r.min(g).min(b) > 0x80,
+        "half the white client: {r:#x} {g:#x} {b:#x}"
+    );
+    finish(gpu, client);
+}
+
+/// A user's shader whose pipeline the frame does not find draws neither the window nor its
+/// glass's mask: koke-render draws the layer on the built-in mesh in its place (J-8314), the
+/// tint in it, and no blur under it.
+#[test]
+fn a_glass_window_whose_shader_has_no_pipeline_draws_its_tint_alone_on_the_gpu() {
+    let name = "a_glass_window_whose_shader_has_no_pipeline_draws_its_tint_alone_on_the_gpu";
+    let mut gpu = GpuFixture::new(name);
+    let (client, id, rest) = glass_scene(&mut gpu, false);
+    at_rest(&mut gpu);
+    let start = fling_declared(&mut gpu, id, rest);
+    let look = crate::testkit::user_shaders::cutting(1.0, 1.0, 0.0);
+    let image = shaded_frame(&mut gpu, after(start, 60), &look);
     for (row, what) in [(BAR_ROW, "the bar"), (CLIENT_ROW, "the client")] {
         let contrast = edge_contrast(&image, row);
         assert!(
@@ -643,6 +775,11 @@ fn a_bent_windows_subsurface_at_a_negative_half_pixel_lies_in_its_glass_hole_on_
     let size = state.windows().rect(id).expect("a frame").size();
     let rest = rect(REST.0 / k, REST.1 / k, size.w(), size.h());
     state.apply_effect(Effect::Wm(WmOp::Place(id, rest)));
+    // The client's own box: without it the window's geometry grows with the subsurface, and the
+    // place below, of the size it had, is a resize that waits for the client.
+    client
+        .set_window_geometry(toplevel, [0, 0, 53, 40])
+        .expect("a geometry");
     let sub = client
         .create_subsurface(toplevel, (-3, 10))
         .expect("a subsurface");

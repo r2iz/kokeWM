@@ -178,7 +178,7 @@ pub(crate) fn resolve_user_draws<T>(
 /// of its grid in each damage rectangle, a cell as often as it may shade a pixel, so that a
 /// mesh folded over itself counts each layer of its fold (CX15-2). None for one that draws
 /// nothing.
-fn drawn_area(
+pub(super) fn drawn_area(
     surface: &UserSurface,
     damage: &[Rect<i32, Framebuffer>],
     scene: Rect<i32, Framebuffer>,

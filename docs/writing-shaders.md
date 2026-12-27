@@ -21,7 +21,12 @@ kokeWM は最初の検証時に一度だけ両ツールを検索し、以降は�
 
 頂点シェーダには組み込みの `plane.vert` または `mesh.vert` を使います。フラグメントシェーダはどの種類でも location 0 の `v_local` を受け取り、location 0 にアルファ乗算済みの色を `vec4` で出力します。
 
-`WindowMesh` の使用中は、ウィンドウ装飾のガラスぼかしを背後に描画しません。ガラスの色（tint）は binding 0 のレイヤーに含まれるので、シェーダで透明にした部分には何も残りません。カスタムシェーダを使わず組み込みのメッシュで描画するフレームでは、通常どおりぼかしがかかります。
+`WindowMesh` のシェーダは、ウィンドウ装飾のガラスがどこに見えるかも決めます。kokeWM はガラスごとに、ガラスの形に切り抜いた不透明な画像を用意し、ウィンドウと同じメッシュ、同じ値でシェーダに描かせます。その出力のアルファに応じて、背後のぼかしが見えます。シェーダで透明にした部分にはぼかしも残りません。
+
+- ガラスのあるウィンドウでは、シェーダをガラスの数だけ余分に実行します。[フレームごとの上限](#フレームごとの描画上限)に達するとぼかしを省き、ガラスの色（tint）だけを描きます。
+- ガラスの画像の色は binding 0 のウィンドウと同じですが、アルファは形の内側で常に 1 です。残す部分は位置、パラメータ、色で決めてください。アルファで決めると、半透明のガラスの部分だけ結果が変わります。
+- ガラスの画像を描くときの `gl_FragCoord` は、出力の画素の位置と一致しません。模様は `koke_uv(v_local)` のようなウィンドウ内の位置から作ってください。
+- `WindowPlane` のシェーダで描く間は、ガラスをぼかさず色だけを描きます。
 
 ## 2. SDK でシェーダを指定する
 
@@ -61,6 +66,39 @@ var policy = new PolicyBuilder(context)
     .Effects(new Sway(wave) { Shader = new EffectShader(wave, 6f) })
     .Build();
 ```
+
+### 閉じるときに変形させる
+
+`EffectKinds.Close` のエフェクトは、閉じたウィンドウの最後の画像を描画します。画像にはウィンドウの内容、装飾、影が 1 枚にまとまっています。`Squeeze` を指定すると、開くときや最小化するときと同じように画像全体が変形し、装飾のガラスも変形に合わせて背後をぼかします。
+
+```csharp
+using Koke.Policy.Sdk;
+using Koke.Policy.Sdk.Decorations;
+using Koke.Policy.Sdk.Effects;
+
+sealed class SqueezeAway : WindowEffect
+{
+    public SqueezeAway() : base(EffectKinds.Close) => Input = EffectInput.Snapshot;
+
+    protected override EffectSpec Build(EffectContext e)
+    {
+        var squeeze = new EffectValue(EffectProp.Squeeze, 0.0, 1.0);
+        return new EffectSpec
+        {
+            Values = { squeeze },
+            Animation = EffectMotion.FromTrigger(Animation.Timed(300)),
+            Squeeze = Sym.Clamp(squeeze.Current, 0.0, 1.0), // 出力の下端の中央へ縮む
+        };
+    }
+}
+```
+
+`.Effects(new SqueezeAway())` で登録し、`.Animate(AnimationTrigger.Close, Transition.Fade(...) with { UserEffect = new EffectId(1) })` のように閉じるときの規則から番号で指定します。
+
+- 自作のエフェクトでは `Rotation` と、`WindowPlane` / `WindowMesh` のシェーダも閉じるときに使えます。シェーダは装飾と影を含む画像全体を 1 回で描きます。画像は影の届く範囲まで含むため、`koke_uv` が指す範囲は表示中のウィンドウより広いことがあります。
+- `WindowMesh` のシェーダを使うには、エフェクトが `Squeeze` を出力する必要があります。縮めずにシェーダだけを使う場合は `Squeeze = 1e-6` のような小さい値を指定します。
+- 色変換が必要なウィンドウと、装飾をまとめた画像を確保できなかった角丸のウィンドウでは、シェーダを使わずに変形だけを適用します。シェーダは色変換と角丸を再現できないためです。
+- 変形には最小化の squeezimize と同じ描画経路を使います。squeezimize が試用や GPU 時間の監視で止まっている間は、規則の `UserEffect` 以外の部分（上の例ではフェード）で閉じます。
 
 ### GLSL の配置とコンパイルのタイミング
 
@@ -305,7 +343,7 @@ GPU がそのフレームの処理を終えて画面に表示してから 10 秒
 
 ### GPU 時間の監視
 
-出力ごとにカスタムシェーダを使ったフレームの GPU 時間 `PassTimes.user` を監視します。直近 2 秒間に対象が 24 フレーム以上あり、その半数以上で基準値 2 ms の 2 倍を超えると、対象フレームで使ったシェーダをセッション中は無効にします。
+出力ごとにカスタムシェーダを使ったフレームの GPU 時間 `PassTimes.user` を監視します。直近 2 秒間に対象が 24 フレーム以上あり、その半数以上で基準値 2 ms の 2 倍を超えると、対象フレームで使ったシェーダをセッション中は無効にします。`WindowMesh` のシェーダがガラスの画像を描く時間は、ここには含まれず `PassTimes.scene` に入ります。
 
 ログには WARN が 1 回出ます。新たに開始するエフェクトには `Fallback` を使い、実行中のエフェクトは組み込みシェーダで続けます。設定の再読み込みか `kokectl effects reset` で再び有効にできます。
 

@@ -117,9 +117,15 @@ impl VisualState {
         self.drawn == self.rest
             && self.alpha == 1.0
             && self.in_place == 1.0
-            && self.mesh.is_none()
-            && self.squeeze.is_none()
             && self.crossfade.is_none()
+            && self.is_upright()
+    }
+
+    /// Whether the window is moved, scaled and faded at most: on no mesh, neither turned nor
+    /// tilted, drawn by no user's shader.
+    pub(crate) fn is_upright(&self) -> bool {
+        self.mesh.is_none()
+            && self.squeeze.is_none()
             && self.rotation == 0.0
             && self.tilt.is_flat()
             && self.shader.is_none()

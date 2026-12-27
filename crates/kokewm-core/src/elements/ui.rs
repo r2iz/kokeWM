@@ -26,9 +26,9 @@
 //! | Piece | Where it lies | Under an effect (fx's map, alpha) | In a bent layer (moved by whole px) |
 //! |---|---|---|---|
 //! | a shape, a plane | there | mapped with the window, faded | moved |
-//! | a glass's tint | clipped to the glass's pieces | whole, mapped | moved, clipped (the plain tint) |
+//! | a glass's tint | clipped to the glass's pieces | mapped with its clip; whole if its glass was made mapped for this map | moved, clipped (the plain tint) |
 //! | a glass | blurs what is under it | blurs what is under it where fx draws it, if it was made mapped for this map (judgment-log 136: scaled and moved, at its alpha); else left out (made where it lies, it reads the unmapped output) | left out (a layer has no backdrop) |
-//! | a gradient or image fill | there | left out (its line and copy are the output's) | moved |
+//! | a gradient or image fill | there | mapped with the window, faded (an image fixed to the screen stays there under it) | moved |
 //! | a blend | mixes with what is under it | its piece mapped, mixed | its piece moved, mixed with the layer |
 //!
 //! Element ids are `(window, node, part, piece)`, stable across revisions ([`UiElementIds`]);
@@ -219,8 +219,8 @@ pub(crate) enum UiPiece<T> {
         shape: SdfShape,
         /// Its item's map on the output.
         map: Affine2<OutputPhysical>,
-        /// Where on the output it is drawn, if not all of it (a glass's tint on one of its
-        /// pieces; under an effect it is drawn whole).
+        /// Where on the output it is drawn, if not all of it (a glass's tint, or a fill around
+        /// the client, on one of its pieces; an effect maps it with the shape).
         clip: Option<Box<Rect<f64, OutputPhysical>>>,
         /// It covers all of its area with an opaque color, where it lies (an opaque fill
         /// with square corners).
@@ -243,8 +243,7 @@ pub(crate) enum UiPiece<T> {
     /// Aero's: a backdrop's glass (where it lies, or under the map of fx's it was made mapped
     /// for: judgment-log 136; under another effect it is left out).
     Glass(Box<aero::GlassElement>),
-    /// Aero's: a gradient or an image fill (where it lies only; under an effect it is left
-    /// out).
+    /// Aero's: a gradient or an image fill.
     Fill(Box<aero::FillElement<T>>),
     /// Aero's: another piece mixed by a blend other than normal.
     Blended {
@@ -494,12 +493,14 @@ where
                     *shape,
                     clip.as_deref().copied(),
                 ),
-                Drawn::Under(under) => (
-                    under.effects.id(id),
-                    map.homography().then(under.map),
-                    faded(*shape, under.alpha),
-                    None,
-                ),
+                Drawn::Under(under) => {
+                    let map = map.homography().then(under.map);
+                    let clip = match clip.as_deref() {
+                        Some(clip) => Some(mapped_clip(shape, clip, &map)?),
+                        None => None,
+                    };
+                    (under.effects.id(id), map, faded(*shape, under.alpha), clip)
+                }
                 // The shape and its clip moved, its own map taken along (a clip is where the
                 // shape is drawn on the output: it moves as the shape does).
                 Drawn::Moved(by) => (
@@ -570,12 +571,27 @@ where
         }
         UiPiece::Fill(fill) => match drawn {
             Drawn::Lying => Some(aero::AeroElement::Fill((**fill).clone()).into()),
-            Drawn::Under(_) => None,
+            Drawn::Under(under) => fill
+                .under(&under)
+                .map(|fill| aero::AeroElement::Fill(fill).into()),
             Drawn::Moved(by) => Some(aero::AeroElement::Fill(fill.moved(by)).into()),
         },
         UiPiece::Blended { blend, inner } => {
             piece_element(inner, drawn).map(|inner| aero::BlendedElement::new(*blend, inner).into())
         }
+    }
+}
+
+/// The clip of `shape` when `map` draws it: a box's piece where the mapped box is drawn on it
+/// ([`aero::mapped_piece`]; `None` if nothing is left of it), another shape's clip as it is.
+fn mapped_clip(
+    shape: &SdfShape,
+    clip: &Rect<f64, OutputPhysical>,
+    map: &Homography<OutputPhysical, OutputPhysical>,
+) -> Option<Rect<f64, OutputPhysical>> {
+    match shape {
+        SdfShape::Fill { area, .. } => aero::mapped_piece(clip, &area.rect, map),
+        _ => Some(*clip),
     }
 }
 
