@@ -35,6 +35,13 @@ pub(crate) struct Turn {
     last: Point<f64, GlobalLogical>,
 }
 
+impl Turn {
+    /// Whether it turns window `id`.
+    pub(super) fn is_of(&self, id: WindowId) -> bool {
+        self.window == id
+    }
+}
+
 /// The rotation of a window whose frame rests at `rest` and is turned by `rotation`, after
 /// the pointer went from `from` to `to`: turned on by the angle the pointer swept about the
 /// frame's middle (clockwise positive), or straight within [`RESET_RADIUS`] of the middle.
@@ -205,7 +212,7 @@ mod l2_tests {
     use crate::config::ModContext;
     use crate::fx::Tilt;
     use crate::input::binding::ModKey;
-    use crate::testkit::client::{SeatEvent, ShmContents, TestClient};
+    use crate::testkit::client::{ClientToplevel, SeatEvent, ShmContents, TestClient};
     use crate::testkit::fixture::Fixture;
     use crate::testkit::input_codes::{
         BTN_LEFT, BTN_RIGHT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_R,
@@ -220,7 +227,15 @@ mod l2_tests {
 
     /// A fixture with a window of `client` at (100, 100), 200x100 (its middle at (200, 150)).
     fn window_at_100(fixture: &mut Fixture, client: &mut TestClient) -> WindowId {
-        fixture
+        toplevel_at_100(fixture, client).1
+    }
+
+    /// [`window_at_100`], with its client's toplevel.
+    fn toplevel_at_100(
+        fixture: &mut Fixture,
+        client: &mut TestClient,
+    ) -> (ClientToplevel, WindowId) {
+        let toplevel = fixture
             .map_toplevel_with(
                 client,
                 ShmContents::White {
@@ -237,7 +252,7 @@ mod l2_tests {
         )));
         fixture.roundtrip(client).expect("a roundtrip");
         client.take_seat_events();
-        id
+        (toplevel, id)
     }
 
     fn rotation(fixture: &mut Fixture, id: WindowId) -> f64 {
@@ -682,6 +697,58 @@ mod l2_tests {
         assert_eq!(rotation(&mut fixture, id), 0.0, "pressed on no window");
         fixture.key(KEY_LEFTMETA, false);
         fixture.key(KEY_LEFTCTRL, false);
+    }
+
+    /// A window that its client unmaps from under the drag that turns it: the rest of that drag
+    /// turns neither what is gone nor the window's next mapping, which is straight, wherever the
+    /// pointer goes before and after it. The next drag turns that one.
+    #[test]
+    fn a_window_unmapped_as_it_is_turned_maps_again_straight() {
+        let straight = (0.0, Tilt::default());
+        for modifier in [KEY_LEFTCTRL, KEY_LEFTSHIFT] {
+            for moves_between in [true, false] {
+                let what = format!("modifier {modifier}, moves between: {moves_between}");
+                let mut fixture = Fixture::new().expect("a fixture");
+                let mut client = fixture.connect().expect("a client");
+                let (toplevel, id) = toplevel_at_100(&mut fixture, &mut client);
+                let turn = |fixture: &mut Fixture| (rotation(fixture, id), tilt(fixture, id));
+                fixture.pointer_at(290.0, 150.0);
+                fixture.key(KEY_LEFTMETA, true);
+                fixture.key(modifier, true);
+                fixture.button(BTN_RIGHT, true);
+                fixture.pointer_at(250.0, 200.0);
+                assert_ne!(turn(&mut fixture), straight, "{what}: the premise");
+
+                client.unmap(toplevel).expect("unmapped");
+                fixture.roundtrip(&mut client).expect("a roundtrip");
+                assert!(!fixture.state().windows().is_mapped(id), "{what}");
+                if moves_between {
+                    fixture.pointer_at(210.0, 240.0);
+                    assert_eq!(turn(&mut fixture), straight, "{what}: while it is gone");
+                }
+                let contents = ShmContents::White {
+                    width: 200,
+                    height: 100,
+                };
+                client
+                    .ack_configure_and_attach_shm(toplevel, contents)
+                    .expect("mapped again");
+                fixture.roundtrip(&mut client).expect("a roundtrip");
+                assert!(fixture.state().windows().is_mapped(id), "{what}");
+                fixture.pointer_at(110.0, 170.0);
+                assert_eq!(turn(&mut fixture), straight, "{what}: the drag goes on");
+                fixture.button(BTN_RIGHT, false);
+
+                let frame = fixture.state().windows().rect(id).expect("its frame");
+                fixture.pointer_at(frame.right() - 5.0, frame.top() + 40.0);
+                fixture.button(BTN_RIGHT, true);
+                fixture.pointer_by(-20.0, 60.0);
+                fixture.button(BTN_RIGHT, false);
+                assert_ne!(turn(&mut fixture), straight, "{what}: a drag of its own");
+                fixture.key(modifier, false);
+                fixture.key(KEY_LEFTMETA, false);
+            }
+        }
     }
 
     #[test]

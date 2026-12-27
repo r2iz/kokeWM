@@ -146,6 +146,21 @@ impl Drag {
         })
     }
 
+    /// The same drag of a window that is turned no more, the pointer at `at`: it goes on from the
+    /// size it takes the window to there, the edges it keeps where they were.
+    pub(crate) fn straightened(&self, at: Point<f64, GlobalLogical>) -> Self {
+        if self.interaction == Interaction::Move || self.turn == WindowTurn::default() {
+            return *self;
+        }
+        let size = self.rect_at(at).unwrap_or(self.start).size();
+        let upright = Self {
+            turn: WindowTurn::default(),
+            ..*self
+        };
+        let start = Rect::new(upright.origin_for(size), size).unwrap_or(self.start);
+        upright.rebased(start, at)
+    }
+
     /// Where the window goes with the pointer at `at`: a move takes it the pointer's way
     /// from the start; a resize moves its edges that way, to a size of whole logical pixels
     /// within its limits and at least 1 × 1. Skip motion with no stable projection.

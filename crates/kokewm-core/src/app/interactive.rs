@@ -609,6 +609,19 @@ impl State {
         }
     }
 
+    /// Window `id` unmapped or went, and is turned no more: a resize of it, held or waiting for
+    /// its client, goes on along the axes its next mapping has.
+    pub(super) fn straighten_unmapped_resize(&mut self, id: WindowId) {
+        if let Some(Dragging { drag, pointer, .. }) =
+            self.interactive.drag.as_mut().filter(|d| d.window == id)
+        {
+            *drag = drag.straightened(*pointer);
+        }
+        if let Some(Anchor { drag, .. }) = self.interactive.anchors.get_mut(&id) {
+            *drag = drag.straightened(drag.pointer());
+        }
+    }
+
     /// Places window `id`, which a resize may still place, as its client took the size of
     /// its latest commit (whose acked configure is `acked`).
     pub(super) fn anchor_resized(&mut self, id: WindowId, acked: Option<Serial>) {
