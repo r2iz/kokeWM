@@ -430,7 +430,7 @@ fn decide_keeps_the_primary_plane_off_without_a_tried_primary_candidate() {
         framebuffer_effect: false,
         post_pass: false,
         cursor: crate::output::planes::CursorFacts::Hidden,
-        cursor_decoration: false,
+        cursor_decoration: None,
         primary_candidate,
         overlay_candidates,
     };

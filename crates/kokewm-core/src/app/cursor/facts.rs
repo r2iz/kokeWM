@@ -3,7 +3,7 @@
 //! facts of the cursor an output's next frame shows, from its scene snapshot. Whether the
 //! cursor is offered to the cursor plane is the plane policy's (`output::planes`); the
 //! cursor's element offers it (`elements::cursor`). A cursor of the policy's that replaces
-//! the plain one is `CursorFacts::Decorated` (m6-plan 4.8, [`scene_cursor_facts`]).
+//! the plain one is `CursorFacts::Policy` (m6-plan 4.8, [`scene_cursor_facts`]).
 use koke_color::{ScanoutBlock, ScanoutEligibility};
 use koke_geom::{OutputPhysical, Scale120, Size};
 use smithay::backend::allocator::Buffer as _;
@@ -18,7 +18,7 @@ use smithay::wayland::compositor::{
 use smithay::wayland::{dmabuf, shm};
 
 use crate::app::color::scanout_eligibility;
-use crate::elements::scene::{SceneCursor, SceneSnapshot};
+use crate::elements::scene::{SceneCursor, SceneCursorDecoration, SceneSnapshot};
 use crate::output::planes::{CursorBuffer, CursorFacts};
 
 /// What the plane policy reads of `cursor`, the cursor an output's next frame shows (its
@@ -42,13 +42,28 @@ pub(crate) fn cursor_facts(cursor: Option<&SceneCursor>, scale: Scale120) -> Cur
 }
 
 /// What the plane policy reads of the cursor of `scene`'s frame at the output's `scale`: a
-/// cursor of the policy's that replaces the plain one there (m6-plan 4.8), else the plain
+/// cursor of the policy's that is there without the plain one (m6-plan 4.8), else the plain
 /// cursor's facts ([`cursor_facts`]).
 pub(crate) fn scene_cursor_facts(scene: &SceneSnapshot, scale: Scale120) -> CursorFacts {
-    match &scene.cursor_decoration {
-        Some(decoration) if decoration.replaces => CursorFacts::Decorated,
-        _ => cursor_facts(scene.cursor.as_ref(), scale),
+    match scene.policy_cursor_alone() {
+        Some(cursor) => policy_facts(cursor, scale),
+        None => cursor_facts(scene.cursor.as_ref(), scale),
     }
+}
+
+/// The facts of `decoration`, a cursor of the policy's without the plain one, at the output's
+/// `scale`: the size of its picture, and the size it shows at. A tree's picture is
+/// made at the scale; a declared image's at its own, stretched on an output of another.
+fn policy_facts(decoration: &SceneCursorDecoration, scale: Scale120) -> CursorFacts {
+    let picture = decoration.picture.size;
+    let sizes = Size::new(picture.w(), picture.h())
+        .and_then(|picture_size| Ok((picture_size, decoration.shown_size(scale)?)));
+    sizes.map_or(CursorFacts::Hidden, |(picture_size, shown_size)| {
+        CursorFacts::Policy {
+            picture_size,
+            shown_size,
+        }
+    })
 }
 
 /// What [`cursor_facts`] reads of a cursor surface tree.

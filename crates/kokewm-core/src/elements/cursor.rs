@@ -32,6 +32,7 @@ use smithay::wayland::shm;
 use super::color::ColorSurfaceElement;
 use super::effect::EffectRenderer;
 use super::image::ImageElement;
+use super::pixels::PixelsElement;
 use super::plane::PlaneElement;
 use super::scene::{SceneImage, SurfaceElement};
 
@@ -50,17 +51,28 @@ pub(crate) trait CursorOps {
 
     /// Ends the cursor's draws: the next draws are the scene's again.
     fn end_cursor(&mut self) -> Result<(), Self::Error>;
+
+    /// Draws `pixels` (premultiplied ARGB8888, packed rows) upright, one a physical pixel, the
+    /// top-left corner at `at`, with a texture made of them for this frame alone: what a
+    /// cursor plane that did not take them would have shown.
+    fn draw_pixels(
+        &mut self,
+        pixels: &MemoryBuffer,
+        at: Point<i32, Physical>,
+    ) -> Result<(), Self::Error>;
 }
 
 render_elements! {
     /// A piece of the cursor: a theme's image, a surface of a client's cursor surface tree,
-    /// or the picture of a cursor of the policy's (m6-plan 4.8), stretched and tinted.
+    /// or the picture of a cursor of the policy's (m6-plan 4.8), stretched and tinted, or as
+    /// it is in memory while it is offered to the cursor plane.
     #[derive(Debug)]
     pub(crate) CursorPiece<R> where R: EffectRenderer + ImportAll;
     Surface = SurfaceElement<R>,
     ColorSurface = ColorSurfaceElement<R>,
     Image = ImageElement<<R as RendererSuper>::TextureId>,
     Picture = PlaneElement<R>,
+    Pixels = PixelsElement,
 }
 
 impl<R: EffectRenderer + ImportAll> CursorPiece<R> {
@@ -175,10 +187,10 @@ where
     }
 
     /// While offered to the cursor plane, the pixels of its one piece as Smithay's cursor
-    /// plane copies them: a theme image's in memory, or a cursor surface's ARGB8888 shm
-    /// buffer of packed rows that it shows whole, upright and one buffer pixel per physical
-    /// pixel. `None` otherwise (a surface tree, a scaled, cropped or transformed buffer, one
-    /// of padded rows or another kind): the plane does not take it.
+    /// plane copies them: a theme image's or a policy's picture's in memory, or a cursor
+    /// surface's ARGB8888 shm buffer of packed rows that it shows whole, upright and one buffer
+    /// pixel per physical pixel. `None` otherwise (a surface tree, a scaled, cropped or
+    /// transformed buffer, one of padded rows or another kind): the plane does not take it.
     fn underlying_storage(&self, renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
         if !self.plane {
             return None;
@@ -191,7 +203,7 @@ where
                 || piece.alpha() != 1.0
                 || !match piece {
                     CursorPiece::Surface(s) => shows_its_buffer_as_is(s, self.scale),
-                    CursorPiece::Image(_) => true,
+                    CursorPiece::Image(_) | CursorPiece::Pixels(_) => true,
                     _ => false,
                 }
             {
@@ -254,8 +266,33 @@ pub(crate) struct CursorIdentity {
     /// The next element is offered to the cursor plane.
     offer: bool,
     hdr: Option<MemoryBuffer>,
-    /// The pixels of the theme image last asked for, in memory.
-    memory: Option<(Rc<[u8]>, MemoryBuffer)>,
+    /// The pixels of the image last asked for, in memory.
+    memory: Option<ImageMemory>,
+}
+
+/// An image's pixels as a cursor plane copies them.
+#[derive(Debug)]
+struct ImageMemory {
+    /// The image's pixels it was made of.
+    of: Rc<[u8]>,
+    /// Names them ([`PixelsElement::new`]).
+    id: Id,
+    memory: MemoryBuffer,
+}
+
+impl ImageMemory {
+    fn of(pixels: &Rc<[u8]>, (w, h): (i32, i32)) -> Option<Self> {
+        let len = usize::try_from(w)
+            .ok()?
+            .checked_mul(usize::try_from(h).ok()?)?
+            .checked_mul(4)?;
+        let memory = MemoryBuffer::from_slice(pixels.get(..len)?, Fourcc::Argb8888, (w, h));
+        Some(Self {
+            of: Rc::clone(pixels),
+            id: Id::new(),
+            memory,
+        })
+    }
 }
 
 /// A piece as the identity saw it: its id, its commit, its place relative to the cursor's
@@ -325,21 +362,26 @@ impl CursorIdentity {
     /// texture was imported from), as a cursor plane copies them; made once per image. `None`
     /// for pixels fewer than its size holds.
     pub(crate) fn memory(&mut self, image: &SceneImage) -> Option<MemoryBuffer> {
-        if let Some((pixels, memory)) = &self.memory
-            && Rc::ptr_eq(pixels, &image.pixels)
-        {
-            return Some(memory.clone());
-        }
-        self.memory = None;
-        let (w, h) = (image.size.w(), image.size.h());
-        let len = usize::try_from(w)
-            .ok()?
-            .checked_mul(usize::try_from(h).ok()?)?
-            .checked_mul(4)?;
-        let pixels = image.pixels.get(..len)?;
-        let memory = MemoryBuffer::from_slice(pixels, Fourcc::Argb8888, (w, h));
-        self.memory = Some((Rc::clone(&image.pixels), memory.clone()));
-        Some(memory)
+        let size = (image.size.w(), image.size.h());
+        Some(self.image_memory(&image.pixels, size)?.memory.clone())
+    }
+
+    /// The piece of the picture `pixels` of `size` for the cursor plane: its pixels in memory,
+    /// its corner at `at`. `None` for pixels fewer than its size holds.
+    pub(crate) fn pixels(
+        &mut self,
+        pixels: &Rc<[u8]>,
+        size: (i32, i32),
+        at: Point<i32, Physical>,
+    ) -> Option<PixelsElement> {
+        let ImageMemory { id, memory, .. } = self.image_memory(pixels, size)?;
+        Some(PixelsElement::new(id.clone(), memory.clone(), at))
+    }
+
+    fn image_memory(&mut self, pixels: &Rc<[u8]>, size: (i32, i32)) -> Option<&ImageMemory> {
+        let kept = (self.memory.take()).filter(|kept| Rc::ptr_eq(&kept.of, pixels));
+        self.memory = kept.or_else(|| ImageMemory::of(pixels, size));
+        self.memory.as_ref()
     }
 
     /// The cursor element of `pieces` (front to back) at `scale`; `None` without pieces.

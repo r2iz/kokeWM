@@ -7,7 +7,7 @@
 
 use std::rc::Rc;
 
-use koke_geom::{Point, Rect, Scale120, Size};
+use koke_geom::{Point, Scale120, Size};
 use koke_pipewire::{CursorBitmap, CursorMeta};
 use koke_render::EncodeDamage;
 
@@ -84,7 +84,7 @@ fn capture((side, hotspot): (i32, (i32, i32))) -> CursorCapture {
         hotspot: Point::new(hotspot.0, hotspot.1),
         content: CaptureContent::PolicyCursor {
             picture: SceneCursorDecoration {
-                rect: Rect::from_size(extent),
+                size: extent,
                 replaces: true,
                 brightness: 1.0,
                 picture,

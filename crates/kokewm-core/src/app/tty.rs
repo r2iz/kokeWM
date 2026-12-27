@@ -2216,7 +2216,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 let queued = h.output.presenter_mut().last_queued();
                 let start = h.drawing.take();
                 let line = h.planes.stats_line(&planes);
-                h.cursor_path.queued(&h.name, line.cursor);
+                h.cursor_path
+                    .queued(&h.name, line.cursor, h.planes.shows_replacement());
                 let gpu_work = frame.gpu_work.is_some();
                 // The frame's cost counts from its start, before its scene was made; a frame
                 // drawn without a plan (a first frame, a switch's) from its render.

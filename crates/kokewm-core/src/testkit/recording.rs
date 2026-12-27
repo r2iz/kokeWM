@@ -33,6 +33,7 @@ use smithay::{
         renderer::{
             Bind, Color32F, ContextId, DebugFlags, Frame, ImportDma, ImportDmaWl, ImportMem,
             ImportMemWl, Renderer, RendererSuper, Texture, TextureFilter,
+            element::memory::MemoryBuffer,
             sync::{Fence, Interrupted, SyncPoint},
         },
     },
@@ -312,6 +313,13 @@ pub enum RecordedOp {
     },
     /// `CursorOps::end_cursor`.
     EndCursor,
+    /// `CursorOps::draw_pixels`: pixels in memory drawn where a cursor plane did not take them.
+    CursorPixels {
+        /// The pixels drawn.
+        pixels: Vec<u8>,
+        /// Where, in output Physical coordinates.
+        dst: Rectangle<i32, Physical>,
+    },
     /// `Bind::bind` of a dmabuf (recorded outside frames).
     Bind {
         /// The dmabuf's size.
@@ -1451,6 +1459,19 @@ impl CursorOps for RecordingEffects<'_, '_> {
 
     fn end_cursor(&mut self) -> Result<(), RecordingError> {
         self.frame.frame.ops.push(RecordedOp::EndCursor);
+        Ok(())
+    }
+
+    fn draw_pixels(
+        &mut self,
+        pixels: &MemoryBuffer,
+        at: Point<i32, Physical>,
+    ) -> Result<(), RecordingError> {
+        let size = pixels.size();
+        self.frame.frame.ops.push(RecordedOp::CursorPixels {
+            pixels: pixels.to_vec(),
+            dst: Rectangle::new(at, (size.w, size.h).into()),
+        });
         Ok(())
     }
 }

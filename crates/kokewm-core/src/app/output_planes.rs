@@ -47,12 +47,13 @@ use super::cursor::facts::scene_cursor_facts;
 use super::scanout_holds::{ScanoutHolds, ScanoutPlane};
 use super::stats::{CursorLine, PlaneLine};
 use crate::config::Config;
+use crate::elements::joined::{JoinedCursor, JoinedLayout};
 use crate::elements::scene::{ScanoutTarget, SceneSnapshot};
 use crate::output::capture::CaptureEncode;
 use crate::output::drm::ScanoutDepth;
 use crate::output::planes::{
-    Candidate, Capture, CursorMisfit, CursorPath, CursorReason, CursorWish, Depth, EncodeFacts,
-    OutputFacts, PlaneSettings, decide,
+    Candidate, Capture, CursorFacts, CursorMisfit, CursorPath, CursorReason, CursorWish, Depth,
+    EncodeFacts, OutputFacts, PlaneSettings, decide,
 };
 use crate::output::{
     CursorOutcome, ElementOutcome, FrameId, NotTakenAt, PlaneFlags, PlaneOutcome, PrimaryOutcome,
@@ -192,8 +193,11 @@ pub(crate) struct OutputPlanes {
     considered: Vec<Considered>,
     /// The last wish's cursor.
     cursor: Option<CursorWish>,
+    /// Whether the last wish's cursor is one of the policy's, replacing the plain one.
+    replaced: bool,
     fullscreen_block: Option<&'static str>,
     hdr_cursor: super::cursor::hdr::HdrCursor,
+    joined_cursor: JoinedCursor,
 }
 
 impl OutputPlanes {
@@ -204,8 +208,10 @@ impl OutputPlanes {
             taken: TakenPath::default(),
             considered: Vec::new(),
             cursor: None,
+            replaced: false,
             fullscreen_block: Some("no_fullscreen"),
             hdr_cursor: Default::default(),
+            joined_cursor: JoinedCursor::default(),
         }
     }
 
@@ -254,6 +260,7 @@ impl OutputPlanes {
             _ => Target::Sdr8,
         };
         let cursor = scene_cursor_facts(scene, out.scale());
+        self.replaced = (scene.cursor_decoration.as_ref()).is_some_and(|d| d.replaces);
         let eligible = |states: &smithay::wayland::compositor::SurfaceData, format| {
             if output.depth == Depth::Bits10 && target == Target::Sdr8 {
                 return koke_color::ScanoutEligibility::Ineligible(
@@ -277,13 +284,16 @@ impl OutputPlanes {
             && let Some(image) = &scene.cursor
             && let Some(memory) = self.hdr_cursor.prepare(image, &color.encode_plan())
         {
-            use crate::output::planes::CursorFacts;
             scene.hdr_cursor = Some(memory);
             match &mut facts.frame.cursor {
                 CursorFacts::Theme { binary_alpha, .. }
                 | CursorFacts::Surface { binary_alpha, .. } => *binary_alpha = true,
                 _ => {}
             }
+        }
+        let layout = JoinedLayout::of(scene, out);
+        if let Some(decoration) = &mut facts.frame.cursor_decoration {
+            decoration.joined_size = layout.as_ref().map(JoinedLayout::size);
         }
         self.fullscreen_block = match facts.frame.primary_candidate {
             _ if output.locked => Some("session_locked"),
@@ -295,6 +305,13 @@ impl OutputPlanes {
             Some(_) => None,
         };
         let wish = decide(output, &facts.frame);
+        scene.joined_cursor = match layout.filter(|_| wish.joined) {
+            Some(layout) => self.joined_cursor.join(scene, &layout),
+            None => {
+                self.joined_cursor.forget();
+                None
+            }
+        };
         let primary =
             facts
                 .primary
@@ -399,6 +416,12 @@ impl OutputPlanes {
         }
     }
 
+    /// Whether the output shows a cursor of the policy's in place of the plain one, by the
+    /// last wish.
+    pub(crate) fn shows_replacement(&self) -> bool {
+        self.replaced
+    }
+
     /// Where the last wish's overlay candidate of element `id` shows, if it is one.
     fn place_of(&self, id: &Id) -> Option<Rectangle<i32, Physical>> {
         self.considered
@@ -496,7 +519,6 @@ fn cursor_reason_name(reason: CursorReason) -> &'static str {
         CursorReason::Hidden => "Hidden",
         CursorReason::Disabled => "Disabled",
         CursorReason::EmbeddedCapture => "EmbeddedCapture",
-        CursorReason::Decorated => "Decorated",
         CursorReason::HdrOutput => "HdrOutput",
         CursorReason::HdrPlaneUnverified => "HdrPlaneUnverified",
         CursorReason::Transform => "Transform",

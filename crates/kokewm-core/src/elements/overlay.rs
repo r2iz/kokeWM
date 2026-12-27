@@ -10,9 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use koke_color::{AdaptTarget, TargetGamut};
-use koke_geom::{
-    GeomError, GlobalLogical, Homography, OutputFrame, OutputPhysical, Point, Rect, Size,
-};
+use koke_geom::{GeomError, GlobalLogical, Homography, OutputFrame, OutputPhysical, Point, Rect};
 use koke_render::ops::TextureColor;
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::solid::SolidColorRenderElement;
@@ -32,6 +30,7 @@ use super::effect::{BackdropEffect, EffectRenderer, PlaneEffect, Radii, RoundedA
 use super::image::ImageElement;
 use super::mirrored::MirroredElement;
 use super::overview::overview_elements;
+use super::pixels::PixelsElement;
 use super::plane::{PlaneElement, ShapeElement};
 use super::scanout::{ScanoutElement, ScanoutShapeElement, ScanoutTexture};
 use super::scene::{
@@ -320,8 +319,11 @@ where
         let shown: Vec<OverlayRef<'_>> = match layer {
             SceneLayer::Cursor => {
                 cache.cursor.hdr_pixels(scene.hdr_cursor.as_ref());
+                let offered = offered_picture(scene, out, cache);
                 let pieces = match &scene.cursor {
                     None => Vec::new(),
+                    // The picture offered holds the plain cursor.
+                    Some(_) if offered.is_some() => Vec::new(),
                     Some(SceneCursor::Image(image)) => match image_element(r, image, out, cache)? {
                         Ok(element) => {
                             let memory = if scene.hdr_cursor.is_some() {
@@ -348,9 +350,13 @@ where
                 let plain_was = cache.cursor.commit();
                 let policy_was = cache.policy_cursor.commit();
                 // A cursor of the policy's: in the tile under the plain cursor (which may be
-                // on its plane), or instead of it (m6-plan 4.8, 12 の 27).
+                // on its plane), or instead of it (m6-plan 4.8, 12 の 27); or in the picture
+                // offered to the plane, alone or with the plain cursor over it.
+                let mut pieces = pieces;
                 let mut picture = None;
-                if let Some(decoration) = &scene.cursor_decoration {
+                if let Some(pixels) = offered {
+                    pieces.push(CursorPiece::Pixels(pixels));
+                } else if let Some(decoration) = &scene.cursor_decoration {
                     let hdr = target.gamut() == TargetGamut::Bt2020;
                     match policy_cursor_plane(r, decoration, out, cache, hdr)? {
                         Ok(plane) => picture = plane.map(CursorPiece::Picture),
@@ -361,8 +367,8 @@ where
                 // Smithay draws an element only where the frame's damage touches it, and the
                 // tile is composited anew from the elements a frame draws, so damage under
                 // one of two elements would leave the other out of the tile (and of the
-                // captures that embed it). Offered to the cursor plane, the plain cursor is
-                // its own element, and the policy's, never offered, is alone in the tile.
+                // captures that embed it). Offered to the cursor plane, the cursor there is its
+                // own element, and one of the policy's that decorates it is alone in the tile.
                 let (mut plain, mut policy) = if cache.cursor.offers() {
                     let plain = cache.cursor.element(pieces, scale);
                     let policy = cache
@@ -370,7 +376,6 @@ where
                         .element(picture.into_iter().collect(), scale);
                     (plain, policy)
                 } else {
-                    let mut pieces = pieces;
                     pieces.extend(picture);
                     (cache.cursor.element(pieces, scale), None)
                 };
@@ -950,12 +955,24 @@ where
     Ok(Ok(element))
 }
 
+/// The element of [`SceneSnapshot::plane_picture`] while the cursor plane is offered: its pixels
+/// as the plane copies them, with no texture (what a frame offers changes as fast as the
+/// cursor's tree moves).
+fn offered_picture(
+    scene: &SceneSnapshot,
+    out: &OutputFrame,
+    cache: &mut OverlayCache,
+) -> Option<PixelsElement> {
+    let picture = (cache.cursor.offers()).then(|| scene.plane_picture(out))??;
+    let size = (picture.size.w(), picture.size.h());
+    (cache.cursor).pixels(&picture.pixels, size, point_to_smithay(picture.corner))
+}
+
 /// The plane of a cursor of the policy's on `out` (m6-plan 4.8; the cursor tile's piece, or a
 /// capture's own image of it): its picture's texture stretched over its rectangle at the
-/// output's scale, its corner on the output's pixel grid, at least a pixel a side (a
-/// replacement never hides the plain cursor with nothing drawn), its colors multiplied by its
-/// brightness on an HDR output (`hdr`); `None` if its place cannot be made. Fails if the
-/// picture cannot be imported.
+/// output's scale ([`SceneCursorDecoration::shown_size`]), its corner on the output's pixel
+/// grid, its colors multiplied by its brightness on an HDR output (`hdr`); `None` if its place
+/// cannot be made. Fails if the picture cannot be imported.
 fn policy_cursor_plane<R>(
     r: &mut R,
     decoration: &SceneCursorDecoration,
@@ -967,19 +984,11 @@ where
     R: EffectRenderer + ImportAll + ImportMem,
     R::TextureId: Clone + 'static,
 {
-    let corner = match out.snap(decoration.rect.origin()) {
+    let corner = match out.snap(decoration.picture.loc) {
         Ok(corner) => corner,
         Err(e) => return Ok(Err(e)),
     };
-    let scale = out.scale().as_f64();
-    let size = Size::new(
-        (decoration.rect.width() * scale).round().max(1.0),
-        (decoration.rect.height() * scale).round().max(1.0),
-    );
-    let Some(area) = size
-        .ok()
-        .filter(|s| !s.is_empty())
-        .and_then(|s| Rect::new(corner.to_f64(), s).ok())
+    let Ok(area) = (decoration.shown_size(out.scale())).and_then(|size| Rect::new(corner, size))
     else {
         return Ok(Ok(None));
     };
@@ -1001,7 +1010,7 @@ where
         Rectangle::from_size((f64::from(picture.size.w()), f64::from(picture.size.h())).into());
     let effect = PlaneEffect {
         area: RoundedArea {
-            rect: area,
+            rect: area.to_f64(),
             radii: Radii::SQUARE,
         },
         transform: Homography::identity(),
@@ -1244,6 +1253,7 @@ mod tests {
             declared: None,
             scanout: None,
             hdr_cursor: None,
+            joined_cursor: None,
             surface_colors: None,
             ghosts: Vec::new(),
             overlay_ghosts: Vec::new(),
@@ -1527,6 +1537,7 @@ mod tests {
             declared: None,
             scanout: None,
             hdr_cursor: None,
+            joined_cursor: None,
             surface_colors: None,
             ghosts: Vec::new(),
             overlay_ghosts: Vec::new(),
@@ -1980,6 +1991,7 @@ mod tests {
             declared: None,
             scanout: None,
             hdr_cursor: None,
+            joined_cursor: None,
             surface_colors: None,
             ghosts: Vec::new(),
             overlay_ghosts: Vec::new(),
@@ -2054,6 +2066,7 @@ mod tests {
             declared: None,
             scanout: None,
             hdr_cursor: None,
+            joined_cursor: None,
             surface_colors: None,
             ghosts: Vec::new(),
             overlay_ghosts: Vec::new(),
@@ -2270,7 +2283,7 @@ mod tests {
         let picture = pixels(8, 8);
         let content = CaptureContent::PolicyCursor {
             picture: SceneCursorDecoration {
-                rect: rect(0.0, 0.0, 16.0, 16.0),
+                size: Size::new(16.0, 16.0).expect("a size"),
                 replaces: false,
                 brightness: 2.0,
                 picture: image(u64::MAX, &picture, (8, 8), (0.0, 0.0)),

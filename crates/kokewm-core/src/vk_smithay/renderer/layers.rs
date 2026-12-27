@@ -16,6 +16,7 @@ use smithay::backend::allocator::Fourcc;
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::format::FormatSet;
 use smithay::backend::renderer::element::RenderElement;
+use smithay::backend::renderer::element::memory::MemoryBuffer;
 use smithay::backend::renderer::sync::SyncPoint;
 use smithay::backend::renderer::utils::Buffer as ClientBuffer;
 use smithay::backend::renderer::{
@@ -711,6 +712,14 @@ impl CursorOps for &mut LayerFrame<'_> {
     }
 
     fn end_cursor(&mut self) -> Result<(), VkSmithayError> {
+        Ok(())
+    }
+
+    fn draw_pixels(
+        &mut self,
+        _pixels: &MemoryBuffer,
+        _at: Point<i32, Physical>,
+    ) -> Result<(), VkSmithayError> {
         Ok(())
     }
 }

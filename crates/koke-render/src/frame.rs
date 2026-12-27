@@ -312,6 +312,18 @@ impl FrameRecorder<'_> {
         self.list.add_delay(iterations)
     }
 
+    /// Creates a texture from the compositor's own pixels for what the frame draws next
+    /// ([`Renderer::compositor_texture`]).
+    pub fn compositor_texture(
+        &mut self,
+        f: ShmFormat,
+        size: Size<i32, Buffer>,
+        stride: u32,
+        bytes: &[u8],
+    ) -> Result<Texture, RenderError> {
+        self.renderer.compositor_texture(f, size, stride, bytes)
+    }
+
     /// Makes the frame's submission wait for `f`.
     pub fn wait_for(&mut self, f: SyncFile) {
         self.waits.push(f);

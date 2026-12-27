@@ -1271,6 +1271,118 @@ fn a_live_cursor_in_motion_goes_on_across_a_loss() {
     s.end();
 }
 
+/// ADR-028 decision 8: a cursor of the policy's on the cursor plane needs nothing of the
+/// device: the first frame of the new one composites it as it does everything (decision 2),
+/// the next one shows it on the plane again, and its next picture is there with no work for
+/// the GPU.
+#[test]
+fn a_replacing_cursor_on_the_plane_stays_across_a_loss() {
+    use koke_policy::contract::ui::{UiFill, UiLength, UiNode, UiNodeId, UiStyle};
+    use koke_policy::contract::{
+        CursorDecl, CursorForm, CursorId, CursorLive, CursorLook, CursorScope, Point as At,
+    };
+
+    use crate::app::cursor::declared::CursorDeclaration;
+    use crate::testkit::fake_scanout::FakePlanes;
+    use crate::testkit::input_codes::BTN_LEFT;
+
+    let _slot = GpuSlot::acquire();
+    let mut s = lossy(&STILL_SCENE, MANY_LOSSES);
+    s.app
+        .runtime
+        .state_mut()
+        .use_cursor_images(Box::new(FakeCursorTheme::with(&[])), 24);
+    s.chain().set_planes(FakePlanes {
+        cursor: true,
+        ..FakePlanes::default()
+    });
+    s.chain().copy_cursor_like_smithay((64, 64).into());
+    let square = UiNode {
+        style: Some(UiStyle {
+            fill: Some(UiFill::Solid(0x00C0_FFFF)),
+            width: Some(UiLength::Px(32.0)),
+            height: Some(UiLength::Px(32.0)),
+            ..UiStyle::default()
+        }),
+        pressed: Some(UiStyle {
+            fill: Some(UiFill::Solid(0xFFC0_00FF)),
+            ..UiStyle::default()
+        }),
+        ..UiNode::new(UiNodeId(1))
+    };
+    let (root, _) = koke_policy::ui::check::cursor_tree(square, true).expect("taken");
+    let cursor = CursorDeclaration::of(
+        CursorId(1),
+        &CursorDecl {
+            look: CursorLook::Tree(Box::new(root)),
+            hotspot: At { x: 16.0, y: 16.0 },
+            scope: CursorScope::Everywhere,
+            form: CursorForm::Replace,
+            brightness: 1.0,
+            live: Some(CursorLive { buttons: 0 }),
+        },
+    )
+    .expect("a look");
+    s.app
+        .runtime
+        .state_mut()
+        .declare_policy_cursor(cursor)
+        .expect("declared");
+    let output = s.head().id;
+    let shown_at = |x: i32| {
+        Some(smithay::utils::Rectangle::new(
+            (x - 16, 64).into(),
+            (32, 32).into(),
+        ))
+    };
+    let mut time_us = 0;
+    let mut show_at = |s: &mut Session, x: i32, what: &str| {
+        time_us += 1_000;
+        s.app.on_input(InputEvent::PointerMotionAbsolute {
+            output,
+            at: Point::new(f64::from(x), 80.0),
+            time_us,
+        });
+        s.until_app(what, |s| {
+            !s.flip_pending() && s.chain().on_screen_cursor() == shown_at(x)
+        });
+    };
+    show_at(&mut s, 100, "the plane shows the picture");
+    assert_eq!(s.compositor_images(), 0, "no texture, no tile");
+
+    s.lose_at_next_submission();
+    s.redraw_in_full();
+    s.until_rebuilt(1);
+    s.until_new_frames_flipped();
+    assert_eq!(s.chain().on_screen_cursor(), None, "the first composites");
+    show_at(&mut s, 104, "the plane shows it on");
+    assert_eq!(s.devices(), 1);
+
+    let at = |shown: &[u8], (x, y): (usize, usize)| {
+        let width = usize::try_from(super::MODE.0).expect("a width");
+        let i = (y * width + x) * 4;
+        [shown[i + 2], shown[i + 1], shown[i]]
+    };
+    let composited = cursor_capture(&mut s);
+    assert_eq!(at(&composited, (104, 80)), [0x00, 0xC0, 0xFF], "composited");
+    show_at(&mut s, 100, "the plane shows it after the capture");
+    let queued = s.queued();
+    s.app.on_input(InputEvent::PointerButton {
+        button: BTN_LEFT,
+        pressed: true,
+        time_us: 10_000,
+    });
+    s.until_app("the pressed picture flips", |s| {
+        s.queued() > queued && !s.flip_pending() && !s.app.runtime.state().output_animating(output)
+    });
+    assert_eq!(s.chain().on_screen_cursor(), shown_at(100));
+    let last = (s.head().output.presenter_mut().last_queued()).expect("a frame");
+    assert_eq!(last.frame.gpu_work, None, "nothing for the GPU");
+    let composited = cursor_capture(&mut s);
+    assert_eq!(at(&composited, (100, 80)), [0xFF, 0xC0, 0x00], "pressed");
+    s.end();
+}
+
 /// One frame of the head as an image copy of its output with the cursor (ext-image-copy-capture,
 /// a client of its own): its pixels, ARGB8888 (B, G, R, A in memory) in the harness's mode.
 fn cursor_capture(s: &mut Session) -> Vec<u8> {

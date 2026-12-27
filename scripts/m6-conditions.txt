@@ -366,7 +366,7 @@ C-30	L0	kokewm-core	testkit::shell_client::ending::tests::a_term_after_the_conne
 C-30	L0	kokewm-core	testkit::shell_client::subscriber::tests::the_last_record_says_how_the_stream_ended
 C-30	L2	kokewm-core	app::shell::toplevels::taskbars::tests::a_bind_tells_the_global_its_version_and_the_clients_process
 C-30	L2	kokewm-core	app::ui::text_cache::tests::the_rasters_up_again_after_a_rebuild_are_told_once_all_are_up
-C-30	L3	kokewm-core	app::tty::gpu_tests::heads::the_log_tells_the_head_under_a_replacement_compositing_it_alone
+C-30	L3	kokewm-core	app::tty::gpu_tests::heads::the_log_tells_the_head_under_a_replacement_showing_it_alone
 C-30	L3	kokewm-core	app::tty::gpu_tests::output_change::an_applied_change_tells_each_head_its_vrr_and_color
 C-30	L3	kokewm-core	app::tty::gpu_tests::output_change::an_applied_change_tells_the_vrr_applied_to_each_head
 C-30	e2e	kokewm	headless_shell_client_term::headless_shell_client_ends_on_term_and_not_on_a_lost_kokewm
@@ -381,7 +381,7 @@ C-31	L3	kokewm-core	vk_smithay::gpu_tests::effects::cursor::policy::a_decoration
 C-31	L3	kokewm-core	vk_smithay::gpu_tests::effects::cursor::policy::a_policy_cursor_across_the_outputs_edge_shows_its_part_on_it
 C-31	L3	kokewm-core	vk_smithay::gpu_tests::effects::cursor::policy::a_policy_cursor_shows_at_its_brightness_in_hdr
 C-31	L3	kokewm-core	vk_smithay::gpu_tests::effects::cursor::policy::a_policy_cursor_shows_under_or_instead_of_the_cursor_in_sdr
-C-31	L3	kokewm-core	app::tty::gpu_tests::heads::the_log_tells_the_head_under_a_replacement_compositing_it_alone
+C-31	L3	kokewm-core	app::tty::gpu_tests::heads::the_log_tells_the_head_under_a_replacement_showing_it_alone
 C-31	e2e	kokewm	nested_cursor_decoration::nested_cursor_decoration
 C-31	xunit	Koke.Policy.Tests	UiCursorSampleTests.TheSampleDeclaresItsCursorsAfterItsImageAndAgainOnASave
 C-31	xunit	Koke.Policy.Tests	UiCursorSampleTests.OnAConnectionOfStage2TheSampleDeclaresNoCursor

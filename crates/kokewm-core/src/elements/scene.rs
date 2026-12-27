@@ -71,7 +71,7 @@ use crate::geom_bridge::{
     render_scale_to_smithay,
 };
 use crate::input::OutputId;
-use crate::output::planes::{CursorFacts, FrameFacts, SourceBuffer, SourceFacts};
+use crate::output::planes::{CursorFacts, DecorationFacts, FrameFacts, SourceBuffer, SourceFacts};
 use crate::wm::WindowId;
 
 /// What one output draws: the windows among the layer-shell surfaces and, above them, the
@@ -144,8 +144,12 @@ pub(crate) struct SceneSnapshot {
     /// The surfaces the planes may scan out, once the plane policy tried the frame's
     /// candidates ([`SceneSnapshot::scanout_facts`]); `None`: no surface is offered to a plane.
     pub(crate) scanout: Option<ScanoutTarget>,
-    /// Plane-only encoded pixels. The renderer still draws the original cursor on refusal.
+    /// Plane-only encoded pixels, of the plain cursor or of [`Self::plane_picture`]. The
+    /// renderer still draws the original cursor on refusal.
     pub(crate) hdr_cursor: Option<smithay::backend::renderer::element::memory::MemoryBuffer>,
+    /// For the plane alone: [`Self::cursor`] and [`Self::cursor_decoration`] as one picture,
+    /// which the same frame draws in place of both if the plane does not take it.
+    pub(crate) joined_cursor: Option<ScenePlanePicture>,
     /// On a mirror: the image of the output it shows, behind the capture indicator's badge
     /// and in the place of everything else.
     pub(crate) mirrored: Option<SceneMirrored>,
@@ -234,6 +238,31 @@ impl SceneSnapshot {
     /// says look like video ([`Self::overlay_candidates`]); a candidate's dmabuf with what
     /// `color` says of it, given the surface's data and the buffer's format (whether it may
     /// bypass composition as it is, ADR-029 decision 27).
+    /// The cursor of the policy's that is all the output shows of a cursor: one that replaces
+    /// the plain cursor, or one that decorates it from another output.
+    pub(crate) fn policy_cursor_alone(&self) -> Option<&SceneCursorDecoration> {
+        (self.cursor_decoration.as_ref())
+            .filter(|decoration| decoration.replaces || self.cursor.is_none())
+    }
+
+    /// The picture that the cursor plane is to show on `out` if a cursor of the policy's is in
+    /// it, alone or joined with the plain cursor: here alone is it chosen, for what offers it
+    /// and for what encodes it for an output ([`Self::hdr_cursor`]). `None` for one that shows
+    /// at another size than its own.
+    pub(crate) fn plane_picture(&self, out: &OutputFrame) -> Option<ScenePlanePicture> {
+        if let Some(joined) = &self.joined_cursor {
+            return Some(joined.clone());
+        }
+        let picture = &(self.policy_cursor_alone())
+            .filter(|cursor| cursor.shows_as_is(out.scale()))?
+            .picture;
+        Some(ScenePlanePicture {
+            pixels: Rc::clone(&picture.pixels),
+            size: Size::new(picture.size.w(), picture.size.h()).ok()?,
+            corner: out.snap(picture.loc).ok()?,
+        })
+    }
+
     pub(crate) fn scanout_facts(
         &self,
         out: &OutputFrame,
@@ -267,7 +296,9 @@ impl SceneSnapshot {
                     .any(|o| matches!(o, SceneOverlay::Backdrop(_))),
                 post_pass: self.post.as_ref().is_some_and(|post| post.warp.is_some()),
                 cursor,
-                cursor_decoration: self.cursor_decoration.as_ref().is_some_and(|d| !d.replaces),
+                cursor_decoration: (self.cursor_decoration.as_ref())
+                    .filter(|_| self.policy_cursor_alone().is_none())
+                    .map(|_| DecorationFacts::default()),
                 primary_candidate: candidate,
                 overlay_candidates: Vec::new(),
             },
@@ -1549,16 +1580,46 @@ impl SceneCursor {
 /// cursor tile instead of the pointer's cursor or under it (`elements::overlay`).
 #[derive(Clone, Debug)]
 pub(crate) struct SceneCursorDecoration {
-    /// Where it shows on the desktop: the picture's logical size, its hotspot on the
-    /// pointer.
-    pub(crate) rect: Rect<f64, GlobalLogical>,
+    /// The size it shows at on the desktop, from the corner of [`Self::picture`]: the picture's
+    /// logical size as it was made, which the edges of a rectangle at the pointer would round
+    /// one way or the other as it moves.
+    pub(crate) size: Size<f64, GlobalLogical>,
     /// Whether it shows instead of the pointer's cursor (REPLACE), else under it (DECORATE).
     pub(crate) replaces: bool,
     /// The factor on its (SDR) colors on an HDR output; 1.0 as declared.
     pub(crate) brightness: f64,
-    /// Its pixels at their own scale (premultiplied ARGB8888, its `loc` the corner of
-    /// `rect`), stretched over `rect` at the output's scale.
+    /// Its pixels at their own scale (premultiplied ARGB8888), stretched over [`Self::size`] at
+    /// the output's scale; its `loc` a whole number of the output's pixels from the pointer's.
     pub(crate) picture: SceneImage,
+}
+
+impl SceneCursorDecoration {
+    /// Whether it shows one of its picture's pixels a physical pixel on an output of `scale`.
+    pub(crate) fn shows_as_is(&self, scale: Scale120) -> bool {
+        self.shown_size(scale).is_ok_and(|shown| {
+            (shown.w(), shown.h()) == (self.picture.size.w(), self.picture.size.h())
+        })
+    }
+
+    /// The size it shows at on an output of `scale`, in physical pixels: at least one a side
+    /// (a replacement never hides the plain cursor with nothing drawn).
+    pub(crate) fn shown_size(
+        &self,
+        scale: Scale120,
+    ) -> Result<Size<i32, OutputPhysical>, GeomError> {
+        let side = |logical: f64| (logical * scale.as_f64()).round().max(1.0) as i32;
+        Size::new(side(self.size.w()), side(self.size.h()))
+    }
+}
+
+/// A picture for the cursor plane, one of its pixels a physical pixel.
+#[derive(Clone, Debug)]
+pub(crate) struct ScenePlanePicture {
+    /// Premultiplied ARGB8888, rows top-down with no padding; new pixels are a new `Rc`.
+    pub(crate) pixels: Rc<[u8]>,
+    pub(crate) size: Size<i32, OutputPhysical>,
+    /// Its top-left corner on the output.
+    pub(crate) corner: Point<i32, OutputPhysical>,
 }
 
 /// A client surface and its subsurfaces drawn as they are, with no role of a window (a

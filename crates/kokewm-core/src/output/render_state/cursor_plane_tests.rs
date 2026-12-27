@@ -238,7 +238,7 @@ impl Rig {
             framebuffer_effect: false,
             post_pass: false,
             cursor: theme_facts(scene),
-            cursor_decoration: false,
+            cursor_decoration: None,
             primary_candidate: None,
             overlay_candidates: Vec::new(),
         };

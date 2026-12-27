@@ -13,6 +13,8 @@ use koke_gpu::{DeviceId, SyncFile};
 use koke_render::ops::{BlendMode, DrawOp, TextureColor};
 use koke_render::{BackdropKey, FrameRecorder};
 use koke_resource::census::Census;
+use smithay::backend::allocator::Modifier;
+use smithay::backend::renderer::element::memory::MemoryBuffer;
 use smithay::backend::renderer::sync::SyncPoint;
 use smithay::backend::renderer::{Color32F, ContextId, Frame};
 use smithay::utils::{Buffer, Physical, Point, Rectangle, Size, Transform};
@@ -20,7 +22,10 @@ use smithay::utils::{Buffer, Physical, Point, Rectangle, Size, Transform};
 use super::coverage::SceneFrame;
 use super::error::VkSmithayError;
 use super::fence::{VkFence, fence_to_wait};
-use super::frame_ops::{self, FrameCall, FrameSpace, PlaneSource, TextureFilters, backdrop_effect};
+use super::formats::{mem_row_bytes, shm_format};
+use super::frame_ops::{
+    self, FrameCall, FrameSpace, PlaneSource, TextureFilters, TextureInfo, backdrop_effect,
+};
 use super::renderer::capture::{self, CaptureImages, Riding};
 use super::texture::{VkFramebuffer, VkTexture};
 use super::texture_table::TextureTable;
@@ -31,6 +36,7 @@ use crate::elements::effect::{
     RoundedArea, SdfShape, ShapePlace, UserSecond, UserShade, UserSurface,
 };
 use crate::elements::scanout::ScanoutOps;
+use crate::geom_bridge::buffer_size_from_smithay;
 use crate::output::PresentError;
 
 /// A frame being recorded on one output.
@@ -724,6 +730,37 @@ impl CursorOps for &mut VkFrame<'_, '_> {
         {
             self.recorder.draw_cursor(cursor.region, cursor.ops);
         }
+        Ok(())
+    }
+
+    fn draw_pixels(
+        &mut self,
+        pixels: &MemoryBuffer,
+        at: Point<i32, Physical>,
+    ) -> Result<(), VkSmithayError> {
+        let (format, size) = (pixels.format(), pixels.size());
+        let layout = shm_format(format).ok_or(VkSmithayError::UnsupportedFormat {
+            fourcc: format,
+            modifier: Modifier::Linear,
+        })?;
+        let tex = self.recorder.compositor_texture(
+            layout,
+            buffer_size_from_smithay(size).map_err(|_| VkSmithayError::InvalidSize)?,
+            mem_row_bytes(size.w)?,
+            pixels,
+        )?;
+        let dst = Rectangle::new(at, (size.w, size.h).into());
+        self.draw(FrameCall::Texture {
+            tex,
+            info: TextureInfo::new(size, Some(format), false),
+            src: Rectangle::from_size(size.to_f64()),
+            dst,
+            damage: &[Rectangle::from_size(dst.size)],
+            opaque: &[],
+            src_transform: Transform::Normal,
+            alpha: 1.0,
+            color: TextureColor::BLEND_SPACE,
+        });
         Ok(())
     }
 }

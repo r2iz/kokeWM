@@ -43,15 +43,15 @@ use crate::output::drm::{DrmPresenter, ScanoutDepth};
 use crate::output::planes::{Candidate, CandidateReason, Capture, OutputFacts, PlaneSettings};
 use crate::output::render_state::FrameOutcome;
 use crate::output::{
-    CursorOutcome, ElementOutcome, EncodePlan, FrameId, OutputPresenter as _, OutputRenderState,
-    PlaneFlags, PlaneOutcome, PresentError, PrimaryOutcome,
+    CursorOutcome, ElementOutcome, EncodePlan, FrameId, NotTakenAt, OutputPresenter as _,
+    OutputRenderState, PlaneFlags, PlaneOutcome, PresentError, PrimaryOutcome,
 };
 use crate::testkit::client::{
     ClientBuffer, ClientColorManager, ClientImageDescription, ClientSubsurface, ClientToplevel,
     DmabufCreate, DmabufSpec, DmabufSpecPlane, ParamsRequest, TestClient,
 };
 use crate::testkit::fake_cursor::FakeCursorTheme;
-use crate::testkit::fake_scanout::{DrawFailure, FakePlanes, FakeScanout};
+use crate::testkit::fake_scanout::{DrawFailure, FakePlanes, FakeScanout, PlaneRefusal};
 use crate::testkit::fake_scene::FakeOutputScene;
 use crate::testkit::fixture::Fixture;
 use crate::testkit::memfd::MemfdAllocator;
@@ -2306,8 +2306,9 @@ fn redrawn_with_the_video_on_its_overlay(rig: &mut Rig, video: ClientSubsurface,
 }
 
 /// judgment-log 143.3 (what made the chain frequent on the user's Arc: the plan review's
-/// MINOR-2, J-11047): a decorating cursor of the policy's over the video keeps the video off
-/// its overlay (the cursor's tile is composited in front of it). Once the tile no longer
+/// MINOR-2, J-11047): a decorating cursor of the policy's in the tile over the video (a
+/// stretched picture, which cannot be joined with the plain cursor) keeps the video off its
+/// overlay. Once the tile no longer
 /// covers the video, the policy forgetting its cursor (the plain one on its plane) or the
 /// pointer moving off the video, the overlay takes the video again (a new path), and the
 /// video's next frame redraws the unknown scene in full with the video on its overlay,
@@ -2334,14 +2335,14 @@ fn a_video_taken_again_once_a_cursor_tile_leaves_it_is_redrawn_without_a_failure
     rig.settle();
     rig.show_cursor = true;
     let rgba = vec![0x80; 8 * 8 * 4];
-    let key = ImageKey::of(8, 8, 120, &rgba);
+    let key = ImageKey::of(8, 8, 240, &rgba);
     rig.fixture
         .state_mut()
         .restore_policy_images([koke_policy::contract::DeclareImage {
             key: key.as_bytes().to_vec(),
             width: 8,
             height: 8,
-            scale120: 120,
+            scale120: 240,
             rgba,
         }]);
     let decorate = |rig: &mut Rig| {
@@ -2680,12 +2681,15 @@ fn the_stats_line_tells_what_the_planes_took() {
     assert!(!line.primary_scanout);
 }
 
-/// m6-plan 4.8 (C2's L2): no client buffer is scanned out on the primary plane of an output a
-/// cursor of the policy's shows on (its tile is composited there). A decorating cursor leaves
-/// the plain cursor on its plane; a replacing one is composited; with neither, the fullscreen
-/// window is on the primary plane again.
+/// m6-plan 4.8 (C2's L2), ADR-028 decision 8: no client buffer is scanned out on the primary
+/// plane of an output while a cursor of the policy's is in its tile: one that the cursor plane
+/// did not take, composited with the window by that very frame, and one that decorates a plain
+/// cursor it cannot be joined with (a client's surface), under that one on its plane. A
+/// replacing one on the cursor plane, and a decorating one there as one picture with the
+/// theme's cursor, leave the fullscreen window on the primary plane and move with no work for
+/// the GPU.
 #[test]
-fn a_cursor_of_the_policys_keeps_the_fullscreen_window_off_the_primary_plane() {
+fn a_cursor_of_the_policys_leaves_the_fullscreen_window_on_the_primary_plane_from_its_own() {
     use crate::app::cursor::declared::{CursorDeclaration, CursorForm, CursorId, CursorScope};
     use crate::app::policy::images::ImageKey;
 
@@ -2700,18 +2704,21 @@ fn a_cursor_of_the_policys_keeps_the_fullscreen_window_off_the_primary_plane() {
     rig.fixture.pointer_at(10.0, 10.0);
     rig.settle();
     rig.show_cursor = true;
-    let rgba = vec![0x80; 8 * 8 * 4];
-    let key = ImageKey::of(8, 8, 120, &rgba);
-    rig.fixture
-        .state_mut()
-        .restore_policy_images([koke_policy::contract::DeclareImage {
-            key: key.as_bytes().to_vec(),
-            width: 8,
-            height: 8,
-            scale120: 120,
-            rgba,
-        }]);
-    let declare = |rig: &mut Rig, form| {
+    let [key, next] = [0x80, 0x40].map(|seed| {
+        let rgba = vec![seed; 8 * 8 * 4];
+        let key = ImageKey::of(8, 8, 120, &rgba);
+        rig.fixture
+            .state_mut()
+            .restore_policy_images([koke_policy::contract::DeclareImage {
+                key: key.as_bytes().to_vec(),
+                width: 8,
+                height: 8,
+                scale120: 120,
+                rgba,
+            }]);
+        key
+    });
+    let declare = |rig: &mut Rig, form, key| {
         rig.fixture
             .state_mut()
             .declare_policy_cursor(CursorDeclaration {
@@ -2726,17 +2733,60 @@ fn a_cursor_of_the_policys_keeps_the_fullscreen_window_off_the_primary_plane() {
             .expect("declared");
     };
 
-    declare(&mut rig, CursorForm::Decorate);
+    for form in [CursorForm::Decorate, CursorForm::Replace] {
+        rig.fixture.pointer_at(10.0, 10.0);
+        declare(&mut rig, form, key);
+        let (flags, frame, planes, _) = rig.frame(Capture::None).expect("a frame");
+        assert!(flags.primary && flags.cursor, "{form:?}: {flags:?}");
+        assert!(matches!(planes.primary, PrimaryOutcome::Scanout(_)));
+        assert_eq!(planes.cursor, CursorOutcome::OnPlane, "{form:?}");
+        rig.flip(frame);
+
+        let drawn = rig.renderer.frames().len();
+        for x in [20.0, 21.5, 33.0] {
+            rig.fixture.pointer_at(x, 10.0);
+            let (_, frame, planes, changed) = rig.frame(Capture::None).expect("a frame");
+            assert!(matches!(planes.primary, PrimaryOutcome::Scanout(_)));
+            assert_eq!(planes.cursor, CursorOutcome::OnPlane, "{form:?}");
+            assert!(!changed, "{form:?}: the same path");
+            rig.flip(frame);
+        }
+        declare(&mut rig, form, next);
+        let (_, frame, planes, _) = rig.frame(Capture::None).expect("the new picture's frame");
+        assert!(matches!(planes.primary, PrimaryOutcome::Scanout(_)));
+        assert_eq!(planes.cursor, CursorOutcome::OnPlane, "{form:?}: another");
+        rig.flip(frame);
+        assert_eq!(rig.renderer.frames().len(), drawn, "{form:?}: no draw");
+
+        (rig.render.presenter_mut().chain_mut())
+            .refuse_next(PlaneRefusal::Cursor(NotTakenAt::Test));
+        rig.fixture.pointer_at(40.0, 10.0);
+        let (flags, frame, planes, _) = rig.frame(Capture::None).expect("a frame");
+        assert!(flags.primary && flags.cursor, "{form:?}: {flags:?}");
+        assert_eq!(planes.primary, PrimaryOutcome::Composited);
+        assert_eq!(planes.cursor, CursorOutcome::NotTaken(NotTakenAt::Test));
+        let frames = rig.renderer.frames();
+        assert_eq!(frames.len(), drawn + 1, "{form:?}: one frame draws both");
+        let pictures = (frames[drawn].ops.iter())
+            .filter(|op| matches!(op, RecordedOp::CursorPixels { .. }))
+            .count();
+        assert_eq!(pictures, 1, "{form:?}: as the plane would have shown it");
+        rig.flip(frame);
+        // Past the refusal's count, so that the next form's is the first again.
+        for x in 0..10 {
+            rig.fixture.pointer_at(f64::from(x), 20.0);
+            let (_, frame, _, _) = rig.frame(Capture::None).expect("a frame");
+            rig.flip(frame);
+        }
+    }
+
+    declare(&mut rig, CursorForm::Decorate, key);
+    (rig.client.set_cursor_surface((4, 4), (1, 1))).expect("a cursor surface");
+    rig.settle();
     let (flags, frame, planes, _) = rig.frame(Capture::None).expect("a frame");
-    assert!(!flags.primary && flags.cursor, "decorating: {flags:?}");
+    assert!(!flags.primary && flags.cursor, "over a surface: {flags:?}");
     assert_eq!(planes.primary, PrimaryOutcome::Composited);
     assert_eq!(planes.cursor, CursorOutcome::OnPlane);
-    rig.flip(frame);
-
-    declare(&mut rig, CursorForm::Replace);
-    let (flags, frame, planes, _) = rig.frame(Capture::None).expect("a frame");
-    assert!(!flags.primary && !flags.cursor, "replacing: {flags:?}");
-    assert_eq!(planes.primary, PrimaryOutcome::Composited);
     rig.flip(frame);
 
     rig.fixture.state_mut().forget_policy_cursors();
@@ -2748,14 +2798,13 @@ fn a_cursor_of_the_policys_keeps_the_fullscreen_window_off_the_primary_plane() {
     );
 }
 
-/// m8-plan 3.2's plane rows (J-8615; the user's Q4 (a): a live cursor is composited, never put
-/// on the cursor plane): the plane rule reads a live cursor of the policy's as it reads a still
-/// one, from the frame's facts of its scene. On the SDR output, an HDR one and one turned by
-/// 90°, a live cursor's picture is in the scene for the tile and its wish is the still
-/// cursor's of the same form: decorating, the tile keeps the fullscreen window off the primary
-/// plane and the plain cursor goes where it would alone (its plane on the SDR output,
-/// composited for the HDR encode and for the turn); replacing, the cursor is composited
-/// (`Decorated`) on each.
+/// m8-plan 3.2's plane rows (J-8615): the plane rule reads a live cursor of the policy's as it
+/// reads a still one, from the frame's facts of its scene. On the SDR output, an HDR one and
+/// one turned by 90°, a live cursor's wish is the still cursor's of the same form: on the plane
+/// on the SDR output, composited for the HDR encode and for the turn, whether it is joined
+/// with the plain cursor over it or a picture in its place. The fullscreen window is offered to
+/// the primary plane only while no cursor of the policy's is in the tile: under one on the
+/// plane.
 #[test]
 fn a_live_cursor_is_on_the_planes_as_a_still_one_on_hdr_and_turned_outputs() {
     use koke_policy::contract::ui::{UiFill, UiLength, UiNode, UiNodeId, UiStyle};
@@ -2870,17 +2919,21 @@ fn a_live_cursor_is_on_the_planes_as_a_still_one_on_hdr_and_turned_outputs() {
                 Some(form == CursorForm::Replace),
                 "{case}: its picture in the scene"
             );
-            assert!(!flags.0 && !offered, "{case}: the primary plane composited");
-            let want = match (form, *output) {
-                (CursorForm::Replace, _) => composited(CursorReason::Decorated),
-                (_, "hdr") => composited(CursorReason::HdrOutput),
-                (_, "turned") => composited(CursorReason::Transform),
+            let on_plane = *output == "sdr";
+            assert_eq!(
+                (flags.0, offered),
+                (on_plane, on_plane),
+                "{case}: the window"
+            );
+            let want = match *output {
+                "hdr" => composited(CursorReason::HdrOutput),
+                "turned" => composited(CursorReason::Transform),
                 _ => CursorWish {
                     path: CursorPath::Plane,
                     reason: CursorReason::Plane,
                 },
             };
-            assert_eq!(cursor, Some(want), "{case}: the plain cursor");
+            assert_eq!(cursor, Some(want), "{case}: the cursor");
             assert_eq!(flags.1, want.path == CursorPath::Plane, "{case}");
         }
     }

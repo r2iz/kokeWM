@@ -1007,16 +1007,15 @@ fn a_heads_layer_surfaces_go_with_it() {
 }
 
 /// m6-s11 2's s11-cursor (WS): the log tells each head's cursor path as its queued frames
-/// take it: a cursor of the policy's that replaces the plain one is composited on the head
-/// under the pointer (DP-2) alone, never on DP-4 away from it; once it is forgotten, DP-2
-/// shows the plain cursor otherwise again.
+/// take it: a cursor of the policy's that replaces the plain one shows on the head under the
+/// pointer (DP-2) alone, never on DP-4 away from it; once it is forgotten, DP-2 shows the
+/// plain cursor again.
 #[test]
-fn the_log_tells_the_head_under_a_replacement_compositing_it_alone() {
+fn the_log_tells_the_head_under_a_replacement_showing_it_alone() {
     use crate::app::cursor::declared::{CursorDeclaration, CursorForm, CursorId, CursorScope};
     use crate::app::cursor::look::Look;
     use crate::app::policy::images::ImageKey;
     const TOLD: &str = "the output's cursor path changed";
-    const REPLACED: &str = "composited:Decorated";
     let _slot = GpuSlot::acquire();
     let dir = with_outputs_toml();
     let ((), log) = capture(|| {
@@ -1074,24 +1073,21 @@ fn the_log_tells_the_head_under_a_replacement_compositing_it_alone() {
         move_to(&mut s, 120.0, "DP-2 draws the plain cursor again");
         s.end();
     });
-    let paths = |output: &str| -> Vec<String> {
+    let replaced = |output: &str| -> Vec<bool> {
         log.lines(TOLD)
             .iter()
             .filter(|e| e.field("output") == Some(output))
-            .filter_map(|e| e.field("cursor").map(str::to_owned))
+            .filter_map(|e| e.field("replaced").map(|r| r == "true"))
             .collect()
     };
-    let dp2 = paths("DP-2");
-    let replaced = dp2.iter().position(|p| p == REPLACED);
+    let dp2 = replaced("DP-2");
+    let since = dp2.iter().position(|r| *r);
     assert!(
-        replaced.is_some_and(|i| i > 0 && dp2[i + 1..].iter().any(|p| p != REPLACED)),
-        "DP-2: the plain cursor, composited for the replacement, then otherwise: {dp2:?}"
+        since.is_some_and(|i| i > 0 && dp2[i + 1..].contains(&false)),
+        "DP-2: the plain cursor, the replacement, then the plain one: {dp2:?}"
     );
-    let dp4 = paths("DP-4");
-    assert!(
-        !dp4.iter().any(|p| p == REPLACED),
-        "DP-4 never composites it: {dp4:?}"
-    );
+    let dp4 = replaced("DP-4");
+    assert!(!dp4.contains(&true), "DP-4 never shows it: {dp4:?}");
 }
 
 /// The cursor at the seam of two heads shows on both (B3 with B4): a pointer move to DP-2's

@@ -23,8 +23,8 @@ use crate::elements::scene::{OutputElement, SceneCursor, SceneSnapshot};
 use crate::input::OutputId;
 use crate::output::drm::DrmPresenter;
 use crate::output::planes::{
-    Capture, CursorBuffer, CursorFacts, CursorMisfit, CursorPath, CursorReason, Depth, EncodeFacts,
-    FrameFacts, OutputFacts, PlaneSettings, PlaneWish, decide,
+    Capture, CursorBuffer, CursorFacts, CursorMisfit, CursorPath, CursorReason, DecorationFacts,
+    Depth, EncodeFacts, FrameFacts, OutputFacts, PlaneSettings, PlaneWish, decide,
 };
 use crate::output::render_state::{FrameOutcome, OutputRenderState};
 use crate::output::{CursorOutcome, NotTakenAt};
@@ -164,7 +164,7 @@ pub(super) fn on_window() -> (Fixture, TestClient) {
     (fixture, client)
 }
 
-fn output_frame(wire: u32) -> OutputFrame {
+pub(super) fn output_frame(wire: u32) -> OutputFrame {
     let (w, h) = (1280 * wire / 120, 800 * wire / 120);
     let side = |v: u32| i32::try_from(v).expect("a mode side");
     OutputFrame::new(
@@ -378,7 +378,7 @@ impl PlaneOutput {
     }
 
     /// The plane policy's wish for `scene`'s next frame.
-    fn wish(&self, scene: &SceneSnapshot) -> PlaneWish {
+    pub(super) fn wish(&self, scene: &SceneSnapshot) -> PlaneWish {
         let output = OutputFacts {
             encode: EncodeFacts::of(self.state.encode()),
             depth: Depth::Bits8,
@@ -403,10 +403,9 @@ impl PlaneOutput {
             framebuffer_effect: false,
             post_pass: false,
             cursor: scene_cursor_facts(scene, self.frame.scale()),
-            cursor_decoration: scene
-                .cursor_decoration
-                .as_ref()
-                .is_some_and(|d| !d.replaces),
+            cursor_decoration: (scene.cursor_decoration.as_ref())
+                .filter(|_| scene.policy_cursor_alone().is_none())
+                .map(|_| DecorationFacts::default()),
             primary_candidate: None,
             overlay_candidates: Vec::new(),
         };
@@ -428,11 +427,7 @@ impl PlaneOutput {
         let FrameOutcome::Queued { planes, .. } = outcome else {
             panic!("a frame: {outcome:?}");
         };
-        self.state
-            .presenter_mut()
-            .flipped()
-            .expect("a flip")
-            .expect("the queued frame flipped");
+        self.flip();
         let cursors = self.renderer.frames()[drawn..]
             .iter()
             .flat_map(|f| &f.ops)
@@ -444,6 +439,15 @@ impl PlaneOutput {
         (wish, planes.cursor, cursors)
     }
 
+    /// The queued frame shows.
+    pub(super) fn flip(&mut self) {
+        self.state
+            .presenter_mut()
+            .flipped()
+            .expect("a flip")
+            .expect("the queued frame flipped");
+    }
+
     /// Presents the unchanged `scene` until no buffer is left to redraw.
     pub(super) fn settle(&mut self, scene: &SceneSnapshot) {
         for _ in 0..8 {
@@ -453,13 +457,7 @@ impl PlaneOutput {
                 .present(&mut self.renderer, scene, wish.flags)
                 .expect("a present")
             {
-                FrameOutcome::Queued { .. } => {
-                    self.state
-                        .presenter_mut()
-                        .flipped()
-                        .expect("a flip")
-                        .expect("the queued frame flipped");
-                }
+                FrameOutcome::Queued { .. } => self.flip(),
                 _ => return,
             }
         }

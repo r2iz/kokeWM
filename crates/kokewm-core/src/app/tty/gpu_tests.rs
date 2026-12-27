@@ -97,6 +97,7 @@ mod capture_tone;
 mod changes;
 mod combinations;
 mod counts;
+mod cursor_cost;
 mod device_lost;
 mod driven_after_rollback;
 mod frame_times;

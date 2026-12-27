@@ -1,7 +1,7 @@
 2026-11-06T01:00:00.000000Z  INFO kokewm_core::app::shell::toplevels::taskbars: a taskbar bound bar=ManagerId(0) global=zwlr_foreign_toplevel_manager_v1 version=2 pid=4242 comm="fcitx5" toplevels=1
 2026-11-06T01:00:02.000000Z  INFO kokewm_core::app::tty::heads_change: a head as the heads change left it connector=DP-2 heads=3 enabled=true mode=600x360@60000 scale=1 vrr=on color=sdr wish=sdr wish_before=sdr
 2026-11-06T01:00:04.000000Z  INFO kokewm_core::app::ui::text_cache: the decorations' text rasters went up again after a device rebuild rasters=2 dropped=1
-2026-11-06T01:00:06.000000Z  INFO kokewm_core::app::cursor::path: the output's cursor path changed output=DP-2 cursor=composited:Decorated
+2026-11-06T01:00:06.000000Z  INFO kokewm_core::app::cursor::path: the output's cursor path changed output=DP-2 cursor=plane replaced=true
 2026-11-06T01:00:07.000000Z  INFO kokewm_core::app::screenshot::pick: a pick starts id=4 kind=Screenshot
 2026-11-06T01:00:08.000000Z  INFO kokewm_core::app::screenshot::pick: a pick's picture is answered id=4 width=300 height=150 scale=1.5 logical=200x100 outputs=fixture-1@1.5,fixture-2@1
 2026-11-06T01:00:10.000000Z  INFO kokewm_core::app::screenshot::color: a color is picked id=3 output=fixture-2 hdr=true color=[0.1568627450980392, 0.11764705882352941, 0.30196078431372547] at=Point(1320.5, 30.5)

@@ -10,8 +10,8 @@ use koke_geom::Transform;
 use super::{ELIGIBLE, NOT_RGB8, PLANE, frame, hdr, output, px, sdr, window};
 use crate::output::planes::{
     Candidate, CandidateReason, Capture, CursorBuffer, CursorFacts, CursorMisfit, CursorPath,
-    CursorReason, Depth, EncodeBlock, FrameFacts, OutputFacts, PlaneSettings, ScanoutReason,
-    SourceBuffer, SourceFacts, decide,
+    CursorReason, DecorationFacts, Depth, EncodeBlock, FrameFacts, OutputFacts, PlaneSettings,
+    ScanoutReason, SourceBuffer, SourceFacts, decide,
 };
 use crate::output::scanout_planes::NotTakenAt;
 
@@ -149,7 +149,7 @@ fn stage2_hdr10_is_independently_reachable_and_enforces_alpha_and_cursor_safety(
         framebuffer_effect: false,
         post_pass: false,
         cursor: CursorFacts::Hidden,
-        cursor_decoration: false,
+        cursor_decoration: None,
         primary_candidate: Some(window(ELIGIBLE)),
         overlay_candidates: vec![window(ELIGIBLE), window(ELIGIBLE)],
     };
@@ -240,7 +240,7 @@ fn stage3_hdr_cursor_is_independently_reachable_and_requires_verified_plane_and_
     post.post_pass = true;
     assert!(!decide(&stage3_only, &post).flags.cursor);
     let mut decorated = f.clone();
-    decorated.cursor_decoration = true;
+    decorated.cursor_decoration = Some(DecorationFacts::default());
     assert!(!decide(&stage3_only, &decorated).flags.cursor);
 
     let mut client_f = f.clone();
@@ -308,7 +308,7 @@ fn stage3_hdr_cursor_is_independently_reachable_and_requires_verified_plane_and_
         framebuffer_effect: false,
         post_pass: false,
         cursor: binary_theme(),
-        cursor_decoration: false,
+        cursor_decoration: None,
         primary_candidate: Some(window(ELIGIBLE)),
         overlay_candidates: vec![window(ELIGIBLE)],
     };

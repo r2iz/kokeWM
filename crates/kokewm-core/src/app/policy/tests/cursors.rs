@@ -117,7 +117,7 @@ fn a_hosts_cursors_show_and_their_refusals_are_told() {
         .scene_cursor_decoration(id)
         .expect("shown");
     assert_eq!(
-        (decoration.rect.origin().x(), decoration.rect.origin().y()),
+        (decoration.picture.loc.x(), decoration.picture.loc.y()),
         (98.0, 97.0),
         "its hotspot on the pointer"
     );

@@ -30,7 +30,9 @@
 //!   leaves it. None shows while the session is locked, off the outputs, or while the cursor
 //!   is hidden; one that replaces the plain cursor not while kokeWM shows its own shape (its
 //!   grabs' and its decorations' edges). The plane policy reads both
-//!   ([`facts::scene_cursor_facts`]: `CursorFacts::Decorated`, `FrameFacts::cursor_decoration`).
+//!   ([`facts::scene_cursor_facts`]: `CursorFacts::Policy`, `FrameFacts::cursor_decoration`):
+//!   one that replaces the plain cursor takes the cursor plane as a theme's image does, one
+//!   that decorates it with it, as one picture (`elements::joined`).
 //! - A live cursor of the policy's (version 5, m8-plan 3.2; [`live`]): its tree plays against
 //!   the pointer and the buttons held anywhere as the input comes ([`State::cursor_moved`], the
 //!   pointer's buttons, a cancel by the VT, the pointer leaving the outputs or the lock); it
@@ -72,6 +74,8 @@ pub(crate) mod path;
 pub(super) mod pictures;
 #[cfg(all(test, feature = "testkit"))]
 mod plane_tests;
+#[cfg(all(test, feature = "testkit"))]
+mod policy_plane_tests;
 pub(super) mod raster;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
@@ -493,8 +497,14 @@ impl State {
             .map(|c| (c.id, c.hotspot, c.form, c.brightness))?;
         let frame = self.outputs.get(id)?.frame;
         let output = frame.logical_rect().to_f64();
-        let pointer = self.pointer_location();
-        let corner = Point::new(pointer.x() - hotspot.x, pointer.y() - hotspot.y);
+        // On the output's pixel grid as the plain cursor is ([`Self::scene_cursor`]): the two are
+        // the same pixels apart wherever the pointer is.
+        let tip = frame.snap(self.pointer_location()).ok()?;
+        let px = |logical: f64| frame.scale().logical_to_physical_f64(logical).round() as i32;
+        let corner = frame.physical_to_global(Point::new(
+            tip.x().checked_sub(px(hotspot.x))?,
+            tip.y().checked_sub(px(hotspot.y))?,
+        ));
         let (picture, animating) = match self.cursor.declared.live_size(cursor) {
             Some((w, h)) => {
                 // Off this output it asks for no picture and no frame.
@@ -529,14 +539,14 @@ impl State {
         };
         let (w, h) = picture.logical_size();
         let size = Size::new(w, h).ok()?;
-        let rect = Rect::new(corner, size).ok()?;
+        let shows = Rect::new(corner, size).ok()?.intersects(&output);
         let pixels = Size::new(
             i32::try_from(picture.width).ok()?,
             i32::try_from(picture.height).ok()?,
         )
         .ok()?;
-        let drawn = rect.intersects(&output).then(|| SceneCursorDecoration {
-            rect,
+        let drawn = shows.then(|| SceneCursorDecoration {
+            size,
             replaces: form == CursorForm::Replace,
             brightness,
             picture: SceneImage {
@@ -1073,7 +1083,7 @@ fn policy_capture(
     )
     .ok()?;
     let decoration = SceneCursorDecoration {
-        rect: Rect::new(loc, Size::new(w, h).ok()?).ok()?,
+        size: Size::new(w, h).ok()?,
         replaces,
         brightness,
         picture: SceneImage {

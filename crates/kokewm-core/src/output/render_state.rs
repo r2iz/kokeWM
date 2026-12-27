@@ -661,8 +661,8 @@ impl<S: OutputSceneOps, P: OutputPresenter> OutputRenderState<S, P> {
             .flat_map(OutputElement::client_buffers)
             .cloned()
             .collect();
-        // An offered cursor shows in the tile only where the frame draws it (P1); a cursor
-        // of the policy's, never offered, shares the tile with the plain one (m6-plan 4.8).
+        // An offered cursor shows in the tile only where the frame draws it (P1); a decoration
+        // that is not offered with the plain one shares the tile with it (m6-plan 4.8).
         let cursor = elements
             .iter()
             .filter_map(OutputElement::tile_region)
