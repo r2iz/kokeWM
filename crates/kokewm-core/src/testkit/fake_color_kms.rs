@@ -5,7 +5,8 @@
 //! blob that a property holds stays readable and committable until a commit replaces it
 //! there; a commit naming a blob that no longer exists is refused (EINVAL), and so is
 //! destroying one (ENOENT) or destroying a held blob twice (EPERM, not the file's any more).
-//! A test can also change a value as another DRM master would, or have the driver keep one.
+//! A test can also change a value as another DRM master would, have the driver keep one, or
+//! have it set a mode for a change of one ([`needs_modeset`](FakeColorKms::needs_modeset)).
 //! While the seat has the device paused ([`set_paused`](FakeColorKms::set_paused)), the fd
 //! is not to be used (libseat.h): every call made then is recorded
 //! ([`calls_while_paused`](FakeColorKms::calls_while_paused)) and done all the same.
@@ -103,6 +104,8 @@ pub(crate) struct FakeColorKms {
     kept: BTreeMap<(u32, u32), u64>,
     commits: Vec<(CommitMode, Vec<PropertyWrite>)>,
     refusals: Vec<(CommitMode, Errno)>,
+    /// The properties whose values change with a modeset only.
+    modeset_properties: BTreeSet<u32>,
     failing_blob: Option<Errno>,
     /// The seat has the device paused.
     paused: bool,
@@ -152,6 +155,16 @@ impl FakeColorKms {
     /// The next commit made as `mode` fails with `errno`. Refusals queue up in order.
     pub(crate) fn refuse_next(&mut self, mode: CommitMode, errno: Errno) {
         self.refusals.push((mode, errno));
+    }
+
+    /// From now on the driver sets a mode for a change of `property` if `needed`: a commit
+    /// that changes it, and may not, is refused (EINVAL).
+    pub(crate) fn needs_modeset(&mut self, property: u32, needed: bool) {
+        if needed {
+            self.modeset_properties.insert(property);
+        } else {
+            self.modeset_properties.remove(&property);
+        }
     }
 
     /// The next blob fails to be made, with `errno`.
@@ -265,10 +278,15 @@ impl ColorKms for FakeColorKms {
         if let Some(at) = self.refusals.iter().position(|&(m, _)| m == mode) {
             return Err(self.refusals.remove(at).1.into());
         }
-        if writes.iter().any(|w| self.names_a_missing_blob(w)) {
+        let lacks_modeset = |w: &PropertyWrite| {
+            self.modeset_properties.contains(&w.property)
+                && !mode.allows_modeset()
+                && self.value(w.object, w.property) != Some(w.value)
+        };
+        if (writes.iter()).any(|w| self.names_a_missing_blob(w) || lacks_modeset(w)) {
             return Err(Errno::INVAL.into());
         }
-        if mode != CommitMode::Test {
+        if !mode.is_test() {
             for w in writes {
                 self.values.insert((w.object, w.property), w.value);
             }
@@ -304,8 +322,10 @@ mod tests {
     fn a_test_changes_no_value() {
         let mut kms = FakeColorKms::new([METADATA]);
 
-        kms.commit(&[write(MAX_BPC, 10)], CommitMode::Test).unwrap();
-        assert_eq!(kms.value(CONNECTOR, MAX_BPC), None);
+        for test in [CommitMode::Test, CommitMode::TestRamp] {
+            kms.commit(&[write(MAX_BPC, 10)], test).unwrap();
+            assert_eq!(kms.value(CONNECTOR, MAX_BPC), None);
+        }
         kms.commit(&[write(MAX_BPC, 10)], CommitMode::Blocking)
             .unwrap();
         assert_eq!(kms.value(CONNECTOR, MAX_BPC), Some(10));
@@ -313,7 +333,7 @@ mod tests {
             kms.commit(&[write(MAX_BPC, value)], mode).unwrap();
             assert_eq!(kms.value(CONNECTOR, MAX_BPC), Some(value));
         }
-        assert_eq!(kms.commits().len(), 4);
+        assert_eq!(kms.commits().len(), 5);
     }
 
     #[test]
@@ -331,6 +351,25 @@ mod tests {
         assert_eq!(Errno::from_io_error(&refused), Some(Errno::ACCESS));
         assert_eq!(kms.value(CONNECTOR, MAX_BPC), Some(12));
         assert_eq!(kms.commits().len(), 3, "refused commits are recorded too");
+    }
+
+    /// As a driver whose modeset would be needed refuses a commit that allows none, in a test
+    /// too; what the commit leaves as it is needs none.
+    #[test]
+    fn a_change_that_needs_a_modeset_is_refused_where_none_is_allowed() {
+        let mut kms = FakeColorKms::new([METADATA]);
+        kms.needs_modeset(MAX_BPC, true);
+
+        for mode in [CommitMode::Flip, CommitMode::AtOnce, CommitMode::TestRamp] {
+            let refused = kms.commit(&[write(MAX_BPC, 10)], mode).unwrap_err();
+            assert_eq!(Errno::from_io_error(&refused), Some(Errno::INVAL));
+        }
+        for mode in [CommitMode::Test, CommitMode::Blocking, CommitMode::Flip] {
+            kms.commit(&[write(MAX_BPC, 10)], mode).unwrap();
+        }
+        kms.needs_modeset(MAX_BPC, false);
+        kms.commit(&[write(MAX_BPC, 8)], CommitMode::Flip).unwrap();
+        assert_eq!(kms.value(CONNECTOR, MAX_BPC), Some(8));
     }
 
     /// As the kernel refuses an unknown blob id (EINVAL): a commit naming a destroyed blob

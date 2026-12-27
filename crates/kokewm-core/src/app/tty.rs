@@ -3384,6 +3384,7 @@ mod tests {
 
     use super::ReleasedOnDrop;
     use crate::assert_census_eq;
+    use crate::backend::tty::color::RampCommit;
     use crate::backend::tty::color::ramp::GAMMA_BLOB;
     use crate::backend::tty::color::writer::CommitMode;
     use crate::backend::tty::color::{
@@ -3758,5 +3759,29 @@ mod tests {
             assert!(color.owned_blobs().is_empty(), "{state:?}");
             assert_eq!(census.snapshot().count(GAMMA_BLOB), 0);
         }
+    }
+
+    /// Codex G1: a ramp whose client is gone, and that KMS did not let go of then, is on the
+    /// CRTC still: the exit's color, which may set a mode, takes it off.
+    #[test]
+    fn a_release_takes_off_a_ramp_that_was_stuck() {
+        let journal = TtyJournal::new();
+        let mut kms = device(&journal);
+        let color = kms.color_kms();
+        kms.apply(&SDR).expect("the color");
+        let ramp = GammaRamp::from_table(&vec![9; 3 * dp2::GAMMA_LUT_SIZE as usize]);
+        kms.want_ramp(dp2::CONNECTOR, ramp);
+        kms.write_ramp(dp2::CONNECTOR, RampCommit::Flip).unwrap();
+        kms.want_ramp(dp2::CONNECTOR, None);
+        color.borrow_mut().needs_modeset(dp2::GAMMA_LUT, true);
+        kms.write_ramp(dp2::CONNECTOR, RampCommit::Flip)
+            .expect_err("it would need a modeset");
+
+        let ((), log) = capture(|| kms.release());
+
+        one_line(&log, "color restore ok");
+        let color = color.borrow();
+        assert_eq!(color.value(dp2::CRTC, dp2::GAMMA_LUT), Some(0));
+        assert!(color.owned_blobs().is_empty());
     }
 }

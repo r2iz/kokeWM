@@ -959,6 +959,12 @@ impl ConnectorRamps for FakeKms {
             .is_some_and(|(_, writer)| writer.ramp_due())
     }
 
+    fn has_ramp(&self, connector: u32) -> bool {
+        self.writers
+            .get(&connector)
+            .is_some_and(|(_, writer)| writer.has_ramp())
+    }
+
     /// [`RampError::NotNow`] while paused or not activated, as `KmsDevice`.
     fn write_ramp(&mut self, connector: u32, commit: RampCommit) -> Result<(), RampError> {
         self.journal.record(TtyEntry::Ramp { connector, commit });
@@ -1010,8 +1016,8 @@ impl ConnectorColor for FakeKms {
         self.written_on(dp2::CONNECTOR)
     }
 
-    fn ramp_due(&self) -> bool {
-        ConnectorRamps::ramp_due(self, dp2::CONNECTOR)
+    fn has_ramp(&self) -> bool {
+        ConnectorRamps::has_ramp(self, dp2::CONNECTOR)
     }
 }
 
@@ -1692,6 +1698,17 @@ mod tests {
         kms.want_ramp(undriven, Some(ramp()));
         assert_eq!(kms.ramp_steps(undriven), None);
         assert!(!ConnectorRamps::ramp_due(&kms, undriven));
+
+        // One that KMS did not let go of when its client went (Codex G1).
+        kms.want_ramp(dp2::CONNECTOR, Some(ramp()));
+        kms.write_ramp(dp2::CONNECTOR, RampCommit::Flip).unwrap();
+        kms.want_ramp(dp2::CONNECTOR, None);
+        let color = kms.color_kms();
+        color.borrow_mut().needs_modeset(dp2::GAMMA_LUT, true);
+        (kms.write_ramp(dp2::CONNECTOR, RampCommit::Flip)).unwrap_err();
+        color.borrow_mut().needs_modeset(dp2::GAMMA_LUT, false);
+        ConnectorRamps::drop_ramp(&mut kms, dp2::CONNECTOR);
+        assert!(!has_ramp(&kms));
     }
 
     /// The device lets its blob go when dropped, whether the guard restored the connector or

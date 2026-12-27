@@ -29,7 +29,7 @@ pub(crate) const PROPERTY_BLOB: CensusKey = CensusKey::new("kms.property_blob");
 
 /// How a commit is made. The color's ([`Test`](Self::Test), [`Blocking`](Self::Blocking))
 /// allow a modeset: i915 modesets for every change of the connector's color state (S3), and
-/// refuses it otherwise. The gamma ramp's own ([`RampCommit`]) allow none.
+/// refuses it otherwise. The gamma ramp's own ([`RampCommit`]) and their test allow none.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CommitMode {
     /// TEST_ONLY.
@@ -40,6 +40,20 @@ pub(crate) enum CommitMode {
     Flip,
     /// [`RampCommit::AtOnce`].
     AtOnce,
+    /// TEST_ONLY, of a ramp's own commit.
+    TestRamp,
+}
+
+impl CommitMode {
+    /// Whether the commit changes nothing.
+    pub(crate) fn is_test(self) -> bool {
+        matches!(self, Self::Test | Self::TestRamp)
+    }
+
+    /// Whether KMS may set a mode for the commit.
+    pub(crate) fn allows_modeset(self) -> bool {
+        matches!(self, Self::Test | Self::Blocking)
+    }
 }
 
 impl From<RampCommit> for CommitMode {
@@ -222,9 +236,15 @@ impl ColorWriter {
     }
 
     /// Whether the CRTC holds another ramp than it is to hold now: the wanted one, or the
-    /// identity while the connector shows HDR and while the ramp is withdrawn or given up.
+    /// identity while the connector shows HDR and while the ramp is withdrawn or given up. An
+    /// identity that KMS refused is not due again until another ramp is wanted.
     pub(crate) fn ramp_due(&self) -> bool {
         self.ramp.is_due(self.written.hdr_metadata.is_some())
+    }
+
+    /// Whether a ramp is on the CRTC, due to go or not.
+    pub(crate) fn has_ramp(&self) -> bool {
+        self.ramp.is_shown()
     }
 
     /// Whether KMS refused the wanted ramp since this was asked last. The ramp is given up
@@ -247,19 +267,21 @@ impl ColorWriter {
             self.ramp.written(kms, ramp);
             return Ok(());
         };
-        // An error of the moment (the CRTC is busy, or off when a flip was asked) is not the
-        // ramp's: KMS then still takes the ramp in a test.
-        let not_now = matches!(
-            Errno::from_io_error(&e),
-            Some(Errno::ACCESS | Errno::PERM | Errno::BUSY)
-        ) || kms.commit(&[gamma], CommitMode::Test).is_ok();
+        // An error of the moment (the CRTC is busy, say) is not the ramp's: KMS then still takes
+        // the ramp in a test, and the ramp is tried again. Were it refused for something else
+        // that no test tells, that would not end by itself.
+        let not_now = of_the_moment(&e)
+            || match kms.commit(&[gamma], CommitMode::TestRamp) {
+                Ok(()) => self.ramp.try_again(),
+                Err(e) => of_the_moment(&e),
+            };
         let identity = ramp.blob().is_none();
         self.ramp.dropped(kms, ramp);
         if not_now {
             return Err(RampError::NotNow(e));
         }
         if identity {
-            self.ramp.give_up_the_identity(kms);
+            self.ramp.give_up_the_identity();
         } else {
             self.ramp.give_up();
         }
@@ -373,6 +395,15 @@ fn destroy(kms: &mut impl ColorKms, blob: Option<HeldBlob>) {
     {
         tracing::warn!(blob = blob.id.0, "cannot destroy a property blob: {e}");
     }
+}
+
+/// Whether `e` says nothing of what was committed: this process is not the DRM master, or the
+/// CRTC is busy.
+fn of_the_moment(e: &io::Error) -> bool {
+    matches!(
+        Errno::from_io_error(e),
+        Some(Errno::ACCESS | Errno::PERM | Errno::BUSY)
+    )
 }
 
 /// The error of a blob or commit that KMS refused.

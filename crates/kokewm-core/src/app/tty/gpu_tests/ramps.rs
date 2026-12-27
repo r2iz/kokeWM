@@ -585,7 +585,8 @@ fn a_ramp_kms_refuses_fails_the_control() {
     let (mut s, mut client, control) = warmed();
     let kms = s.app.kms.color_kms();
     kms.borrow_mut().refuse_next(CommitMode::Flip, Errno::INVAL);
-    kms.borrow_mut().refuse_next(CommitMode::Test, Errno::INVAL);
+    kms.borrow_mut()
+        .refuse_next(CommitMode::TestRamp, Errno::INVAL);
 
     client.set_gamma(control, &table(20_000));
     s.until(&mut client, "the control fails", |_, c| {
@@ -593,6 +594,35 @@ fn a_ramp_kms_refuses_fails_the_control() {
     });
     s.until(&mut client, "the identity shows", |s, _| s.blue().is_none());
 
+    s.settle(&mut client);
+    s.end();
+}
+
+/// Decision 5: a ramp that would need a modeset fails its control as well, the first time it is
+/// written (Codex G2). The one it was to replace, which cannot be taken off either, is not
+/// tried again and again, and still goes before kokeWM gives the VT away (Codex G1).
+#[test]
+fn a_ramp_that_needs_a_modeset_fails_the_control_and_the_former_one_goes_with_the_vt() {
+    let _slot = GpuSlot::acquire();
+    let (mut s, mut client, control) = warmed();
+    let kms = s.app.kms.color_kms();
+    kms.borrow_mut().needs_modeset(dp2::GAMMA_LUT, true);
+
+    client.set_gamma(control, &table(20_000));
+    s.until(&mut client, "the control fails", |_, c| {
+        c.gamma_events(control) == [SIZE, GammaEvent::Failed]
+    });
+    s.run_along(&mut client, Duration::from_millis(250));
+    assert_eq!(s.ramps(), [FLIPPED, FLIPPED], "the ramp, then the identity");
+    s.run_along(&mut client, Duration::from_millis(250));
+    assert_eq!(s.ramps().len(), 2, "neither is tried again");
+    assert_eq!(s.blue(), Some(40_000), "what the CRTC shows");
+
+    kms.borrow_mut().needs_modeset(dp2::GAMMA_LUT, false);
+    s.journal.take();
+    s.app.switch_vt(3).expect("the seat switches");
+    assert_eq!(s.blue(), None);
+    assert_eq!(s.journal.take(), [WITHDRAWN, TtyEntry::SwitchVt(3)]);
     s.settle(&mut client);
     s.end();
 }

@@ -69,9 +69,9 @@ pub(crate) trait ConnectorColor {
     /// The state written last ([`ConnectorColorState::SDR`] before any).
     fn written(&self) -> &ConnectorColorState;
 
-    /// Whether the CRTC holds another gamma ramp than it is to hold now
-    /// ([`ConnectorRamps::ramp_due`]). False where no ramp is written.
-    fn ramp_due(&self) -> bool {
+    /// Whether a gamma ramp is on the CRTC ([`ConnectorRamps::has_ramp`]). False where no ramp
+    /// is written.
+    fn has_ramp(&self) -> bool {
         false
     }
 
@@ -82,11 +82,11 @@ pub(crate) trait ConnectorColor {
         true
     }
 
-    /// Writes [`ConnectorColorState::SDR`] unless it is written already with no gamma ramp
-    /// due, for the guard that lets the device go. Not the DRM master, or paused, is
+    /// Writes [`ConnectorColorState::SDR`] unless it is written already with no gamma ramp on
+    /// the CRTC, for the guard that lets the device go. Not the DRM master, or paused, is
     /// [`Restored::SessionLost`].
     fn restore_default(&mut self) -> Restored {
-        if *self.written() == ConnectorColorState::SDR && !self.ramp_due() {
+        if *self.written() == ConnectorColorState::SDR && !self.has_ramp() {
             return Restored::AlreadyDefault;
         }
         match self.apply(&ConnectorColorState::SDR) {
@@ -108,8 +108,12 @@ pub(crate) trait ConnectorRamps {
     /// `connector` is to show `ramp` from now on, or none. Commits nothing.
     fn want_ramp(&mut self, connector: u32, ramp: Option<GammaRamp>);
 
-    /// Whether `connector`'s CRTC holds another ramp than it is to hold now.
+    /// Whether `connector`'s CRTC holds another ramp than it is to hold now, and KMS may take
+    /// that one.
     fn ramp_due(&self, connector: u32) -> bool;
+
+    /// Whether a ramp is on `connector`'s CRTC, due to go or not.
+    fn has_ramp(&self, connector: u32) -> bool;
 
     /// Puts on `connector`'s CRTC the ramp it is to hold now, in a commit of its own. A ramp
     /// KMS refuses is given up until another one is wanted
@@ -120,7 +124,7 @@ pub(crate) trait ConnectorRamps {
     /// wanted, and goes from the CRTC at once.
     fn drop_ramp(&mut self, connector: u32) {
         self.want_ramp(connector, None);
-        if self.ramp_due(connector)
+        if self.has_ramp(connector)
             && let Err(e) = self.write_ramp(connector, RampCommit::AtOnce)
         {
             tracing::warn!(%e, connector, "the gamma ramp of a head let go stays on its CRTC");
@@ -186,8 +190,8 @@ impl<K: ConnectorColors> ConnectorColor for OnConnector<'_, K> {
         self.colors.written_on(self.connector)
     }
 
-    fn ramp_due(&self) -> bool {
-        self.colors.ramp_due(self.connector)
+    fn has_ramp(&self) -> bool {
+        self.colors.has_ramp(self.connector)
     }
 }
 
@@ -278,7 +282,7 @@ mod tests {
     /// A connector that has `written` and answers the next apply with `answer`.
     struct Connector {
         written: ConnectorColorState,
-        ramp_due: bool,
+        has_ramp: bool,
         answer: Option<Result<ReadBack, ColorApplyError>>,
         applied: Vec<ConnectorColorState>,
     }
@@ -287,7 +291,7 @@ mod tests {
         fn new(written: ConnectorColorState, answer: Result<ReadBack, ColorApplyError>) -> Self {
             Self {
                 written,
-                ramp_due: false,
+                has_ramp: false,
                 answer: Some(answer),
                 applied: Vec::new(),
             }
@@ -308,8 +312,8 @@ mod tests {
             &self.written
         }
 
-        fn ramp_due(&self) -> bool {
-            self.ramp_due
+        fn has_ramp(&self) -> bool {
+            self.has_ramp
         }
     }
 
@@ -349,7 +353,7 @@ mod tests {
     fn restoring_the_sdr_default_over_a_gamma_ramp_writes_it() {
         let sdr = ConnectorColorState::SDR;
         let mut connector = Connector::new(sdr, Ok(read_back(sdr)));
-        connector.ramp_due = true;
+        connector.has_ramp = true;
 
         let restored = connector.restore_default();
 
