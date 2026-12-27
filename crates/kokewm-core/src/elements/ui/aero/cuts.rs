@@ -12,6 +12,11 @@
 //! | scales and moves | to the next whole px toward the hole | to the nearest whole px | past it, so that the box's shape covers it once |
 //! | turns or tilts | half a px toward the hole | as it is | past it, as far as the shape's coverage reaches |
 //!
+//! What a client leaves out of its blur region is a hole only where something lies over the glass
+//! there ([`Cuts::beside`]). A line is beside the hole if every part that ends on it does so beside
+//! what lies over it: one that is beside a gap anywhere stays as it is, so that no gap is filled
+//! (a thin line may then show along what lies over the glass beside the same line).
+//!
 //! Upright, the parts stay rectangles that the shape's clip cuts ([`ShapePlace::clip`]); else
 //! each is drawn as [`Piece`]s, cut along every line so that two of them share their corners.
 //!
@@ -81,7 +86,8 @@ impl Cut {
     /// Where the part is drawn on the output when `map` draws the box `whole`; `None` if nothing
     /// is left of it there.
     pub(crate) fn under(&self, whole: &Part, map: &Map) -> Option<Cuts> {
-        Lines::of(&self.all, whole, map)?.drawn(&self.all[self.at..=self.at], map)
+        let lines = Lines::of(&self.all, |_| true, whole, map)?;
+        lines.drawn(&self.all[self.at..=self.at], map)
     }
 }
 
@@ -96,12 +102,24 @@ impl From<Part> for Cut {
 }
 
 impl Cuts {
+    /// Where `parts` are drawn on the output when `map` draws the box `whole`, as
+    /// [`Self::under`], but with a hole beside them only where `is_hole` says so of the px along
+    /// their edges that they leave out.
+    pub(crate) fn beside(
+        parts: &[Part],
+        is_hole: impl Fn(&Part) -> bool,
+        whole: &Part,
+        map: &Map,
+    ) -> Option<Self> {
+        Lines::of(parts, is_hole, whole, map)?.drawn(parts, map)
+    }
+
     /// Where the parts are drawn on the output when `map` draws the box `whole`; `None` if
     /// nothing is left of them there. (Those drawn as pieces already keep their maps, `map`
     /// after them.)
     pub(crate) fn under(&self, whole: &Part, map: &Map) -> Option<Self> {
         match self {
-            Self::Boxes(parts) => Lines::of(parts, whole, map)?.drawn(parts, map),
+            Self::Boxes(parts) => Self::beside(parts, |_| true, whole, map),
             Self::Pieces(pieces) => {
                 let mapped = pieces.iter().map(|piece| Piece {
                     map: piece.map.then(map),
@@ -134,14 +152,19 @@ enum Beside {
     /// The hole, after the line (to its right, below it).
     HoleAfter,
     HoleBefore,
-    /// What is left on both sides wherever the line parts anything, or the hole on either.
+    /// What is left on both sides wherever the line parts anything, the hole on either, or a gap.
     Neither,
 }
 
 impl Lines {
-    /// The lines of `parts` of the box `whole` as `map` draws it; `None` if the map does not
-    /// draw the box.
-    fn of(parts: &[Part], whole: &Part, map: &Map) -> Option<Self> {
+    /// The lines of `parts` of the box `whole` as `map` draws it, with holes beside them where
+    /// `is_hole` says so ([`Cuts::beside`]); `None` if the map does not draw the box.
+    fn of(
+        parts: &[Part],
+        is_hole: impl Fn(&Part) -> bool,
+        whole: &Part,
+        map: &Map,
+    ) -> Option<Self> {
         let edges = |ends: fn(&Part) -> [f64; 2]| {
             let mut at: Vec<f64> = parts.iter().chain([whole]).flat_map(ends).collect();
             at.sort_unstable_by(f64::total_cmp);
@@ -163,8 +186,11 @@ impl Lines {
             }
         }
         let left = |x: usize, y: usize| left[y * columns + x];
-        let across = beside(xs.len(), ys.len(), left);
-        let down = beside(ys.len(), xs.len(), |y, x| left(x, y));
+        let hole = |[l, r]: [f64; 2], [t, b]: [f64; 2]| {
+            Rect::from_edges(l, t, r, b).is_ok_and(|strip| is_hole(&strip))
+        };
+        let across = beside(&xs, &ys, left, hole);
+        let down = beside(&ys, &xs, |y, x| left(x, y), |y, x| hole(x, y));
         let upright = keeps_upright(map);
         if upright {
             let [[sx, _, tx], [_, sy, ty], _] = map.rows();
@@ -248,15 +274,28 @@ impl Lines {
     }
 }
 
-/// What lies beside each of `lines` lines within the box, across `others`: `left` tells whether
-/// the cell after the `i`th line and the `j`th of the others is left.
-fn beside(lines: usize, others: usize, left: impl Fn(usize, usize) -> bool) -> Vec<Beside> {
+/// What lies beside each of `lines` within the box, across `others`: `left` tells whether the cell
+/// after the `i`th line and the `j`th of the others is left, `is_hole` whether what is not left
+/// between two places, and between two of the others, is the hole.
+fn beside(
+    lines: &[f64],
+    others: &[f64],
+    left: impl Fn(usize, usize) -> bool,
+    is_hole: impl Fn([f64; 2], [f64; 2]) -> bool,
+) -> Vec<Beside> {
     let of = |at: usize| {
+        let line = lines[at];
         let (mut after, mut before) = (false, false);
-        for other in 0..others - 1 {
-            let sides = [left(at - 1, other), left(at, other)];
-            after |= sides == [true, false];
-            before |= sides == [false, true];
+        for (other, along) in others.array_windows().enumerate() {
+            let (side, px) = match [left(at - 1, other), left(at, other)] {
+                [true, false] => (&mut after, [line, line + 1.0]),
+                [false, true] => (&mut before, [line - 1.0, line]),
+                _ => continue,
+            };
+            if !is_hole(px, *along) {
+                return Beside::Neither;
+            }
+            *side = true;
         }
         match (after, before) {
             (true, false) => Beside::HoleAfter,
@@ -264,7 +303,7 @@ fn beside(lines: usize, others: usize, left: impl Fn(usize, usize) -> bool) -> V
             _ => Beside::Neither,
         }
     };
-    (1..lines - 1).map(of).collect()
+    (1..lines.len() - 1).map(of).collect()
 }
 
 /// `lines` (the box's own edges the first and the last) drawn at whole px of the output, which

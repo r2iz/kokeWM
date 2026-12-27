@@ -2652,6 +2652,9 @@ fn a_turned_windows_glass_keeps_around_the_client_it_leaves_out() {
                 0,
                 "the {whose}'s {kind}: {pieces:?}"
             );
+            // Half a px of the output under the client.
+            let under = |by: f64| holds(Point::new(middle(&client).x(), client.top() + by));
+            assert_eq!([0.49, 0.51].map(under), [1, 0], "the {whose}'s {kind}");
         }
     }
 

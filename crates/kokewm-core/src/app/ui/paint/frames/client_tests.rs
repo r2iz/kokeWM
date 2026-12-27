@@ -8,9 +8,10 @@ use koke_geom::{GlobalLogical, Homography, OutputFrame, Point, Rect, Scale120, S
 use koke_resource::census::Census;
 use koke_ui::{Backdrop, Color, Style};
 use smithay::backend::renderer::Color32F;
+use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::element::{Element, Id};
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
-use smithay::utils::{Physical, Rectangle};
+use smithay::utils::{Physical, Rectangle, Transform as SmithayTransform};
 
 use crate::app::policy::bridge::Effect;
 use crate::app::policy::images::{ImageBudget, ImageStore};
@@ -20,6 +21,7 @@ use crate::app::ui::revision::UiSceneRevision;
 use crate::app::ui::text_cache::testing::library;
 use crate::app::window_layers::bent::testing::{framed, framed_looking, ssd};
 use crate::elements::effect::SnapshotKey;
+use crate::elements::fold::Piece;
 use crate::elements::ghost::GhostGlass;
 use crate::elements::overlay::{OverlayCache, output_elements};
 use crate::elements::scene::{OutputElement, SceneSnapshot};
@@ -33,7 +35,9 @@ use crate::testkit::client::{
     TestClient,
 };
 use crate::testkit::fixture::Fixture;
-use crate::testkit::recording::{RecordingRenderer, RecordingTexture};
+use crate::testkit::recording::{
+    RecordedOp, RecordingFramebuffer, RecordingRenderer, RecordingTexture,
+};
 use crate::wm::WindowId;
 use crate::wm::ops::WmOp;
 
@@ -148,6 +152,23 @@ fn glass_pieces(pieces: Option<&std::rc::Rc<dyn std::any::Any>>) -> Vec<GlassEle
             _ => None,
         })
         .collect()
+}
+
+/// What a glass among `elements` that is turned or tilted is drawn in.
+fn pieces_drawn(fixture: &Fixture, elements: &Elements) -> Vec<Piece> {
+    let out = output(fixture).physical_size();
+    let mut renderer = RecordingRenderer::new();
+    let mut fb = RecordingFramebuffer::new((out.w(), out.h()).into());
+    OutputDamageTracker::new((out.w(), out.h()), 1.0, SmithayTransform::Normal)
+        .render_output(&mut renderer, &mut fb, 0, elements, Color32F::TRANSPARENT)
+        .expect("a frame");
+    let ops = renderer.take_frames().into_iter().flat_map(|f| f.ops);
+    ops.filter_map(|op| match op {
+        RecordedOp::BeginPieces(pieces) => Some(pieces),
+        _ => None,
+    })
+    .flatten()
+    .collect()
 }
 
 fn covered(rects: &[Rectangle<i32, Physical>]) -> i32 {
@@ -1003,6 +1024,39 @@ fn the_blur_goes_with_a_window_on_its_plane() {
             assert_eq!(frame.mapped_blurs(), 1);
         }
     }
+}
+
+/// Turned, the blur goes a little under the opaque contents it was cut around, and not into what
+/// its client left out of the region.
+#[test]
+fn a_turned_windows_blur_goes_under_opaque_contents_and_fills_no_gap() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let mut client = fixture.connect().expect("a client");
+    let toplevel = bare(&mut fixture, &mut client, (100.0, 100.0));
+    opaque(&mut client, toplevel, [0, 0, 64, 20]);
+    let bars = [(0, 0, 30, 48), (31, 0, 33, 48)];
+    blur(&mut fixture, &mut client, toplevel, &bars);
+    let rest = rest_of(&fixture, latest(&fixture));
+    let mut scene = scene_of(&mut fixture);
+    scene.windows[0].visual = Some(VisualState {
+        rotation: 0.3,
+        ..VisualState::identity(rest)
+    });
+    let mut frame = frame_of(&fixture);
+    let elements = drawn_in(&mut fixture, &mut scene, &mut frame);
+    let pieces = pieces_drawn(&fixture, &elements);
+    let times = |x: f64, y: f64| {
+        let holds = |piece: &&Piece| {
+            let [from, .., to] = piece.part;
+            let (x, y) = (100.0 + x, 100.0 + y);
+            (from.x()..to.x()).contains(&x) && (from.y()..to.y()).contains(&y)
+        };
+        pieces.iter().filter(holds).count()
+    };
+    for x in [15.0, 50.0] {
+        assert_eq!([18.0, 19.6, 30.0].map(|y| times(x, y)), [0, 1, 1], "{x}");
+    }
+    assert_eq!([30.1, 30.5, 30.9].map(|x| times(x, 30.0)), [0; 3]);
 }
 
 /// On a mesh, the glass of a decorated window is its decoration's to bend with it (the pieces

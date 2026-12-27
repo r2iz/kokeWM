@@ -775,7 +775,8 @@ impl GlassLie {
         };
         // The pieces on the output blur; one off it draws nothing (its tint is clipped too).
         let region = match self.around(drawn) {
-            Some(parts) => Some(GlassRegion::new(parts)?),
+            // All that is beside them is under the client.
+            Some(parts) => Some(GlassRegion::new(parts)?.beside(self.whole())),
             None => self.region.clone(),
         };
         let pieces: Rc<[Piece]> = match (region, drawn) {

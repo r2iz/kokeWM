@@ -701,7 +701,8 @@ impl Walk<'_> {
         };
         let asked = asked.into_iter().filter_map(|r| r.intersection(bounds));
         let opaque = placed[..=at].iter().flat_map(|p| self.opaque(p));
-        let mut region = cut(asked.collect(), largest(opaque, MAX_HOLES));
+        let mut over = largest(opaque, MAX_HOLES);
+        let mut region = cut(asked.collect(), over.iter().copied());
         if let Some((_, hidden)) = &tree.decoration {
             let below = placed[at + 1..].iter().map(|p| p.geometry);
             let hidden = hidden.iter().copied().filter(|r| r.overlaps(bounds));
@@ -717,8 +718,9 @@ impl Walk<'_> {
             {
                 return None;
             }
+            over.extend(next_below);
         }
-        GlassRegion::new(region)
+        Some(GlassRegion::new(region)?.beside(over))
     }
 
     /// What `placed` says of itself that it is opaque, on the pixels a blur region of the same

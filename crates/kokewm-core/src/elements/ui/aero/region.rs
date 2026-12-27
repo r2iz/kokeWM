@@ -20,7 +20,7 @@ use super::cuts::Cuts;
 use super::pieces::{area, keeps_upright, reach, read_region};
 use crate::elements::commit::DrawnBits;
 use crate::elements::fold::{self, Piece};
-use crate::geom_bridge::rect_from_smithay;
+use crate::geom_bridge::{rect_from_smithay, rect_to_smithay};
 
 /// The most boxes one glass's blur is computed for.
 pub(crate) const MAX_BOXES: usize = 8;
@@ -45,7 +45,11 @@ const FAR: i32 = 1 << 29;
 
 /// A region: disjoint rectangles in whole physical px where its glass lies, none of them empty.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct GlassRegion(Rc<[Rectangle<i32, Physical>]>);
+pub(crate) struct GlassRegion {
+    rects: Rc<[Rectangle<i32, Physical>]>,
+    /// What lies over it beside the rectangles ([`Self::beside`]).
+    over: Rc<[Rectangle<i32, Physical>]>,
+}
 
 /// A box a glass's blur is computed for, and what of the region it draws there.
 #[derive(Clone, Debug, PartialEq)]
@@ -114,13 +118,25 @@ impl GlassRegion {
     /// The region of `rects` (disjoint); `None` if they cover nothing, or are too many.
     pub(crate) fn new(rects: Vec<Rectangle<i32, Physical>>) -> Option<Self> {
         let rects: Rc<[_]> = rects.into_iter().filter(|r| !r.is_empty()).collect();
+        let over = Rc::from([]);
         (1..=MAX_RECTS)
             .contains(&rects.len())
-            .then_some(Self(rects))
+            .then_some(Self { rects, over })
+    }
+
+    /// The same region, `over` lying over the glass beside its rectangles (what they were cut out
+    /// of: opaque contents, a client, another glass). Turned or tilted they go a little under it,
+    /// so that nothing shows through between the two; beside anything else, which the region
+    /// leaves out, they end where they do.
+    pub(crate) fn beside(self, over: impl IntoIterator<Item = Rectangle<i32, Physical>>) -> Self {
+        Self {
+            over: over.into_iter().collect(),
+            ..self
+        }
     }
 
     pub(crate) fn rects(&self) -> &[Rectangle<i32, Physical>] {
-        &self.0
+        &self.rects
     }
 
     /// The region in parts, each for a glass of its own that blurs by `radius` px: one glass
@@ -143,7 +159,7 @@ impl GlassRegion {
             .unwrap_or_default()
         };
         let everywhere = around(self.bounds());
-        let boxes = boxes(self.0.to_vec(), reach, everywhere);
+        let boxes = boxes(self.rects.to_vec(), reach, everywhere);
         let mut parts: Vec<_> = boxes.iter().map(|b| b.shows.rects().to_vec()).collect();
         // None of them reads what another draws.
         while let Some((a, b)) = (0..parts.len())
@@ -157,7 +173,11 @@ impl GlassRegion {
         if parts.len() > most || area(everywhere) <= 2 * apart {
             return vec![self.clone()];
         }
-        parts.into_iter().map(|part| Self(part.into())).collect()
+        let part = |rects: Vec<_>| Self {
+            rects: rects.into(),
+            over: self.over.clone(),
+        };
+        parts.into_iter().map(part).collect()
     }
 
     /// The same region moved by `by`; `None` if it does not fit the coordinates.
@@ -166,11 +186,10 @@ impl GlassRegion {
             let at = (r.loc.x.checked_add(by.0)?, r.loc.y.checked_add(by.1)?);
             Some(Rectangle::new(at.into(), r.size))
         };
-        self.0
-            .iter()
-            .map(moved)
-            .collect::<Option<Rc<_>>>()
-            .map(Self)
+        Some(Self {
+            rects: self.rects.iter().map(moved).collect::<Option<_>>()?,
+            over: self.over.iter().filter_map(moved).collect(),
+        })
     }
 
     /// The boxes a blur that reaches `reach` px is computed for where the region is drawn on
@@ -198,8 +217,9 @@ impl GlassRegion {
         map: &Map,
         output: Rectangle<i32, Physical>,
     ) -> Option<RegionBox> {
-        let rects = self.0.iter().filter_map(|r| rect_from_smithay(*r).ok());
-        let rects: Rc<[_]> = rects.map(|r| r.to_f64()).collect();
+        let rects = self.rects.iter();
+        let rects = rects.filter_map(|r| Some(rect_from_smithay(*r).ok()?.to_f64()));
+        let rects: Vec<_> = rects.collect();
         let lines = |ends: fn(&Rect<f64, OutputPhysical>) -> [f64; 2]| {
             let mut at: Vec<f64> = rects.iter().flat_map(ends).collect();
             at.sort_unstable_by(f64::total_cmp);
@@ -208,7 +228,7 @@ impl GlassRegion {
         };
         let cells = lines(|r| [r.left(), r.right()]) * lines(|r| [r.top(), r.bottom()]);
         let meeting = (cells <= MAX_MEETING)
-            .then(|| Cuts::Boxes(rects.clone()).under(shape, map))
+            .then(|| Cuts::beside(&rects, |strip| self.is_under(strip), shape, map))
             .flatten();
         let pieces: Rc<[Piece]> = match meeting {
             Some(Cuts::Pieces(pieces)) => pieces,
@@ -226,9 +246,18 @@ impl GlassRegion {
         })
     }
 
+    /// Whether all of `strip`, which none of the rectangles holds, lies under what is over the
+    /// region ([`Self::beside`]).
+    fn is_under(&self, strip: &Rect<f64, OutputPhysical>) -> bool {
+        let over = || self.over.iter().copied();
+        (strip.round_out().map(rect_to_smithay)).is_ok_and(|strip| {
+            over().any(|r| r.overlaps(strip)) && strip.subtract_rects(over()).is_empty()
+        })
+    }
+
     /// What holds all of the region where it lies.
     pub(super) fn bounds(&self) -> Rectangle<i32, Physical> {
-        let merged = self.0.iter().copied().reduce(|a, b| a.merge(b));
+        let merged = self.rects.iter().copied().reduce(|a, b| a.merge(b));
         merged.expect("a region has rectangles")
     }
 
@@ -244,7 +273,7 @@ impl GlassRegion {
     ) -> Vec<Rectangle<i32, Physical>> {
         let Some(map) = map else {
             return self
-                .0
+                .rects
                 .iter()
                 .filter_map(|r| r.intersection(output))
                 .filter(|r| !r.is_empty())
@@ -262,7 +291,7 @@ impl GlassRegion {
             // Saturating, as `as` is: the output cuts what lies past the coordinates.
             (near as i32, far as i32)
         };
-        self.0
+        self.rects
             .iter()
             .filter_map(|r| {
                 let (l, t) = (f64::from(r.loc.x), f64::from(r.loc.y));
@@ -637,6 +666,114 @@ mod tests {
 
         let off = rect(1000, -900, 20, 20);
         assert_eq!(boxes_of(vec![off]), [], "off the output");
+    }
+
+    /// How many times `region`, of a glass of the shape `whole`, is drawn at `(x, y)` of where it
+    /// lies, turned by `turn`.
+    fn turned_at(
+        region: &GlassRegion,
+        whole: Rectangle<i32, Physical>,
+        turn: f64,
+    ) -> impl Fn(f64, f64) -> usize {
+        let map = Affine2::translation(-50.0, -50.0)
+            .then(&Affine2::rotation(turn))
+            .then(&Affine2::translation(300.0, 300.0))
+            .homography();
+        let made = region.boxes_on(&shape(whole), Some(&map), 20, output());
+        let pieces = made[0].shows.pieces().expect("pieces").to_vec();
+        move |x, y| {
+            let holds = |piece: &&Piece| {
+                let [from, .., to] = piece.part;
+                (from.x()..to.x()).contains(&x) && (from.y()..to.y()).contains(&y)
+            };
+            pieces.iter().filter(holds).count()
+        }
+    }
+
+    /// ADR-040: a region is not widened. What a client leaves out of its region stays so however
+    /// the window is turned: the pixel between two bars of it, and what lies around them.
+    #[test]
+    fn a_turned_region_keeps_what_its_client_leaves_out() {
+        let region = GlassRegion::new(vec![rect(20, 10, 20, 80), rect(41, 10, 19, 80)]).unwrap();
+        for turn in [std::f64::consts::FRAC_PI_2, 0.4] {
+            let times = turned_at(&region, rect(0, 0, 100, 100), turn);
+            for y in [10.01, 50.0, 89.99] {
+                for x in [20.01, 39.99, 41.01, 59.99] {
+                    assert_eq!(times(x, y), 1, "({x}, {y}) turned by {turn}");
+                }
+                for x in [19.99, 40.01, 40.5, 40.99, 60.01] {
+                    assert_eq!(times(x, y), 0, "({x}, {y}) turned by {turn}");
+                }
+            }
+            for (x, y) in [(30.0, 9.99), (50.0, 90.01)] {
+                assert_eq!(times(x, y), 0, "({x}, {y}) turned by {turn}");
+            }
+        }
+    }
+
+    /// Beside what lies over the glass a turned region goes half a px of the output under
+    /// it, unless a gap is beside the same line; also moved, and in its parts.
+    #[test]
+    fn a_turned_region_goes_under_what_lies_over_it() {
+        let header = rect(0, 0, 100, 30);
+        let halves = [rect(0, 0, 50, 30), rect(50, 0, 50, 30)];
+        // What is asked for, what lies over it, where it is drawn, and where it is not.
+        let cases = [
+            (
+                "below a header, its left half",
+                vec![rect(0, 30, 50, 70)],
+                vec![header],
+                vec![(25.0, 29.51), (49.99, 60.0)],
+                vec![(25.0, 29.49), (50.01, 60.0), (75.0, 29.9)],
+            ),
+            (
+                "around what is hidden in part",
+                vec![rect(10, 30, 80, 60)],
+                vec![rect(0, 10, 100, 20)],
+                vec![(50.0, 29.51)],
+                vec![(50.0, 29.49), (9.99, 60.0), (90.01, 60.0), (50.0, 90.01)],
+            ),
+            (
+                "a gap across what goes under two",
+                vec![rect(0, 30, 60, 70), rect(61, 30, 39, 70)],
+                halves.to_vec(),
+                vec![(30.0, 29.51), (80.0, 29.51)],
+                vec![(60.01, 60.0), (60.5, 29.9), (60.99, 60.0), (30.0, 29.49)],
+            ),
+            (
+                "hidden along a part of its edge",
+                vec![rect(0, 30, 100, 70)],
+                vec![rect(0, 0, 40, 30)],
+                vec![(20.0, 30.01), (80.0, 30.01)],
+                vec![(20.0, 29.99), (80.0, 29.99)],
+            ),
+            (
+                "a gap along the line of what is hidden",
+                vec![rect(0, 30, 40, 70), rect(60, 30, 40, 70)],
+                vec![rect(0, 0, 40, 30)],
+                vec![(20.0, 30.01), (80.0, 30.01)],
+                vec![(20.0, 29.99), (80.0, 29.99)],
+            ),
+        ];
+        for (what, rects, over, drawn, left) in cases {
+            let region = GlassRegion::new(rects).unwrap().beside(over);
+            let moved = region.moved((7, 7)).expect("it fits");
+            for (region, by) in [(&region, 0), (&region.parts(4.0, 1)[0], 0), (&moved, 7)] {
+                let times = turned_at(region, rect(by, by, 100, 100), 0.4);
+                let times = |(x, y): (f64, f64)| times(x + f64::from(by), y + f64::from(by));
+                for at in &drawn {
+                    assert_eq!(times(*at), 1, "{what}: {at:?}, moved by {by}");
+                }
+                for at in &left {
+                    assert_eq!(times(*at), 0, "{what}: {at:?}, moved by {by}");
+                }
+            }
+        }
+        let apart = vec![rect(0, 0, 10, 10), rect(900, 700, 10, 10)];
+        let region = GlassRegion::new(apart).unwrap().beside([header]);
+        let parts = region.parts(4.0, 4);
+        assert_eq!(parts.len(), 2);
+        assert!(parts.iter().all(|part| part.over == region.over));
     }
 
     #[test]
