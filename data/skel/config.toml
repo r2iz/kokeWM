@@ -99,10 +99,20 @@
 
 ## The touch screens: whether their fingers are used, and what they span ("auto" (its own
 ## monitor, if kokeWM is sure which that is; else the built-in panel, else the only output,
-## else every output), "layout", "focused" or an output's name, as for the tablets):
+## else every output), "layout", "focused" or an output's name, as for the tablets). Swipes and
+## pinches of three fingers and more do what [input.touch.gestures] says, in the words of
+## [input.gestures]; by default they are the application's:
+##   [input.touch.gestures]
+##   bindings = [
+##     { fingers = 3, gesture = "swipe-up", action = "expo" },
+##     { fingers = 3, gesture = "swipe-left", action = "next-group" },
+##   ]
 #[input.touch]
 #enabled = true
 #output = "auto"
+#[input.touch.gestures]
+#distance = 240
+#inertia_ms = 90
 
 ## Settings for some of the devices: `kokectl input-devices` lists them with their names and
 ## numbers. An entry is for the devices that match all of name (`*`: any characters), vendor,

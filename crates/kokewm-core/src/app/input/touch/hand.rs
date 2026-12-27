@@ -375,8 +375,17 @@ fn scroll(state: &mut State, value: [f64; 2], ends: bool, time_us: u64) {
 
 /// The pointer goes to `at` with the finger.
 fn goes(state: &mut State, at: At, time_us: u64) {
+    goes_and(state, false, at, time_us);
+}
+
+/// The pointer goes to `at`, and rests there on nothing.
+pub(super) fn rests_at(state: &mut State, at: At, time_us: u64) {
+    goes_and(state, true, at, time_us);
+}
+
+fn goes_and(state: &mut State, rests: bool, at: At, time_us: u64) {
     tablet::gives_lead(state);
-    state.input.touches.rests = false;
+    state.input.touches.rests = rests;
     state.touch_cursor(true);
     pointer::motion(Origin::Backend, state, Motion::To(at), time_us);
 }

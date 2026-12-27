@@ -356,12 +356,14 @@ impl Input {
         for (index, rule) in self.device.iter().enumerate() {
             rule.check(index, problems);
         }
+        let (touch, touch_gestures) = self.touch.into_config(problems);
         InputConfig {
             gestures: self.gestures.into_config(problems),
             pointer: self.pointer.or_defaults(),
             touchpad: self.touchpad,
             tablet: self.tablet,
-            touch: self.touch.into_config(problems),
+            touch,
+            touch_gestures,
             devices: self.device,
             keyboard: self
                 .keyboard

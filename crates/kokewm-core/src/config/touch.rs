@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `[input.touch]`: which touch screens are used, and where they are on the desktop (ADR-050).
+//! The gestures on them are of all the screens (`super::gestures`).
 
 use serde::Deserialize;
 
-use super::Problem;
+use super::gestures::{ScreenGestures, ScreenSettings};
+use super::{Problem, wire};
 
 /// What a touch screen is set to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,23 +30,30 @@ pub(super) struct Settings {
     /// `focused` (the output of the window with the focus), or an output by its connector's
     /// name (every output while it is away).
     output: String,
+    #[serde(deserialize_with = "wire::table")]
+    gestures: ScreenSettings,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         let TouchConfig { enabled, output } = TouchConfig::default();
-        Self { enabled, output }
+        Self {
+            enabled,
+            output,
+            gestures: ScreenSettings::default(),
+        }
     }
 }
 
 impl Settings {
-    pub(super) fn into_config(self, problems: &mut Vec<Problem>) -> TouchConfig {
+    pub(super) fn into_config(self, problems: &mut Vec<Problem>) -> (TouchConfig, ScreenGestures) {
         let given = TouchOptions {
             enabled: Some(self.enabled),
             output: Some(self.output),
         };
         given.validate("input.touch", problems);
-        given.over(TouchConfig::default())
+        let gestures = self.gestures.into_config(problems);
+        (given.over(TouchConfig::default()), gestures)
     }
 }
 

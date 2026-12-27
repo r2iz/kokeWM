@@ -488,6 +488,26 @@ touch = { output = "eDP-1" }
 | `enabled` | `false` にすると、指を使いません。自動ロックや消灯までの時間も、その指では延びません。デフォルトは `true` です。 |
 | `output` | `"auto"`（デフォルト）、`"layout"`（すべてのモニター）、`"focused"`、`"DP-2"` のような端子名です。意味は[ペンタブレット](#ペンタブレット)の `output` と同じです。 |
 
+### 画面のジェスチャー
+
+3 本以上の指のスワイプとピンチに操作を割り当てられます。トラックパッドの `[input.gestures]` とは別の設定で、デフォルトでは何も割り当てていません。
+
+```toml
+[[input.touch.gestures.bindings]]
+fingers = 3
+gesture = "swipe-up"
+action = "expo"
+
+[[input.touch.gestures.bindings]]
+fingers = 3
+gesture = "swipe-left"
+action = "next-group"
+```
+
+書き方、指定できる操作、`distance`、`inertia_ms` は[トラックパッドのジェスチャー](#トラックパッドとジェスチャー)と同じです。画面では 2 本指のピンチとホールドは割り当てられません。
+
+割り当てた動きと分かるまで、指はアプリにも届きます。分かった時点で、アプリの操作は取り消されます。割り当てていない動きは、最後までアプリのものです。ウィンドウを動かしている指はジェスチャーになりません。
+
 ## ペンタブレット
 
 接続するだけで使えます。Krita、Blender、GTK 4 のアプリなど、タブレットに対応したアプリには、筆圧、傾き、消しゴム、ペンのボタンをそのまま渡します。対応していないアプリ、ウィンドウの枠、パネル、Expo、ロック画面では、ペンがマウスの代わりになります。ペン先を押し当てると左クリックになります。ペン先やボタンで触れたウィンドウは、クリックしたときと同じようにフォーカスを得て前面に出ます。
@@ -573,7 +593,7 @@ tablet = { output = "focused", keep_aspect = true }
 | `vendor` `product` | USB か Bluetooth の番号です。`0x046d` のように書きます。 |
 | `kind` | `mouse` `touchpad` `tablet` `touchscreen` `keyboard` のどれかです。`mouse` にはトラックボールとトラックポイントも含みます。 |
 | `calibration` | ペン先や指と、表示のずれを直す行列です。[ペン先と表示のずれを直す](#ペン先と表示のずれを直す)を参照してください。 |
-| `pointer` `touchpad` `tablet` `touch` | 変える設定です。`[input.pointer]` `[input.touchpad]` `[input.tablet]` `[input.touch]` と同じ項目を書けます。 |
+| `pointer` `touchpad` `tablet` `touch` | 変える設定です。`[input.pointer]` `[input.touchpad]` `[input.tablet]` `[input.touch]` と同じ項目を書けます。画面のジェスチャーは機器ごとに変えられません。 |
 
 `name` `vendor` `product` `kind` を 2 つ以上書くと、すべてに当てはまる機器だけが対象です。
 

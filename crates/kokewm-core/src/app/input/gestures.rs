@@ -11,7 +11,7 @@ use crate::input::{DeviceId, GestureEvent as Event, OutputId, gesture::Travel};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind {
+pub(super) enum Kind {
     Swipe,
     Pinch,
     Hold,
@@ -44,11 +44,13 @@ impl Kind {
     }
 }
 
+/// How far the fingers went together, in steps of the gesture.
 #[derive(Default)]
-struct Motion {
-    x: f64,
-    y: f64,
-    spread: f64,
+pub(super) struct Motion {
+    pub(super) x: f64,
+    pub(super) y: f64,
+    /// The doublings of the distance between them.
+    pub(super) spread: f64,
 }
 
 impl Motion {
@@ -65,7 +67,7 @@ impl Motion {
         }
     }
 
-    fn direction(&self, kind: Kind) -> Option<Gesture> {
+    pub(super) fn direction(&self, kind: Kind) -> Option<Gesture> {
         match kind {
             Kind::Swipe if self.x.abs().max(self.y.abs()) < 0.025 => None,
             Kind::Swipe if self.x.abs() > self.y.abs() => Some(if self.x < 0. {
@@ -200,8 +202,83 @@ fn can_start(state: &State) -> bool {
         && !state.pointer_constrained()
 }
 
+/// The fingers on touch screen `screen` do the gesture of `binding` since `start_us`, and went
+/// as far as `motion` by `time_us`: whether the desktop has them from now on.
+pub(super) fn begin_on_screen(
+    state: &mut State,
+    screen: DeviceId,
+    (binding, inertia_ms): (Binding, u16),
+    motion: Motion,
+    (start_us, time_us): (u64, u64),
+) -> bool {
+    cancel(state);
+    if !can_start(state) {
+        return false;
+    }
+    let kind = Kind::of(binding.gesture);
+    let Some(mut drive) = Drive::start(state, binding, start_us, inertia_ms) else {
+        return false;
+    };
+    drive.update(state, &motion, time_us);
+    state.input.gesture = Some(Stream {
+        source: Some(screen),
+        kind,
+        motion,
+        last_us: time_us,
+        owner: Owner::Desktop(drive, 1.0),
+    });
+    true
+}
+
+/// Ends the gesture that the desktop has of `screen`'s fingers without what it does.
+pub(super) fn cancel_on_screen(state: &mut State, screen: DeviceId) {
+    let stream = state.input.gesture.as_ref();
+    if stream.is_some_and(|stream| stream.source == Some(screen)) {
+        cancel(state);
+    }
+}
+
+/// The fingers of the gesture that `screen` has are where `motion` says; none: one went up.
+pub(super) fn go_on_on_screen(
+    state: &mut State,
+    screen: DeviceId,
+    motion: Option<Motion>,
+    time_us: u64,
+) {
+    let stream = &state.input.gesture;
+    if !stream
+        .as_ref()
+        .is_some_and(|stream| stream.source == Some(screen))
+    {
+        return;
+    }
+    let Some(mut stream) = state.input.gesture.take() else {
+        return;
+    };
+    let Owner::Desktop(drive, _) = &mut stream.owner else {
+        return;
+    };
+    match motion {
+        Some(motion) if !interrupted(state, drive) => {
+            drive.update(state, &motion, time_us);
+            (stream.motion, stream.last_us) = (motion, time_us);
+            state.input.gesture = Some(stream);
+        }
+        motion => {
+            if let Owner::Desktop(drive, _) = stream.owner {
+                drive.finish(state, motion.is_some(), time_us);
+            }
+        }
+    }
+}
+
+/// Whether something ends the gesture that the desktop has before its fingers lift.
+fn interrupted(state: &State, drive: &Drive) -> bool {
+    state.session_locked() || state.seat.pointer.is_grabbed() || !is_allowed(state, &drive.binding)
+}
+
 /// Whether the desktop may take `binding`'s gesture as far as the shortcuts go.
-fn is_allowed(state: &State, binding: &Binding) -> bool {
+pub(super) fn is_allowed(state: &State, binding: &Binding) -> bool {
     binding.when_inhibited || !state.shortcuts_inhibited()
 }
 
@@ -334,10 +411,7 @@ pub(super) fn handle(state: &mut State, source: Option<DeviceId>, event: Event) 
             }
         }
         Owner::Desktop(mut drive, distance) => {
-            if state.session_locked()
-                || state.seat.pointer.is_grabbed()
-                || !is_allowed(state, &drive.binding)
-            {
+            if interrupted(state, &drive) {
                 drive.finish(state, true, time_us);
                 return;
             }

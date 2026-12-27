@@ -13,11 +13,13 @@
 //!   from every client at once. A finger that is still there does nothing more: only one that
 //!   comes down is anybody's.
 //! - A finger beside a pen on the same screen is the palm of its hand: nobody's.
+//! - Three fingers and more may make a gesture of the desktop ([`together`]).
 
 mod client;
 mod hand;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
+mod together;
 
 use std::collections::BTreeMap;
 
@@ -29,6 +31,7 @@ use smithay::utils::Serial;
 use self::client::{Held, PointerFocus, Unframed};
 use self::hand::Hand;
 pub(super) use self::hand::gives_lead;
+use self::together::Together;
 use super::control::{Stage, pressed_by_touch};
 use super::mapping::{OwnScreen, Span, Why, screen_of};
 use super::report::PlaceReport;
@@ -52,6 +55,7 @@ pub(super) struct Touches {
     hand: Option<Hand>,
     /// The pointer is where a finger left it, on nothing.
     rests: bool,
+    together: Option<Together>,
 }
 
 struct Screen {
@@ -213,6 +217,7 @@ pub(super) fn handle(state: &mut State, frame: &TouchFrame, stage: Stage) {
         }
     }
     client::frame(state);
+    together::follow(state, screen, time_us);
 }
 
 fn down(state: &mut State, name: Name, at: [f64; 2], stage: Stage, time_us: u64) {
@@ -238,6 +243,9 @@ fn down(state: &mut State, name: Name, at: [f64; 2], stage: Stage, time_us: u64)
         held: None,
         over: false,
     });
+    if state.input.touches.desktop_has_them() {
+        return;
+    }
     if leads && !hand::leads(state, name, at, stage, time_us) {
         return;
     }
@@ -341,6 +349,7 @@ pub(super) fn leave_clients(state: &mut State) {
 /// The fingers that are down do nothing more by themselves.
 fn are_over(state: &mut State) {
     take_from_clients(state);
+    together::taken_back(state);
     for finger in &mut state.input.touches.fingers {
         finger.over = true;
     }
@@ -404,8 +413,8 @@ pub(super) fn mouse_used(state: &mut State, presses: bool) {
 
 /// Whether a finger that only moves may press or open something.
 pub(super) fn may_begin(state: &State) -> bool {
-    let hand = state.input.touches.hand.as_ref();
-    hand.is_some_and(Hand::waits)
+    let touches = &state.input.touches;
+    touches.are_watched() || touches.hand.as_ref().is_some_and(Hand::waits)
 }
 
 /// What is under the pointer may have changed: whether a finger keeps the pointer off it.

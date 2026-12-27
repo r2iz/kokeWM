@@ -1465,6 +1465,36 @@
       },
       "additionalProperties": false
     },
+    "ScreenGestures": {
+      "description": "`[input.touch.gestures]` as written.",
+      "type": "object",
+      "properties": {
+        "bindings": {
+          "description": "Swipes and pinches of three fingers and more on a touch screen, and what they do.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/GestureBinding"
+          }
+        },
+        "distance": {
+          "description": "How far a swipe goes for one step, in logical pixels.",
+          "type": "integer",
+          "format": "uint16",
+          "default": 240,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "inertia_ms": {
+          "description": "For how long the fingers' speed goes on as they lift.",
+          "type": "integer",
+          "format": "uint16",
+          "default": 90,
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
     "ScrollMethod": {
       "description": "When motion on the touchpad scrolls.",
       "type": "string",
@@ -1749,6 +1779,9 @@
           "description": "Use the fingers on the screen.",
           "type": "boolean",
           "default": true
+        },
+        "gestures": {
+          "$ref": "#/definitions/ScreenGestures"
         },
         "output": {
           "description": "What the screen spans: `auto` (its own monitor where kokeWM is sure which that is, else\nthe built-in panel, else the only output, else every output), `layout` (every output),\n`focused` (the output of the window with the focus), or an output by its connector's\nname (every output while it is away).",

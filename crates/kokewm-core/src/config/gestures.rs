@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Opt-in desktop gestures, keyed by motion and finger count.
+//! Opt-in desktop gestures, keyed by motion and finger count: a touchpad's
+//! (`[input.gestures]`), and those on a touch screen (`[input.touch.gestures]`).
 
 use garde::Validate;
 use serde::Deserialize;
@@ -58,11 +59,49 @@ pub(crate) struct Gestures {
 
 impl Default for Gestures {
     fn default() -> Self {
+        let screen = ScreenGestures::default();
+        Self {
+            bindings: Vec::new(),
+            distance: screen.distance,
+            inertia_ms: screen.inertia_ms,
+            scroll_factor: 1.0,
+        }
+    }
+}
+
+/// `[input.touch.gestures]`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ScreenGestures {
+    pub(crate) bindings: Vec<Binding>,
+    pub(crate) distance: u16,
+    pub(crate) inertia_ms: u16,
+}
+
+impl Default for ScreenGestures {
+    fn default() -> Self {
         Self {
             bindings: Vec::new(),
             distance: 240,
             inertia_ms: 90,
-            scroll_factor: 1.0,
+        }
+    }
+}
+
+/// What the fingers of a gesture are on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum On {
+    Touchpad,
+    Screen,
+}
+
+impl On {
+    /// How many fingers `gesture` takes at least there, if there is one. Two on a screen are
+    /// the application's: they scroll and zoom.
+    fn least(self, gesture: Gesture) -> Option<u32> {
+        match (self, gesture) {
+            (Self::Touchpad, Gesture::PinchIn | Gesture::PinchOut) => Some(2),
+            (Self::Screen, Gesture::Hold) => None,
+            _ => Some(3),
         }
     }
 }
@@ -157,7 +196,7 @@ impl Default for Settings {
 
 impl BindingSettings {
     /// The binding at `path`, if it is one.
-    fn into_binding(self, path: &str, problems: &mut Vec<Problem>) -> Option<Binding> {
+    fn into_binding(self, on: On, path: &str, problems: &mut Vec<Problem>) -> Option<Binding> {
         let mut sound = validate_section(path, &self, problems);
         let mut invalid = |key: &str, message: String| {
             sound = false;
@@ -166,12 +205,12 @@ impl BindingSettings {
                 message,
             });
         };
-        let least = match self.gesture {
-            Gesture::PinchIn | Gesture::PinchOut => 2,
-            _ => 3,
-        };
-        if !(least..=10).contains(&self.fingers) {
-            invalid(".fingers", format!("expected {least} to 10 fingers"));
+        match on.least(self.gesture) {
+            None => invalid(".gesture", "a touch screen has swipes and pinches".into()),
+            Some(least) if !(least..=10).contains(&self.fingers) => {
+                invalid(".fingers", format!("expected {least} to 10 fingers"));
+            }
+            Some(_) => {}
         }
         let action = match (self.spawn, self.vt, self.action) {
             (Some(argv), None, None) => Action::Once(BindingAction::Spawn(argv).action()),
@@ -197,11 +236,41 @@ impl BindingSettings {
     }
 }
 
-impl Settings {
-    pub(super) fn into_config(self, problems: &mut Vec<Problem>) -> Gestures {
+/// `[input.touch.gestures]` as written.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "ScreenGestures"))]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct ScreenSettings {
+    /// Swipes and pinches of three fingers and more on a touch screen, and what they do.
+    #[serde(deserialize_with = "wire::tables")]
+    bindings: Vec<BindingSettings>,
+    /// How far a swipe goes for one step, in logical pixels.
+    distance: u16,
+    /// For how long the fingers' speed goes on as they lift.
+    inertia_ms: u16,
+}
+
+impl Default for ScreenSettings {
+    fn default() -> Self {
+        let d = ScreenGestures::default();
+        Self {
+            bindings: Vec::new(),
+            distance: d.distance,
+            inertia_ms: d.inertia_ms,
+        }
+    }
+}
+
+impl ScreenSettings {
+    pub(super) fn into_config(self, problems: &mut Vec<Problem>) -> ScreenGestures {
+        self.checked(On::Screen, "input.touch.gestures", problems)
+    }
+
+    fn checked(self, on: On, section: &str, problems: &mut Vec<Problem>) -> ScreenGestures {
         let mut invalid = |key: &str, message: &str| {
             problems.push(Problem {
-                path: format!("input.gestures.{key}"),
+                path: format!("{section}.{key}"),
                 message: message.into(),
             });
         };
@@ -211,25 +280,45 @@ impl Settings {
         if self.inertia_ms > 300 {
             invalid("inertia_ms", "expected 0 to 300 ms");
         }
-        if !(0.1..=10.0).contains(&self.scroll_factor) {
-            invalid("scroll_factor", "expected 0.1 to 10");
-        }
         let mut seen = std::collections::HashSet::new();
         let mut bindings = Vec::new();
         for (i, binding) in self.bindings.into_iter().enumerate() {
-            let path = format!("input.gestures.bindings[{i}]");
+            let path = format!("{section}.bindings[{i}]");
             if !seen.insert((binding.gesture, binding.fingers)) {
                 problems.push(Problem {
                     path: path.clone(),
                     message: "duplicate gesture and finger count".into(),
                 });
             }
-            bindings.extend(binding.into_binding(&path, problems));
+            bindings.extend(binding.into_binding(on, &path, problems));
         }
-        Gestures {
+        ScreenGestures {
             bindings,
             distance: self.distance,
             inertia_ms: self.inertia_ms,
+        }
+    }
+}
+
+impl Settings {
+    pub(super) fn into_config(self, problems: &mut Vec<Problem>) -> Gestures {
+        if !(0.1..=10.0).contains(&self.scroll_factor) {
+            problems.push(Problem {
+                path: "input.gestures.scroll_factor".into(),
+                message: "expected 0.1 to 10".into(),
+            });
+        }
+        // The rest is as a screen's.
+        let fingers = ScreenSettings {
+            bindings: self.bindings,
+            distance: self.distance,
+            inertia_ms: self.inertia_ms,
+        };
+        let fingers = fingers.checked(On::Touchpad, "input.gestures", problems);
+        Gestures {
+            bindings: fingers.bindings,
+            distance: fingers.distance,
+            inertia_ms: fingers.inertia_ms,
             scroll_factor: self.scroll_factor,
         }
     }
@@ -317,6 +406,40 @@ mod tests {
             let paths: BTreeSet<_> = problems.iter().map(|p| p.path.clone()).collect();
             let expected = format!("input.gestures.bindings[1]{path}");
             assert_eq!(paths, BTreeSet::from([expected]), "{does}: {problems:?}");
+        }
+    }
+
+    #[test]
+    fn a_touch_screen_has_swipes_and_pinches_of_three_fingers_and_more() {
+        let read = |keys: &str| {
+            parse(&format!(
+                "[input.touch.gestures]\ndistance = 300\n[[input.touch.gestures.bindings]]\n{keys}"
+            ))
+        };
+        let config = read("fingers = 3\ngesture = 'pinch-in'\naction = 'expo'").expect("valid");
+        let gestures = config.input.touch_gestures;
+        assert_eq!((gestures.distance, gestures.inertia_ms), (300, 90));
+        assert_eq!(gestures.bindings.len(), 1);
+        assert_eq!(gestures.bindings[0].action, Action::Follow(Follow::Expo));
+        assert_eq!(
+            config.input.gestures.bindings,
+            [],
+            "the touchpads' are theirs"
+        );
+        for (keys, path) in [
+            (
+                "fingers = 2\ngesture = 'pinch-in'\naction = 'expo'",
+                ".fingers",
+            ),
+            ("fingers = 3\ngesture = 'hold'\naction = 'expo'", ".gesture"),
+            ("fingers = 3\ngesture = 'swipe-up'\nvt = 0", ".vt"),
+        ] {
+            let Err(ConfigError::Invalid(problems)) = read(keys) else {
+                panic!("{keys} was taken");
+            };
+            let paths: Vec<_> = problems.iter().map(|p| p.path.as_str()).collect();
+            let expected = format!("input.touch.gestures.bindings[0]{path}");
+            assert_eq!(paths, [expected], "{keys}: {problems:?}");
         }
     }
 }

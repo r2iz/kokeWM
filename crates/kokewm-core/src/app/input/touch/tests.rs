@@ -3,6 +3,7 @@
 //! are not there, and the clients tell what they got.
 
 mod ends;
+mod gestures;
 mod interleaved;
 mod manages;
 mod mouse;

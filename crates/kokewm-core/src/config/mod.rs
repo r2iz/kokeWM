@@ -254,6 +254,7 @@ pub(crate) struct InputConfig {
     pub(crate) touchpad: TouchpadOptions,
     pub(crate) tablet: tablet::TabletConfig,
     pub(crate) touch: touch::TouchConfig,
+    pub(crate) touch_gestures: gestures::ScreenGestures,
     /// `[[input.device]]`, in the file's order.
     pub(crate) devices: Vec<device::DeviceRule>,
 }
@@ -267,6 +268,7 @@ impl Default for InputConfig {
             touchpad: TouchpadOptions::default(),
             tablet: tablet::TabletConfig::default(),
             touch: touch::TouchConfig::default(),
+            touch_gestures: gestures::ScreenGestures::default(),
             devices: Vec::new(),
         }
     }
