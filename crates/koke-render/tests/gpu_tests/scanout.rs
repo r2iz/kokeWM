@@ -505,12 +505,17 @@ fn a_scanout_raster_turns_and_blends_once_and_no_capture_has_it() {
     env.finish();
 }
 
-/// The cursor of the tests below: its place, and its texels (R, G, B, A, premultiplied): an
-/// opaque green left half and a half-transparent white right one.
+/// The cursor of the tests below: its place, and its texels (R, G, B, A, premultiplied): from
+/// the left opaque green, a light (alpha 0, which adds to what is under it), and a
+/// half-transparent white half.
 const CURSOR: (i32, i32, i32, i32) = (34, 6, 46, 18);
 
 fn cursor_texel(x: i32) -> [u8; 4] {
-    if x < 6 { [0, 200, 0, 255] } else { [128; 4] }
+    match x {
+        ..4 => [0, 200, 0, 255],
+        4..6 => [60, 20, 40, 0],
+        _ => [128; 4],
+    }
 }
 
 fn cursor_op(tex: &Texture) -> DrawOp<Texture> {
@@ -525,8 +530,9 @@ fn cursor_op(tex: &Texture) -> DrawOp<Texture> {
 
 /// L3, ADR-047: a cursor recorded after a scanout operation shows in front of it, and one
 /// recorded after the cursor in front of the cursor. A translucent texel shows the drawing
-/// under it once, on an SDR and on a PQ target; where no such drawing is, the cursor is what
-/// it is without one; a capture that embeds the cursor is the same with and without them; and
+/// under it once, on an SDR and on a PQ target, and a light adds to it on an SDR one (a PQ
+/// one has no code values of a light alone); where no such drawing is, the cursor is what it
+/// is without one; a capture that embeds the cursor is the same with and without them; and
 /// a frame that encodes only a part there leaves the rest as it was.
 #[test]
 fn a_cursor_shows_in_front_of_the_scanout_operations_before_it() {
@@ -630,9 +636,17 @@ fn a_cursor_shows_in_front_of_the_scanout_operations_before_it() {
                     plain[i]
                 } else {
                     let [red, green, blue, a] = cursor_texel(x - l).map(|v| f64::from(v) / 255.0);
-                    let code = plan.apply([red / a, green / a, blue / a]);
+                    let drawn = if format == Fourcc::XRGB8888 {
+                        [red, green, blue]
+                    } else if a > 0.0 {
+                        plan.apply([red / a, green / a, blue / a])
+                            .map(|code| code * a)
+                    } else {
+                        [0.0; 3]
+                    };
                     std::array::from_fn(|c| {
-                        (code[c] * a * max + (1.0 - a) * f64::from(base[i][c])).round() as i32
+                        let shown = drawn[c] * max + (1.0 - a) * f64::from(base[i][c]);
+                        shown.min(max).round() as i32
                     })
                 };
                 let near =
