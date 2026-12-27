@@ -14,8 +14,8 @@ use crate::backdrop::{BackdropKey, Backdrops};
 use crate::frame::EncodeDamage;
 use crate::ops::{
     BlendMode, BlurFilter, CornerRadii, DrawOp, Filter, Glass, GlassId, Gradient, GradientShape,
-    GradientStop, ImageAnchor, ImagePaint, Paint, Premultiplied, RoundedRect, Sampling, SdfShape,
-    Straight,
+    GradientStop, ImageAnchor, ImagePaint, Paint, Piece, Premultiplied, RoundedRect, Sampling,
+    SdfShape, Straight,
 };
 use crate::plan::{BlendBase, BlendPass};
 use crate::scene::EncodeFormat;
@@ -495,6 +495,28 @@ fn blended_draws_take_their_modes_pipelines() {
     );
 }
 
+/// The draws of an operation in pieces mix by its mode, each piece as the whole would.
+#[test]
+fn a_blended_operation_in_pieces_blends_in_each() {
+    let piece = |l, r| Piece {
+        part: [(l, 0.0), (r, 0.0), (l, 60.0), (r, 60.0)].map(|(x, y)| Point::new(x, y)),
+        map: Homography::identity(),
+    };
+    let op = DrawOp::Blended {
+        blend: BlendMode::Screen,
+        op: Box::new(DrawOp::Pieces {
+            op: Box::new(sdf(frect(10.0, 10.0, 50.0, 40.0))),
+            pieces: vec![piece(0.0, 20.0), piece(20.0, 60.0)],
+        }),
+    };
+    let kind = PipelineKind::Blended {
+        base: BlendBase::Sdf,
+        pass: BlendPass::Screen,
+    };
+    let drawn: Vec<_> = draws_of(op, true).iter().map(|d| d.pipeline).collect();
+    assert_eq!(drawn, [kind, kind]);
+}
+
 fn stop(offset: f32, c: [f32; 4]) -> GradientStop {
     GradientStop {
         offset,
@@ -675,6 +697,56 @@ fn an_image_fixed_to_the_target_pushes_the_shapes_map() {
     let carried = push_of(ImageAnchor::Shape);
     assert_eq!(carried.meta, [super::PaintPush::IMAGE, 0, 0, 0]);
     assert_eq!(carried.data[4..], [[0u32; 4]; 3]);
+}
+
+/// A glass in pieces draws its blur in each piece, within what was captured.
+#[test]
+fn a_glass_in_pieces_draws_its_blur_in_each() {
+    let mut b = Backdrops::new();
+    let mut f = Frame::begin(&mut b);
+    f.record(solid(Rect::from_size(scene())));
+    let key = f.glass(&glass(1, rect(100, 80, 200, 160)), &[]);
+    let piece = |l: f64, r: f64| {
+        let p = Point::new;
+        crate::ops::Piece {
+            part: [p(l, 90.0), p(r, 90.0), p(l, 150.0), p(r, 150.0)],
+            map: Homography::identity(),
+        }
+    };
+    f.record(DrawOp::Pieces {
+        op: Box::new(DrawOp::Glass {
+            key,
+            shape: RoundedRect {
+                rect: frect(90.0, 90.0, 190.0, 150.0),
+                radii: CornerRadii::uniform(8.0),
+            },
+            map: Homography::identity(),
+            clip: None,
+            damage: vec![rect(0, 0, 400, 300)],
+        }),
+        pieces: vec![piece(90.0, 120.0), piece(120.0, 190.0), piece(200.0, 210.0)],
+    });
+    let list = f.submit();
+    b.begin_frame();
+    let drawn: Vec<_> = plan_of(&list, &b)
+        .passes
+        .iter()
+        .filter_map(|pass| match pass {
+            Pass::Scene(pass) => Some(pass.draws.clone()),
+            _ => None,
+        })
+        .flatten()
+        .filter(|d| d.pipeline == PipelineKind::GlassOver)
+        .map(|d| (d.scissor, d.source))
+        .collect();
+    let blur = Some(Source::BlurredBackdrop { op: 1 });
+    assert_eq!(
+        drawn,
+        [
+            (rect(100, 90, 120, 150), blur),
+            (rect(120, 90, 190, 150), blur)
+        ]
+    );
 }
 
 /// A glass draws its blur (the capture's image, bilinearly) within its shape and the

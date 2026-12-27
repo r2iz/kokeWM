@@ -25,7 +25,8 @@ use smithay::backend::renderer::element::{Element, Id};
 use smithay::backend::renderer::utils::CommitCounter;
 use smithay::utils::{Buffer, Physical, Rectangle, Scale, Transform};
 
-use super::pieces::{keeps_upright, mapped_piece};
+use super::cuts::{Cut, Cuts};
+use super::pieces::keeps_upright;
 use crate::elements::commit::{DrawnBits, commit_of};
 use crate::elements::effect::{
     EffectOps, EffectRenderer, FillPaint, GradientFill, GradientLine, ImageFill, PlaneTexture,
@@ -211,9 +212,8 @@ pub(crate) struct FillElement<T> {
     place: ShapePlace,
     /// The paint, its cuts and its live draw are shared by the elements made of one piece.
     filled: Rc<Filled<T>>,
-    /// Where it is drawn, if not all of its box (the rectangles around the client area; none
-    /// of them: all of its box).
-    clips: Option<Rc<[Rect<f64, OutputPhysical>]>>,
+    /// Where it is drawn, if not all of its box (the parts around the client area).
+    clips: Option<Cuts>,
     /// A shader fill that reads the backdrop: drawn into the image's texture first (G6).
     live: Option<Rc<koke_render::UserFillDraw>>,
 }
@@ -229,18 +229,22 @@ impl<T> FillElement<T> {
         if let (Some(live), Filled::Image { texture, .. }) = (&self.live, &*self.filled) {
             R::effects(frame).draw_user_fill(texture, live, self.backdrop())?;
         }
-        let clips = self.clips.as_deref().unwrap_or_default();
-        if clips.is_empty() {
-            return self.draw_within::<R>(frame, &self.place, dst, damage);
+        match &self.clips {
+            None => self.draw_within::<R>(frame, &self.place, dst, damage),
+            Some(Cuts::Boxes(boxes)) => boxes.iter().try_for_each(|clip| {
+                let place = ShapePlace {
+                    clip: Some(*clip),
+                    ..self.place
+                };
+                self.draw_within::<R>(frame, &place, dst, damage)
+            }),
+            Some(Cuts::Pieces(pieces)) => {
+                R::effects(frame).begin_pieces(pieces);
+                let drawn = self.draw_within::<R>(frame, &self.place, dst, damage);
+                R::effects(frame).end_pieces();
+                drawn
+            }
         }
-        for clip in clips {
-            let place = ShapePlace {
-                clip: Some(*clip),
-                ..self.place
-            };
-            self.draw_within::<R>(frame, &place, dst, damage)?;
-        }
-        Ok(())
     }
 
     fn draw_within<R: EffectRenderer<TextureId = T>>(
@@ -339,7 +343,7 @@ impl<T> FillElement<T> {
 
 impl<T: Clone> FillElement<T> {
     /// The fill as the effect `under` draws its window: mapped after its own map and faded, as
-    /// the window's shapes are, its cuts around the client with it ([`mapped_piece`]); `None`
+    /// the window's shapes are, its cuts around the client with it ([`Cuts::under`]); `None`
     /// if nothing of it is left there. An image fixed to the window moves with the window; one
     /// fixed to the screen stays where the screen has it.
     pub(crate) fn under(&self, under: &UiUnder<'_>) -> Option<Self> {
@@ -347,20 +351,9 @@ impl<T: Clone> FillElement<T> {
             map: self.place.map.then(under.map),
             ..self.place
         };
-        let clips = match self.clips.as_deref() {
+        let clips = match &self.clips {
             None => None,
-            Some(cuts) => {
-                let whole = &self.area.rect;
-                let cuts: Rc<[_]> = cuts
-                    .iter()
-                    .filter_map(|cut| mapped_piece(cut, whole, &place.map))
-                    .collect();
-                // No cut at all is the whole box ([`Self::clips`]), not none of it.
-                if cuts.is_empty() {
-                    return None;
-                }
-                Some(cuts)
-            }
+            Some(cuts) => Some(cuts.under(&self.area.rect, &place.map)?),
         };
         let filled = self.filled.under(&self.place.map, under);
         Some(Self {
@@ -371,7 +364,7 @@ impl<T: Clone> FillElement<T> {
                     place: &place,
                     filled: &filled,
                 },
-                clips.as_deref(),
+                &clips,
             )),
             content: commit_of(&FillContent(&filled)),
             reach: covered(self.area, &place)?,
@@ -471,7 +464,11 @@ impl<T: Clone> FillElement<T> {
             }
         };
         let clip = self.place.clip.as_ref().map(|c| rect(c, true));
-        let clips = self.clips.as_deref().unwrap_or_default();
+        // (Those drawn in pieces are under an effect: they go into no layer.)
+        let clips = match &self.clips {
+            Some(Cuts::Boxes(boxes)) => &boxes[..],
+            Some(Cuts::Pieces(_)) | None => &[],
+        };
         let clips: Vec<[i64; 4]> = clips.iter().map(|c| rect(c, true)).collect();
         self.commit = commit_of(&(
             self.content,
@@ -770,7 +767,7 @@ pub(super) fn around_client<T>(
             } if map.is_identity()
                 && let Some(clips) = rects(&area) =>
             {
-                for (i, clip) in clips.into_iter().enumerate() {
+                for (i, clip) in Cut::each(clips).enumerate() {
                     out.push(UiPiece::Shape {
                         id: id_of(i, ids),
                         shape,
@@ -788,7 +785,7 @@ pub(super) fn around_client<T>(
                     continue;
                 }
                 fill.commit = commit_of(&(fill.commit, &clips));
-                fill.clips = Some(clips.into());
+                fill.clips = Some(Cuts::Boxes(clips.into()));
                 out.push(UiPiece::Fill(fill));
             }
             other => out.push(other),
@@ -809,7 +806,7 @@ mod tests {
 
     use koke_ui::Anchor;
 
-    use super::{FillContent, FillDrawn, FillElement, Filled, copy_lies_in, covered};
+    use super::{Cuts, FillContent, FillDrawn, FillElement, Filled, copy_lies_in, covered};
     use crate::elements::commit::commit_of;
     use crate::elements::commit::oracle::{
         Moved, assert_commits_like, neighbourhood, old_debug_commit, stream,
@@ -1097,7 +1094,7 @@ mod tests {
             covered(fill.area, &place).expect("within its box")
         };
         let fill = FillElement {
-            clips: Some(Rc::from([cut])),
+            clips: Some(Cuts::Boxes([cut].into())),
             place: ShapePlace {
                 clip: Some(cut),
                 ..ShapePlace::identity()
@@ -1114,7 +1111,9 @@ mod tests {
             drawn(&fill, cut),
             Rectangle::new((4, 6).into(), (8, 10).into())
         );
-        let cuts = moved.clips.as_deref().expect("its cuts");
+        let Some(Cuts::Boxes(cuts)) = &moved.clips else {
+            panic!("its cuts: {:?}", moved.clips);
+        };
         assert_eq!(drawn(&moved, cuts[0]), there, "one of its cuts");
         let clip = moved.place.clip.expect("its clip");
         assert_eq!(drawn(&moved, clip), there, "its clip");
@@ -1127,7 +1126,7 @@ mod tests {
         let cut =
             Rect::new(Point::new(4.0, 6.0), Size::new(8.0, 10.0).expect("a size")).expect("a cut");
         let gradient = FillElement {
-            clips: Some(Rc::from([cut])),
+            clips: Some(Cuts::Boxes([cut].into())),
             ..filled(GradientLine::Radial {
                 center: Point::new(20.0, 40.0),
                 radius: 20.0,
@@ -1135,16 +1134,14 @@ mod tests {
         };
         let element = gradient.clone();
         assert!(Rc::ptr_eq(&gradient.filled, &element.filled));
-        assert_eq!(
-            gradient.clips.as_deref().map(<[_]>::as_ptr),
-            element.clips.as_deref().map(<[_]>::as_ptr)
-        );
+        let cuts = |fill: &FillElement<()>| match &fill.clips {
+            Some(Cuts::Boxes(cuts)) => cuts.as_ptr(),
+            other => panic!("its cuts: {other:?}"),
+        };
+        assert_eq!(cuts(&gradient), cuts(&element));
         let moved = gradient.moved((3, -2));
         assert!(Rc::ptr_eq(&gradient.filled, &moved.filled));
-        assert_eq!(
-            gradient.clips.as_deref().map(<[_]>::as_ptr),
-            moved.clips.as_deref().map(<[_]>::as_ptr)
-        );
+        assert_eq!(cuts(&gradient), cuts(&moved));
 
         let fixed = FillElement {
             filled: Rc::new(image()),

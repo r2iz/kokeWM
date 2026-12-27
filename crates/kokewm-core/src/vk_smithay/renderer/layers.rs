@@ -637,7 +637,19 @@ impl EffectOps for &mut LayerFrame<'_> {
         _backdrop: &NoBackdrop,
         _mask: PlaneTexture<'_, VkTexture>,
         _effect: &MeshEffect,
-        _shade: Option<&UserShade>,
+        _dst: Rectangle<i32, Physical>,
+        _damage: &[Rectangle<i32, Physical>],
+    ) -> Result<(), VkSmithayError> {
+        Ok(())
+    }
+
+    /// A layer has nothing under it to blur.
+    fn draw_shaded_glass(
+        &mut self,
+        _backdrop: &NoBackdrop,
+        _mask: PlaneTexture<'_, VkTexture>,
+        _surface: &UserSurface,
+        _shade: &UserShade,
         _dst: Rectangle<i32, Physical>,
         _damage: &[Rectangle<i32, Physical>],
     ) -> Result<(), VkSmithayError> {

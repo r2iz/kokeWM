@@ -85,6 +85,19 @@ pub(crate) fn close_bent_drawn_by(state: &mut State, shader: EffectShader) {
     close_by(state, bend, None);
 }
 
+/// Windows of `state` close turned by `radians` for 5 s, by the policy's own effect.
+pub(crate) fn close_turned(state: &mut State, radians: f32) {
+    let mut turn = own_bend();
+    for case in &mut turn.body.as_mut().expect("its body").cases {
+        for output in &mut case.outputs {
+            if *output == EffectOutput::Squeeze {
+                *output = EffectOutput::Rotation;
+            }
+        }
+    }
+    close_by(state, turn, Some(radians));
+}
+
 fn close_by(state: &mut State, bend: DeclareEffect, held: Option<f32>) {
     state.fx_mut().set_cpu_meter(Rc::new(Untimed));
     let effects = EffectSet::of([bend]);

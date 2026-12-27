@@ -4,7 +4,7 @@
 //! draws, and how it shares the output's blur area with the decorations'.
 
 use super::{AtRest, attach};
-use koke_geom::{Affine2, GlobalLogical, OutputFrame, Point, Rect, Scale120, Size, Transform};
+use koke_geom::{GlobalLogical, Homography, OutputFrame, Point, Rect, Scale120, Size, Transform};
 use koke_resource::census::Census;
 use koke_ui::{Backdrop, Color, Style};
 use smithay::backend::renderer::Color32F;
@@ -24,7 +24,7 @@ use crate::elements::ghost::GhostGlass;
 use crate::elements::overlay::{OverlayCache, output_elements};
 use crate::elements::scene::{OutputElement, SceneSnapshot};
 use crate::elements::ui::aero::{
-    AeroElement, AeroFrame, ClientBlur, GlassElement, GlassMap, GlassRights,
+    AeroElement, AeroFrame, ClientBlur, GlassDrawn, GlassElement, GlassMap, GlassRights,
 };
 use crate::elements::ui::{UiElement, UiPiece};
 use crate::fx::{Tilt, VisualState};
@@ -484,11 +484,11 @@ fn a_blur_has_a_least_radius_unless_it_is_none() {
     let elements = drawn_in(&mut fixture, &mut scene, &mut frame);
     let twice = Scale120::from_wire(240).expect("a scale");
     let ghost = GhostGlass::of(glasses(&elements)[0], (0, 0), twice).expect("in the image");
-    let map = GlassMap {
-        map: Affine2::identity(),
+    let map = GlassDrawn::Mapped(GlassMap {
+        map: Homography::identity(),
         alpha: 1.0,
-    };
-    let there = ghost.glass(SnapshotKey(9203), map, Scale120::ONE, &frame);
+    });
+    let there = ghost.glass(SnapshotKey(9203), &map, Scale120::ONE, &frame);
     assert_eq!(there.expect("its glass").blurs()[0].radius, least);
 }
 
@@ -931,10 +931,10 @@ fn looks(rest: Rect<f64, GlobalLogical>) -> [(&'static str, VisualState); 3] {
     ]
 }
 
-/// Scaled, moved and faded, the blur goes with the window; turned or tilted there is none, of
-/// a decorated window or of one that is not.
+/// Scaled, moved and faded, turned or tilted, the blur goes with the window, a decorated one or
+/// one that is not.
 #[test]
-fn the_blur_goes_with_a_window_fx_scales_moves_and_fades() {
+fn the_blur_goes_with_a_window_on_its_plane() {
     for with_decoration in [true, false] {
         let mut fixture = Fixture::new().expect("a fixture");
         let mut client = fixture.connect().expect("a client");
@@ -955,32 +955,43 @@ fn the_blur_goes_with_a_window_fx_scales_moves_and_fades() {
         };
         for (what, look) in looks(rest) {
             let mut scene = scene_of(&mut fixture);
-            scene.windows[0].visual = Some(look);
+            scene.windows[0].visual = Some(look.clone());
             let mut frame = frame_of(&fixture);
             let elements = drawn_in(&mut fixture, &mut scene, &mut frame);
-            let made = glasses(&elements);
-            if what != "scaled, moved and faded" {
-                assert!(made.is_empty(), "{what}, {with_decoration}: {made:?}");
-                continue;
-            }
-            let [glass] = made[..] else {
+            let [glass] = glasses(&elements)[..] else {
                 panic!("{what}, {with_decoration}: {elements:?}");
             };
             let order = order(&elements);
             assert!(order.starts_with('s'), "{what}: {elements:?}");
             assert_eq!(order.find('g'), Some(order.len() - 1), "{what}: {order}");
-            let expected = if with_decoration {
-                // The client's corner is (3, 28) from its frame's.
-                px(301, 214, 32, 24)
+            // The client's corner is (3, 28) from its frame's.
+            let (dx, dy) = if with_decoration {
+                (3.0, 28.0)
             } else {
-                px(300, 200, 32, 24)
+                (0.0, 0.0)
             };
+            let corner = Point::new(rest.left() + dx, rest.top() + dy);
+            let client = Rect::new(corner, Size::new(64.0, 48.0).expect("a size"));
+            let there = look.projection().project(client.expect("a client"));
+            let there = there.expect("a plane").bounds();
             let bounds = shown(glass).into_iter().reduce(|a, b| a.merge(b));
             let bounds = bounds.expect("drawn");
-            // Out to whole pixels.
-            assert!(bounds.contains_rect(expected), "{bounds:?} {expected:?}");
-            assert!(bounds.size.w <= expected.size.w + 2 && bounds.size.h <= expected.size.h + 2);
-            assert_eq!(glass.blurs()[0].multiply, [0.5; 4]);
+            // Out to whole pixels, and past a turned edge to where its coverage ends.
+            let past = if look.rotation == 0.0 && look.tilt.is_flat() {
+                1.0
+            } else {
+                4.0
+            };
+            let past = |bound: i32, edge: f64| (0.0..=past).contains(&(edge - f64::from(bound)));
+            let (right, bottom) = (bounds.loc.x + bounds.size.w, bounds.loc.y + bounds.size.h);
+            assert!(
+                past(bounds.loc.x, there.left())
+                    && past(bounds.loc.y, there.top())
+                    && past(-right, -there.right())
+                    && past(-bottom, -there.bottom()),
+                "{what}, {with_decoration}: {bounds:?} of {there:?}"
+            );
+            assert_eq!(glass.blurs()[0].multiply, [look.alpha as f32; 4]);
             assert_ne!(*glass.id(), resting.0, "named apart");
             let mapped: Vec<_> = glass.glass_ids().collect();
             assert_ne!(mapped, resting.1, "kept apart from the one at rest");
@@ -1023,8 +1034,8 @@ fn on_a_mesh_only_a_decorated_windows_glass_is_left_to_bend() {
         let mut frame = frame_of(&fixture);
         let elements = drawn_in(&mut fixture, &mut scene, &mut frame);
         assert!(glasses(&elements).is_empty(), "{elements:?}");
-        let blurred = frame.take_clients_blurred().len();
-        assert_eq!(blurred, usize::from(with_decoration), "nor admitted");
+        let admitted = !frame.take_clients_blurred().is_empty();
+        assert_eq!(admitted, with_decoration, "nor admitted");
         let ui = scene.windows[0].decoration.as_ref().map(|d| &d.ui);
         let bent = glass_pieces(ui.and_then(|ui| ui.pieces.as_ref()));
         assert_eq!(bent.len(), usize::from(with_decoration));

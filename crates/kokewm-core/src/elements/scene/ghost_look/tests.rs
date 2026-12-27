@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! L2 of a closed window's ghost its close effect bends, turns or shades (the user's decision
 //! of 2026-12-26): its image on the mesh or the plane a live window of the same look is drawn
-//! on, its glasses through their masks on the same mesh, by the same shader; without a mask,
-//! and on a plane, the glass's tint in the image alone.
+//! on, its glasses through their masks on the same mesh, by the same shader, or mapped with the
+//! image on a plane; without the mask it needs, the glass's tint in the image alone.
 
 use std::any::Any;
 use std::rc::Rc;
@@ -14,18 +14,18 @@ use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::element::{Element, Id};
 use smithay::utils::{Buffer, Rectangle};
 
-use crate::app::ui::paint::testing::ghost_glass;
+use crate::app::ui::paint::testing::{ghost_glass, ghost_glass_at};
 use crate::elements::color::SceneColor;
 use crate::elements::commit::oracle::decode;
-use crate::elements::effect::{MeshPart, MeshShape, Radii, SnapshotKey, UserSurface};
+use crate::elements::effect::{GlassBlur, MeshPart, MeshShape, Radii, SnapshotKey, UserSurface};
 use crate::elements::ghost::{GhostGlass, GhostMask};
 use crate::elements::layer::ClientClip;
 use crate::elements::scene::{
     EffectNamespace, OutputElement, SceneGhost, SceneSnapshot, ghost_elements,
 };
 use crate::elements::ui::UiPiece;
-use crate::elements::ui::aero::AeroFrame;
-use crate::fx::{GhostLook, ShaderDrawn, ShaderLook, Squeeze, VisualState};
+use crate::elements::ui::aero::{AeroFrame, FrameWindow, GlassHolder, admit_frame};
+use crate::fx::{GhostLook, ShaderDrawn, ShaderLook, ShaderSecond, Squeeze, VisualState};
 use crate::input::OutputId;
 use crate::testkit::recording::{
     RecordedOp, RecordingFramebuffer, RecordingRenderer, RecordingTexture,
@@ -101,11 +101,18 @@ struct Case {
     withheld: bool,
     clip: Option<ClientClip>,
     decodes: Vec<SurfaceDecode>,
+    /// Its decoration's glasses.
+    glasses: Vec<GhostGlass>,
+    /// What its image covers at rest.
+    covers: Rect<f64, GlobalLogical>,
 }
 
 impl Case {
     fn of(visual: VisualState) -> Self {
+        let glass = ghost_glass(WindowId::from_parts(78, 1), (64, 48), Scale120::ONE);
         Self {
+            glasses: vec![glass],
+            covers: area(),
             visual,
             masked: true,
             withheld: false,
@@ -121,45 +128,66 @@ struct Drawn {
     elements: Vec<OutputElement<RecordingRenderer>>,
     ops: Vec<RecordedOp>,
     ids: [Id; 2],
+    /// What each glass the frame let blur takes of the output's blur area, px.
+    glasses_read: Vec<u64>,
 }
 
 fn drawn(case: Case) -> Drawn {
     let out = out();
     let mut renderer = RecordingRenderer::new();
-    renderer.add_snapshot(IMAGE, CONTENT.into());
-    renderer.add_snapshot(MASK, CONTENT.into());
-    let glass = ghost_glass(WindowId::from_parts(78, 1), (64, 48), Scale120::ONE);
-    let mask = GhostMask::of(&glass, MASK);
-    let ids = [Id::new(), mask.id.clone()];
-    let glasses: Rc<[GhostGlass]> = [glass].into();
+    let covers = case.covers;
+    let content = (covers.width() as i32, covers.height() as i32);
+    renderer.add_snapshot(IMAGE, content.into());
+    renderer.add_snapshot(MASK, content.into());
+    let glasses: Rc<[GhostGlass]> = case.glasses.into();
+    let masks: Vec<_> = (glasses.iter())
+        .map(|glass| GhostMask::of(glass, MASK))
+        .collect();
+    let ids = [Id::new(), masks[0].id.clone()];
     let alpha = case.visual.alpha as f32;
     let mut ghost = SceneGhost {
         key: IMAGE,
         id: ids[0].clone(),
-        content: CONTENT.into(),
-        drawn: area(),
+        content: content.into(),
+        drawn: covers,
         alpha,
         decodes: case.decodes,
         glass: Default::default(),
         clip: case.clip,
         look: Some(GhostLook {
             visual: case.visual,
-            area: area(),
+            area: covers,
         }),
         hidden: None,
     }
     .with_glasses(
         glasses.clone(),
-        case.masked.then_some(mask).into_iter().collect(),
+        if case.masked { masks } else { Vec::new() },
         &out,
     );
-    // As the frame's preparation makes them (`app::ui::paint::frames`).
-    let frame = AeroFrame::new((640, 480).into(), true);
-    let made = ghost.glass.map.and_then(|map| {
-        let glass = glasses[0].glass(IMAGE, map, out.scale(), &frame)?;
-        Some(vec![UiPiece::<RecordingTexture>::Glass(Box::new(glass))])
-    });
-    ghost.glass.pieces = made.map(|pieces| Rc::new(pieces) as Rc<dyn Any>);
+    // As the frame's preparation makes and admits them (`app::ui::paint::frames`).
+    let mut frame = AeroFrame::new((640, 480).into(), true);
+    let mut made: Vec<UiPiece<RecordingTexture>> = (ghost.glass.drawn.iter())
+        .flat_map(|drawn| ghost.glass.glasses.iter().map(move |glass| (glass, drawn)))
+        .filter_map(|(glass, drawn)| glass.glass(IMAGE, drawn, out.scale(), &frame))
+        .map(|glass| UiPiece::Glass(Box::new(glass)))
+        .collect();
+    let holder = GlassHolder::Window(WindowId::from_parts(78, 1));
+    admit_frame(
+        &mut frame,
+        &mut [FrameWindow {
+            holder,
+            drawn: true,
+            pieces: &mut made,
+        }],
+    );
+    let glasses_read = (made.iter())
+        .filter_map(|piece| match piece {
+            UiPiece::Glass(glass) if glass.blurs_anew() => Some(glass.read_area()),
+            _ => None,
+        })
+        .collect();
+    ghost.glass.pieces = (!made.is_empty()).then(|| Rc::new(made) as Rc<dyn Any>);
     let effects = EffectNamespace::of(EFFECTS);
     let scene = SceneSnapshot {
         ghosts: vec![ghost],
@@ -186,6 +214,7 @@ fn drawn(case: Case) -> Drawn {
         elements,
         ops: frames.flat_map(|frame| frame.ops).collect(),
         ids: ids.map(|id| effects.id(&id)),
+        glasses_read,
     }
 }
 
@@ -200,7 +229,9 @@ fn whole((w, h): (i32, i32)) -> Rectangle<f64, Buffer> {
 /// once: the mesh's tint has it, the blur none.
 #[test]
 fn a_squeezed_ghost_and_its_glass_are_on_one_mesh() {
-    let Drawn { elements, ops, ids } = drawn(Case::of(squeezed()));
+    let Drawn {
+        elements, ops, ids, ..
+    } = drawn(Case::of(squeezed()));
     let [OutputElement::Mesh(_), OutputElement::Ui(_)] = elements.as_slice() else {
         panic!("its image and its glass behind it: {elements:?}");
     };
@@ -227,20 +258,96 @@ fn a_squeezed_ghost_and_its_glass_are_on_one_mesh() {
     assert_eq!((effect.size.w(), effect.size.h()), (70.0, 80.0));
     assert_eq!((effect.radii, effect.tint), (Radii::SQUARE, [0.5; 4]));
     let glass = ops.iter().find_map(|op| match op {
-        RecordedOp::DrawMeshGlass {
-            mask,
-            effect,
-            shade,
-            ..
-        } => Some((mask.1, *effect, *shade)),
+        RecordedOp::DrawMeshGlass { mask, effect, .. } => Some((mask.1, *effect)),
         _ => None,
     });
-    assert_eq!(glass, Some((whole(CONTENT), effect, None)), "{ops:?}");
+    assert_eq!(glass, Some((whole(CONTENT), effect)), "{ops:?}");
     let blurred = ops.iter().find_map(|op| match op {
         RecordedOp::Glass { glass, .. } => Some(glass.multiply),
         _ => None,
     });
     assert_eq!(blurred.map(|m| m[3]), Some(1.0), "the alpha once: {ops:?}");
+}
+
+/// The blurs that `ops` ask for.
+fn blurs(ops: &[RecordedOp]) -> impl Iterator<Item = GlassBlur> {
+    ops.iter().filter_map(|op| match op {
+        RecordedOp::Glass { glass, .. } => Some(*glass),
+        _ => None,
+    })
+}
+
+/// The blurs of a bent ghost take of the output's blur area what they read: each of a few small
+/// glasses that lie apart in a window blurs under its own part of the mesh; under all of it where
+/// a user's shader draws the mesh, and the one the area has no room for is not blurred.
+#[test]
+fn a_bent_ghosts_glasses_blur_within_the_outputs_area() {
+    use crate::elements::ui::aero::{area as area_of, reach, read_region};
+
+    let small = |x| ghost_glass_at(Rectangle::new((x, 0).into(), (100, 24).into()), 4.0);
+    let window = rect(20.0, 20.0, 620.0, 460.0);
+    let into = rect(320.0, 480.0, 320.0, 480.0);
+    let output = 640 * 480;
+    for (what, shader, blurred, most) in [
+        ("the mesh", None, 3, output / 4),
+        ("a shader", Some(shader(UserVertex::Mesh)), 2, output),
+    ] {
+        let case = Case {
+            glasses: [0, 200, 400].map(small).into(),
+            covers: window,
+            ..Case::of(VisualState {
+                squeeze: Some(Squeeze { into, t: 0.01 }),
+                shader,
+                ..VisualState::identity(window)
+            })
+        };
+        let Drawn {
+            ops, glasses_read, ..
+        } = drawn(case);
+        let read = blurs(&ops).map(|glass| {
+            let output = Rectangle::from_size((640, 480).into());
+            read_region(glass.region, reach(glass.radius), output).map_or(0, area_of)
+        });
+        // Drawn from the back.
+        let mut read: Vec<u64> = read.collect();
+        read.reverse();
+        assert_eq!(read, glasses_read, "{what}: what each took");
+        assert_eq!(read.len(), blurred, "{what}: {read:?}");
+        assert!(read.iter().all(|read| *read <= most), "{what}: {read:?}");
+        assert!(read.iter().sum::<u64>() <= 2 * output, "{what}: {read:?}");
+    }
+}
+
+/// A glass that rests off the output is blurred where the mesh brings it onto it.
+#[test]
+fn a_glass_from_past_the_output_blurs_where_the_mesh_brings_it() {
+    let window = rect(-500.0, 100.0, 100.0, 300.0);
+    let glass = ghost_glass_at(Rectangle::new((10, 80).into(), (40, 40).into()), 4.0);
+    let half_turn = |turned: bool| {
+        let case = Case {
+            glasses: vec![glass.clone()],
+            covers: window,
+            ..Case::of(VisualState {
+                rotation: if turned { std::f64::consts::PI } else { 0.0 },
+                squeeze: Some(Squeeze {
+                    into: rect(-300.0, 480.0, -300.0, 480.0),
+                    t: 0.001,
+                }),
+                ..VisualState::identity(window)
+            })
+        };
+        let ops = drawn(case).ops;
+        blurs(&ops).map(|glass| glass.region).collect::<Vec<_>>()
+    };
+    assert_eq!(half_turn(false), [], "it stays off the output");
+    // The window's middle is at -200, 200: its left end comes to the output's x of 50 to 90.
+    let made = half_turn(true);
+    let [region] = made[..] else {
+        panic!("turned onto the output: {made:?}");
+    };
+    let glass = Rectangle::new((52, 182).into(), (36, 36).into());
+    assert!(region.contains_rect(glass), "{region:?} holds {glass:?}");
+    assert!(region.size.w < 320 && region.size.h < 240, "{region:?}");
 }
 
 /// A glass without its mask (the pool refused it, or koke-render dropped its draw) draws no
@@ -282,8 +389,8 @@ fn a_users_shader_draws_a_squeezed_ghost_and_its_glasss_mask() {
     let (effect, shade) = user(&ops).unwrap_or_else(|| panic!("the shader's image: {ops:?}"));
     assert_eq!(shade.size, [60.0, 70.0, 60.0, 70.0], "its window's frame");
     let glass = ops.iter().any(|op| {
-        matches!(op, RecordedOp::DrawMeshGlass { effect: on, shade: by, .. }
-            if *on == effect && *by == Some(shade))
+        matches!(op, RecordedOp::DrawShadedGlass { surface: UserSurface::Mesh(on), shade: by, .. }
+            if *on == effect && *by == shade)
     });
     assert!(glass, "by the same shader: {ops:?}");
 
@@ -323,19 +430,40 @@ fn a_users_shader_draws_a_squeezed_ghost_and_its_glasss_mask() {
     assert!(adapted, "in its color on the mesh: {ops:?}");
 }
 
-/// A turned ghost is its image on the turned plane of its window, and one a plane's shader
-/// draws is on its window's plane by that shader; neither blurs, as a live window's glass does
-/// not (its tint is in the image).
+/// A turned ghost is its image on the turned plane of its window, with its glass on the same
+/// plane behind it, at the ghost's alpha, as a live window's is; it needs no mask.
 #[test]
-fn a_turned_or_plane_shaded_ghost_is_on_its_windows_plane() {
+fn a_turned_ghost_and_its_glass_are_on_its_windows_plane() {
     let turned = VisualState {
         rotation: std::f64::consts::FRAC_PI_2,
         ..faded()
     };
-    let Drawn { elements, ops, .. } = drawn(Case::of(turned));
-    let [OutputElement::Picture(_)] = elements.as_slice() else {
-        panic!("its image alone: {elements:?}");
+    let Drawn { elements, ops, .. } = drawn(Case {
+        masked: false,
+        ..Case::of(turned)
+    });
+    let [OutputElement::Picture(_), OutputElement::Ui(_)] = elements.as_slice() else {
+        panic!("its image and its glass behind it: {elements:?}");
     };
+    let glass = ops.iter().find_map(|op| match op {
+        RecordedOp::DrawGlass { area, place, .. } => Some(place.map.project(area.rect)),
+        _ => None,
+    });
+    let glass = glass.unwrap_or_else(|| panic!("its glass: {ops:?}"));
+    let glass = glass.expect("in front of the viewer").bounds();
+    let blurred = ops.iter().find_map(|op| match op {
+        RecordedOp::Glass { glass, .. } => Some((glass.region, glass.multiply)),
+        _ => None,
+    });
+    let (region, multiply) = blurred.expect("a blur");
+    assert_eq!(multiply, [0.5; 4], "at the ghost's alpha");
+    assert!(
+        f64::from(region.loc.x) <= glass.left()
+            && f64::from(region.loc.y) <= glass.top()
+            && f64::from(region.loc.x + region.size.w) >= glass.right()
+            && f64::from(region.loc.y + region.size.h) >= glass.bottom(),
+        "under all that it draws: {region:?}, {glass:?}"
+    );
     let plane = ops.iter().find_map(|op| match op {
         RecordedOp::Plane { effect, .. } => Some(*effect),
         _ => None,
@@ -352,25 +480,57 @@ fn a_turned_or_plane_shaded_ghost_is_on_its_windows_plane() {
         assert!((got - want).abs() < 1e-6, "{bounds:?}");
     }
     assert_eq!(plane.tint, [0.5; 4]);
+    let image = bounds.grown(1e-6).expect("a little more");
+    assert_eq!(glass.intersection(&image), Some(glass), "within its image");
+}
 
-    let shaded = VisualState {
-        shader: Some(shader(UserVertex::Plane)),
+/// A plane's shader draws a ghost's image, and its glass's mask with the same values, so that the
+/// blur stays where the shader keeps the window. One that reads what is behind the window would
+/// find nothing behind a mask: its glass, as one without a mask, is its tint in the image alone.
+#[test]
+fn a_planes_shader_draws_a_ghost_and_its_glasss_mask() {
+    let shaded = |second| VisualState {
+        shader: Some(ShaderLook {
+            second,
+            ..shader(UserVertex::Plane)
+        }),
         ..faded()
     };
-    let Drawn { elements, ops, .. } = drawn(Case::of(shaded));
-    let [OutputElement::Picture(_)] = elements.as_slice() else {
-        panic!("its image alone: {elements:?}");
-    };
-    let user = ops.iter().any(|op| {
-        matches!(
-            op,
+    let user = |ops: &[RecordedOp]| {
+        ops.iter().find_map(|op| match op {
             RecordedOp::User {
-                surface: UserSurface::Plane(_),
+                surface: UserSurface::Plane(effect),
+                shade,
                 ..
-            }
-        )
+            } => Some((*effect, *shade)),
+            _ => None,
+        })
+    };
+    let Drawn { elements, ops, .. } = drawn(Case::of(shaded(None)));
+    let [OutputElement::Picture(_), OutputElement::Ui(_)] = elements.as_slice() else {
+        panic!("its image and its glass behind it: {elements:?}");
+    };
+    let (effect, shade) = user(&ops).unwrap_or_else(|| panic!("by the shader: {ops:?}"));
+    let glass = ops.iter().any(|op| {
+        matches!(op, RecordedOp::DrawShadedGlass { surface: UserSurface::Plane(on), shade: by, .. }
+            if *on == effect && *by == shade)
     });
-    assert!(user, "by the shader: {ops:?}");
+    assert!(glass, "by the same shader: {ops:?}");
+
+    let without_a_mask = Case {
+        masked: false,
+        ..Case::of(shaded(None))
+    };
+    for case in [
+        Case::of(shaded(Some(ShaderSecond::Backdrop))),
+        without_a_mask,
+    ] {
+        let Drawn { elements, ops, .. } = drawn(case);
+        let [OutputElement::Picture(_)] = elements.as_slice() else {
+            panic!("its image alone: {elements:?}");
+        };
+        assert!(user(&ops).is_some(), "by the shader: {ops:?}");
+    }
 }
 
 /// ADR-045: a ghost hidden from the captures is black where its image would be, whatever its

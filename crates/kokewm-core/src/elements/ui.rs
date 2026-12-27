@@ -26,8 +26,8 @@
 //! | Piece | Where it lies | Under an effect (fx's map, alpha) | In a bent layer (moved by whole px) |
 //! |---|---|---|---|
 //! | a shape, a plane | there | mapped with the window, faded | moved |
-//! | a glass's tint | clipped to the glass's pieces | mapped with its clip; whole if its glass was made mapped for this map | moved, clipped (the plain tint) |
-//! | a glass | blurs what is under it | blurs what is under it where fx draws it, if it was made mapped for this map (judgment-log 136: scaled and moved, at its alpha); else left out (made where it lies, it reads the unmapped output) | left out (a layer has no backdrop) |
+//! | a glass's tint | clipped to the glass's pieces | mapped with its clip ([`aero::Cuts`]); whole if its glass was made mapped for this map | moved, clipped (the plain tint) |
+//! | a glass | blurs what is under it | blurs what is under it where fx draws it, if it was made mapped for this map (judgment-log 136); else left out (made where it lies, it reads the unmapped output) | left out (a layer has no backdrop) |
 //! | a gradient or image fill | there | mapped with the window, faded (an image fixed to the screen stays there under it) | moved |
 //! | a blend | mixes with what is under it | its piece mapped, mixed | its piece moved, mixed with the layer |
 //!
@@ -221,7 +221,7 @@ pub(crate) enum UiPiece<T> {
         map: Affine2<OutputPhysical>,
         /// Where on the output it is drawn, if not all of it (a glass's tint, or a fill around
         /// the client, on one of its pieces; an effect maps it with the shape).
-        clip: Option<Box<Rect<f64, OutputPhysical>>>,
+        clip: Option<Box<aero::Cut>>,
         /// It covers all of its area with an opaque color, where it lies (an opaque fill
         /// with square corners).
         opaque: bool,
@@ -280,7 +280,7 @@ impl<T> UiPiece<T> {
                 ..
             } if alpha >= 1.0 => {
                 let drawn = match clip {
-                    Some(clip) => area.rect.intersection(clip),
+                    Some(clip) => area.rect.intersection(&clip.rect()),
                     None => Some(area.rect),
                 };
                 let covered = drawn.and_then(|r| r.round_in());
@@ -486,18 +486,28 @@ where
             clip,
             opaque,
         } => {
+            let clip = clip.as_deref();
+            let mut pieces = None;
             let (id, map, shape, clip) = match drawn {
                 Drawn::Lying => (
                     id.clone(),
                     map.homography(),
                     *shape,
-                    clip.as_deref().copied(),
+                    clip.map(aero::Cut::rect),
                 ),
                 Drawn::Under(under) => {
                     let map = map.homography().then(under.map);
-                    let clip = match clip.as_deref() {
-                        Some(clip) => Some(mapped_clip(shape, clip, &map)?),
-                        None => None,
+                    let clip = match (clip, shape) {
+                        (Some(cut), SdfShape::Fill { area, .. }) => {
+                            match cut.under(&area.rect, &map)? {
+                                aero::Cuts::Boxes(boxes) => boxes.first().copied(),
+                                aero::Cuts::Pieces(cut) => {
+                                    pieces = Some(cut);
+                                    None
+                                }
+                            }
+                        }
+                        (clip, _) => clip.map(aero::Cut::rect),
                     };
                     (under.effects.id(id), map, faded(*shape, under.alpha), clip)
                 }
@@ -510,8 +520,8 @@ where
                         .then(&moved(by))
                         .homography(),
                     moved_shape(*shape, by)?,
-                    match clip.as_deref() {
-                        Some(c) => Some(moved_rect(c, by)?),
+                    match clip {
+                        Some(cut) => Some(moved_rect(&cut.rect(), by)?),
                         None => None,
                     },
                 ),
@@ -519,6 +529,10 @@ where
             let place = ShapePlace { map, clip };
             let commit = commit_of(&(&shape, &place));
             let element = ShapeElement::projected(id, commit, shape, place)?;
+            let element = match pieces {
+                Some(pieces) => element.in_pieces(pieces)?,
+                None => element,
+            };
             let covered = (*opaque && matches!(drawn, Drawn::Lying))
                 .then(|| opaque_part(&shape, &element))
                 .flatten();
@@ -557,13 +571,15 @@ where
                 .map(|e| UiElement::Plane(Box::new(e)))
         }
         // A glass is drawn as it was made alone (judgment-log 136, J-10227): where it lies, or
-        // under the map of fx's it was made mapped for, named in the effect's namespace.
+        // under the map of fx's it was made mapped for, named in the effect's namespace. (One
+        // made for its mask is drawn through it: `aero::BentGlassElement`.)
         UiPiece::Glass(glass) => {
             let glass = match drawn {
-                Drawn::Lying => glass.made_under().is_none().then(|| (**glass).clone()),
-                Drawn::Under(under) => glass
-                    .made_under()
-                    .is_some_and(|map| map.homography() == *under.map)
+                Drawn::Lying => {
+                    (*glass.drawn() == aero::GlassDrawn::Lying).then(|| (**glass).clone())
+                }
+                Drawn::Under(under) => (glass.drawn().mapped())
+                    .is_some_and(|mapped| mapped.map == *under.map)
                     .then(|| glass.named(under.effects.id(glass.id()))),
                 Drawn::Moved(_) => None,
             };
@@ -579,19 +595,6 @@ where
         UiPiece::Blended { blend, inner } => {
             piece_element(inner, drawn).map(|inner| aero::BlendedElement::new(*blend, inner).into())
         }
-    }
-}
-
-/// The clip of `shape` when `map` draws it: a box's piece where the mapped box is drawn on it
-/// ([`aero::mapped_piece`]; `None` if nothing is left of it), another shape's clip as it is.
-fn mapped_clip(
-    shape: &SdfShape,
-    clip: &Rect<f64, OutputPhysical>,
-    map: &Homography<OutputPhysical, OutputPhysical>,
-) -> Option<Rect<f64, OutputPhysical>> {
-    match shape {
-        SdfShape::Fill { area, .. } => aero::mapped_piece(clip, &area.rect, map),
-        _ => Some(*clip),
     }
 }
 

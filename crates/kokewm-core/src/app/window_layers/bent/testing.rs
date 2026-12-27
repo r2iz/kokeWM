@@ -15,7 +15,7 @@ use koke_ui::{
 };
 
 use crate::app::ui::revision::UiSceneRevision;
-use crate::elements::ui::aero::{AeroFrame, ClientCover};
+use crate::elements::ui::aero::{AeroFrame, ClientCover, GlassDrawn};
 use crate::elements::ui::{
     UiDraw, UiElementIds, UiImage, UiOps, UiPiece, UiPlace, UiTextBands, UiTextRun, scene_pieces,
 };
@@ -142,14 +142,16 @@ impl UiDraw<RecordingTexture> for AeroDraw {
 }
 
 /// The pieces of `revision`, its decorated box's corner at `origin`, on an output of 400 × 300
-/// at scale 1 whose glasses blur.
+/// at scale 1 whose glasses blur, drawn as `glasses` says.
 pub(crate) fn aero_pieces(
     revision: &UiSceneRevision,
     origin: (f64, f64),
+    glasses: GlassDrawn,
 ) -> Vec<UiPiece<RecordingTexture>> {
     let window = WindowId::from_parts(1, 1);
     let mut frame = AeroFrame::new((400, 300).into(), true);
     frame.window(window, ClientCover::none());
+    frame.draws(window, glasses);
     let place = UiPlace {
         window,
         origin: Point::new(origin.0, origin.1),

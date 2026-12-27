@@ -21,7 +21,7 @@
 use std::any::Any;
 use std::rc::Rc;
 
-use koke_geom::OutputFrame;
+use koke_geom::{OutputFrame, OutputPhysical, Rect};
 use koke_ui::{Animator, Insets, UiScene};
 use smithay::utils::{Physical, Rectangle};
 
@@ -34,13 +34,15 @@ use crate::app::decoration::decoration_reach;
 use crate::app::policy::images::ImageStore;
 use crate::app::ui::revision::UiSceneRevision;
 use crate::app::ui::text_cache::{TextViewer, UiTextureStore};
-use crate::elements::client_glass::{SceneClientGlasses, client_glasses};
+use crate::elements::client_glass::{DecorationDrawn, SceneClientGlasses, client_glasses};
 use crate::elements::declared::NodeContent;
 use crate::elements::scene::{SceneSnapshot, SceneUi, SceneWindow, ui_origin};
 use crate::elements::ui::aero::{
-    AeroFrame, ClientCover, FrameWindow, GlassHolder, admit_frame, has_backdrop, mapped_client_hole,
+    AeroFrame, ClientCover, FrameWindow, GlassDrawn, GlassHolder, admit_frame, has_backdrop,
+    mapped_client_hole,
 };
 use crate::elements::ui::{UiOps, UiPiece, UiPlace};
+use crate::geom_bridge::{rect_from_smithay, render_scale_to_smithay};
 use crate::input::OutputId;
 use crate::vk_smithay::texture::VkTexture;
 use crate::wm::WindowId;
@@ -83,22 +85,20 @@ impl UiMotions for AtRest {
 /// `aero` lets them (m6-plan 4.3a "ガラスと中身", 4.11): each window's pieces are made with
 /// what its own surfaces surely cover
 /// ([`crate::elements::scene::SceneWindow::surely_covered`]: the glass is left out
-/// under opaque content; not asked for a decoration without a backdrop) and, while fx draws
-/// the window mapped with its glasses, under fx's map
-/// ([`crate::elements::scene::SceneWindow::glass_map`]: the glasses are made where fx
+/// under opaque content; not asked for a decoration without a backdrop) and as the scene draws
+/// its glasses ([`crate::elements::scene::SceneWindow::glass_drawn`]: they are made for where fx
 /// draws them, and the window's client area is counted there too; judgment-log 136), then the
 /// frame's glasses are admitted to the output's blur area in one pass (`aero::admit_frame`):
 /// the frontmost window's first (judgment-log 131: the glass seen first keeps its blur), then
 /// the glasses made mapped that move or fade (judgment-log 136: none has a kept blur), then
 /// the stale glasses whose wait is over, the oldest first (judgment-log 134: they blur again
 /// in turn), then the rest from the front, those the scene does not draw after the others
-/// ([`crate::elements::scene::SceneWindow::glass_is_drawn`]: fx draws their windows mapped
-/// without them, turned for one; J-9087, J-10228). A window whose place does not fit the
+/// ([`crate::elements::scene::SceneWindow::glass_is_drawn`]). A window whose place does not fit the
 /// output's coordinates is drawn without it. What the frame made of each window is the
 /// output's latest ([`UiPaint::keep_latest`]: the scene's own pieces, where they lie and may
 /// draw; judgment-log 139). The closed windows' ghosts' glasses
-/// ([`crate::elements::scene::SceneGhost::glass`]) are made where each ghost is drawn (under
-/// its map, at its alpha, their radius at the output's scale) and admitted after every
+/// ([`crate::elements::scene::SceneGhost::glass`]) are made as each ghost is drawn (their radius
+/// at the output's scale) and admitted after every
 /// window's, the moving ones among the glasses made mapped (judgment-log 139: the windows that
 /// stay keep their blur first). What the clients asked to be blurred behind their surfaces is
 /// admitted in the same pass, in the place of its windows and panels
@@ -181,14 +181,14 @@ where
     paint.icons.begin_output(output);
     let mut made: Vec<Option<(WindowId, Vec<UiPiece<T>>)>> =
         Vec::with_capacity(scene.windows.len());
-    for w in &mut scene.windows {
+    let mut glasses_drawn = vec![GlassDrawn::Lying; scene.windows.len()];
+    for (w, glasses) in scene.windows.iter_mut().zip(&mut glasses_drawn) {
         let Some(window) = w.decoration.as_ref().map(|d| d.ui.window) else {
             made.push(None);
             continue;
         };
-        let origin = paint
-            .insets(window)
-            .and_then(|insets| ui_origin(w, out, insets).ok());
+        let insets = paint.insets(window);
+        let origin = insets.and_then(|insets| ui_origin(w, out, insets).ok());
         let pieces = origin.and_then(|origin| {
             let place = UiPlace {
                 window,
@@ -202,6 +202,10 @@ where
             let shown = sampled.as_deref().or_else(|| paint.shown_scene(window));
             // What fades out is drawn as its motion makes it: not looked through for one.
             let glass = aero.is_some() && (!fading.is_empty() || shown.is_some_and(has_backdrop));
+            let bent = aero.is_some() && w.is_bent();
+            let picture = bent
+                .then(|| bent_picture(w, insets?, shown?, out))
+                .flatten();
             paint.pieces_over_scene(
                 window,
                 &place,
@@ -223,12 +227,14 @@ where
                             ClientCover::none()
                         };
                         frame.window(window, cover);
-                        let client = match w.glass_map(out) {
-                            Some(mapped) => {
-                                frame.drawn_under(window, mapped);
+                        *glasses = w.glass_drawn(out, picture);
+                        frame.draws(window, glasses.clone());
+                        let client = match &glasses {
+                            GlassDrawn::Lying => clip.rect,
+                            GlassDrawn::Mapped(mapped) => {
                                 mapped_client_hole(clip.rect, &mapped.map)
                             }
-                            None => clip.rect,
+                            GlassDrawn::Masked(reach) => reach.of(clip.rect).unwrap_or_default(),
                         };
                         frame.client_area(window, client);
                     }
@@ -264,7 +270,10 @@ where
         client_glasses(scene, out, frame, |at| {
             let (_, pieces) = made[at].as_ref()?;
             let alpha = scene.windows[at].visual.as_ref().map_or(1.0, |v| v.alpha);
-            Some(pieces.iter().flat_map(|p| p.hides(alpha)).collect())
+            Some(DecorationDrawn {
+                hides: pieces.iter().flat_map(|p| p.hides(alpha)).collect(),
+                glasses: glasses_drawn[at].clone(),
+            })
         })
     });
     let clients = clients.unwrap_or_default();
@@ -282,13 +291,13 @@ where
             (held, pieces)
         })
         .collect();
-    // The closed windows' ghosts' glasses, made where each ghost is drawn (judgment-log 139).
+    // The closed windows' ghosts' glasses, made as each ghost is drawn (judgment-log 139).
     let mut ghosts: Vec<Option<(WindowId, Vec<UiPiece<T>>)>> = scene
         .ghosts
         .iter()
         .map(|ghost| {
             let frame = aero.as_deref()?;
-            let map = ghost.glass.map?;
+            let drawn = ghost.glass.drawn.as_ref()?;
             let window = ghost
                 .glass
                 .glasses
@@ -298,7 +307,7 @@ where
                 .glass
                 .glasses
                 .iter()
-                .filter_map(|glass| glass.glass(ghost.key, map, out.scale(), frame))
+                .filter_map(|glass| glass.glass(ghost.key, drawn, out.scale(), frame))
                 .map(|glass| UiPiece::Glass(Box::new(glass)))
                 .collect();
             (!pieces.is_empty()).then_some((window, pieces))
@@ -380,6 +389,29 @@ where
     );
     paint.icons.finish_output();
     cards
+}
+
+/// The most that the bent layer of window `w`, whose decoration (`insets` around the window's
+/// geometry) is drawn as `shown`, may cover where it rests on `out`: its surfaces, its popups and
+/// its decoration.
+fn bent_picture(
+    w: &SceneWindow,
+    insets: Insets,
+    shown: &UiScene,
+    out: &OutputFrame,
+) -> Option<Rect<f64, OutputPhysical>> {
+    let decoration = decoration_covers(w, insets, shown, out)?;
+    let scale = render_scale_to_smithay(out.scale());
+    let surfaces = w.window.bbox_with_popups().to_f64().to_physical(scale);
+    let covers = decoration.merge(surfaces.to_i32_up());
+    let tree = w.tree_origin(out).ok()?;
+    let covers = rect_from_smithay(covers).ok()?.to_f64();
+    let at = |x: f64, y: f64| (x + f64::from(tree.x), y + f64::from(tree.y));
+    let ((left, top), (right, bottom)) = (
+        at(covers.left(), covers.top()),
+        at(covers.right(), covers.bottom()),
+    );
+    Rect::from_edges(left, top, right, bottom).ok()
 }
 
 /// Where window `w`'s decoration (`scene`, `insets` around the window's geometry) may draw on
@@ -618,3 +650,5 @@ mod client_tests;
 mod gpu_tests;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
+#[cfg(all(test, feature = "gpu-tests"))]
+mod turned_gpu_tests;

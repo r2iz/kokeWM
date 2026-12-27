@@ -148,6 +148,46 @@ impl<'frame, 'buffer> VkFrame<'frame, 'buffer> {
         Ok(PlaneSource::of(texture, tex, texture.texture.info()))
     }
 
+    /// The built-in draw of `source` on `surface`, which a user's shader draws as.
+    fn user_surface(
+        &self,
+        source: PlaneSource<koke_render::Texture>,
+        surface: &UserSurface,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+    ) -> Option<DrawOp<koke_render::Texture>> {
+        let (space, filters) = (self.space, self.filters);
+        match surface {
+            UserSurface::Plane(effect) => space.plane_op(source, effect, dst, damage, filters),
+            UserSurface::Mesh(effect) => space.mesh_op(source, effect, dst, damage, filters),
+        }
+    }
+
+    /// Records the glass of `backdrop` that `drawn`, the draw of its mask, covers
+    /// ([`aero::masked_glass_draw`]). As `draw_glass`: a blur of an unsubmitted frame or of
+    /// another scene draws nothing (warned once), and the blur is counted drawn once something
+    /// of it is.
+    fn record_masked_glass(
+        &mut self,
+        backdrop: &VkBackdrop,
+        drawn: Option<DrawOp<koke_render::Texture>>,
+    ) {
+        if self.recorder.backdrop_area(&backdrop.0).is_none() {
+            static WARNED: Once = Once::new();
+            WARNED.call_once(|| {
+                tracing::warn!(
+                    "a window's masked glass of an unsubmitted frame or of another scene draws \
+                     nothing (warned once)"
+                );
+            });
+            return;
+        }
+        if let Some(op) = drawn.and_then(|op| aero::masked_glass_draw(&backdrop.0, op)) {
+            self.recorder.glass_drawn(&backdrop.0);
+            self.record(op);
+        }
+    }
+
     /// `Frame::render_texture_from_to` with its samples read in `color`
     /// (`ColorRenderer::draw_surface_color`): a texture of another renderer is
     /// `StaleTexture` and draws nothing; the stand-in of a client dmabuf the renderer cannot
@@ -467,12 +507,7 @@ impl EffectOps for &mut VkFrame<'_, '_> {
                 koke_render::ops::UserSecond::Backdrop(backdrop.0.clone())
             }
         };
-        let (space, filters) = (self.space, self.filters);
-        let op = match surface {
-            UserSurface::Plane(effect) => space.plane_op(source, effect, dst, damage, filters),
-            UserSurface::Mesh(effect) => space.mesh_op(source, effect, dst, damage, filters),
-        };
-        if let Some(op) = op {
+        if let Some(op) = self.user_surface(source, surface, dst, damage) {
             self.record(frame_ops::user_draw(op, second, shade));
         }
         Ok(())
@@ -603,38 +638,34 @@ impl EffectOps for &mut VkFrame<'_, '_> {
         Ok(())
     }
 
-    /// As `draw_glass`: a blur of an unsubmitted frame or of another scene draws nothing
-    /// (warned once); a mask of another renderer is `StaleTexture` and draws nothing. The blur
-    /// is counted drawn once the mesh draws something of it.
     fn draw_mesh_glass(
         &mut self,
         backdrop: &VkBackdrop,
         mask: PlaneTexture<'_, VkTexture>,
         effect: &MeshEffect,
-        shade: Option<&UserShade>,
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
     ) -> Result<(), VkSmithayError> {
-        if self.recorder.backdrop_area(&backdrop.0).is_none() {
-            static WARNED: Once = Once::new();
-            WARNED.call_once(|| {
-                tracing::warn!(
-                    "a bent window's glass of an unsubmitted frame or of another scene draws \
-                     nothing (warned once)"
-                );
-            });
-            return Ok(());
-        }
         let source = self.plane_source(mask)?;
         let mesh = (self.space).mesh_op(source, effect, dst, damage, self.filters);
-        let shade = shade.map(|shade| koke_render::ops::MaskShade {
-            pipeline: shade.pipeline,
-            values: shade.values,
-        });
-        if let Some(op) = mesh.and_then(|op| aero::mesh_glass_draw(&backdrop.0, op, shade)) {
-            self.recorder.glass_drawn(&backdrop.0);
-            self.record(op);
-        }
+        self.record_masked_glass(backdrop, mesh);
+        Ok(())
+    }
+
+    fn draw_shaded_glass(
+        &mut self,
+        backdrop: &VkBackdrop,
+        mask: PlaneTexture<'_, VkTexture>,
+        surface: &UserSurface,
+        shade: &UserShade,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+    ) -> Result<(), VkSmithayError> {
+        let source = self.plane_source(mask)?;
+        let clear = koke_render::ops::UserSecond::Clear;
+        let drawn = (self.user_surface(source, surface, dst, damage))
+            .map(|op| frame_ops::user_draw(op, clear, shade));
+        self.record_masked_glass(backdrop, drawn);
         Ok(())
     }
 

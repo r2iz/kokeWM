@@ -26,6 +26,7 @@ use crate::elements::effect::{
     GlassBlur, GradientFill, GradientLine, MeshEffect, MeshPart, MeshShape, PlaneEffect, Radii,
     RoundedArea, SdfShape, ShapePlace, UserBinding, UserShade,
 };
+use crate::elements::fold::Piece;
 use crate::elements::scene::PostWarp;
 
 /// A hasher that keeps the bytes it is fed.
@@ -992,6 +993,19 @@ impl Moved for MeshPart {
 
     fn moved(&self) -> Vec<Self> {
         moved_fields!(self, MeshPart { u, v })
+    }
+}
+
+impl Moved for Piece {
+    fn sample() -> Self {
+        Piece {
+            part: Moved::sample(),
+            map: Moved::sample(),
+        }
+    }
+
+    fn moved(&self) -> Vec<Self> {
+        moved_fields!(self, Piece { part, map })
     }
 }
 

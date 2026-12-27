@@ -450,13 +450,14 @@ impl<G> Fx<G> {
             .is_some_and(|effect| effect.bends_ghosts())
     }
 
-    /// Whether ghost `ghost`'s close effect bends it on a mesh.
-    pub(crate) fn ghost_bends(&self, ghost: GhostId) -> bool {
+    /// Whether ghost `ghost`'s close effect draws its glasses through masks: it bends the ghost
+    /// on a mesh, or draws it by a user's shader.
+    pub(crate) fn ghost_is_masked(&self, ghost: GhostId) -> bool {
         let mut ghosts = self.ghosts.iter();
         ghosts
             .find(|g| g.id == ghost)
             .and_then(Ghost::declared_run)
-            .is_some_and(|run| run.effect().bends_ghosts())
+            .is_some_and(|run| run.effect().masks_ghosts())
     }
 
     /// The images of the ghosts that have one, to change what they hold beside them.

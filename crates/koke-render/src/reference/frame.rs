@@ -336,6 +336,10 @@ impl RefFrame {
                     | DrawOp::Paint { .. }
                     | DrawOp::Blended { .. } => true,
                     DrawOp::Texture { blend, .. } => *blend,
+                    DrawOp::Pieces { op, .. } => matches!(
+                        **op,
+                        DrawOp::Plane { .. } | DrawOp::Sdf { .. } | DrawOp::Paint { .. }
+                    ),
                     _ => false,
                 };
                 if blends {
@@ -406,11 +410,10 @@ impl RefFrame {
                 });
             }
             // The reference runs no user's shader.
-            DrawOp::MeshGlass { shade: Some(_), .. } => {}
+            DrawOp::ShadedGlass { .. } => {}
             DrawOp::MeshGlass {
                 key,
                 mask,
-                shade: None,
                 draw,
                 damage,
             } => {
@@ -541,7 +544,30 @@ impl RefFrame {
         else {
             return;
         };
-        let shade = |p| match op {
+        let mut bounds = bounds;
+        let mut blur = None;
+        if let DrawOp::Glass { key, .. } = op {
+            let captured = self.captured.iter().find(|c| c.key == *key);
+            let Some((area, blurred)) = captured.and_then(|c| Some((c.area, c.blur.clone()?)))
+            else {
+                return;
+            };
+            let Some(within) = bounds.intersection(&area) else {
+                return;
+            };
+            (bounds, blur) = (within, Some(blurred));
+        }
+        let shade = |p: Point<f64, Framebuffer>| match op {
+            DrawOp::Glass { shape, clip, .. } => {
+                let fill = SdfShape::Fill {
+                    shape: *shape,
+                    color: Premultiplied([1.0; 4]),
+                };
+                let cover = shapes::sdf_color_mapped(&fill, &back, clip.as_ref(), p)[3];
+                let blurred = blur.as_ref().expect("a glass has its blur");
+                let c = blurred.at(p.x().floor() as u32, p.y().floor() as u32);
+                c.map(|v| v * cover)
+            }
             DrawOp::Plane { tex, draw, .. } => {
                 on_plane(&draw.place, &back, p, &|at| plane_color(tex, draw, at))
             }

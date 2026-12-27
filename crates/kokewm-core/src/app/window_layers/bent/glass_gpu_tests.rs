@@ -31,27 +31,27 @@ use crate::wm::ops::WmOp;
 const OUTPUT: (i32, i32) = (200, 160);
 /// The background: a red window on the left half, a blue one on the right; their edge.
 const HALF: (i32, i32) = (100, 160);
-const EDGE: u32 = 100;
+pub(crate) const EDGE: u32 = 100;
 /// The glass window's client area (the glass decoration around it: a bar of 24 above the
 /// client, 6 around the rest).
-const CLIENT: (i32, i32) = (80, 60);
+pub(crate) const CLIENT: (i32, i32) = (80, 60);
 /// Where its frame rests: across the edge (the frame keeps its size: a resize would wait
 /// for the client's answer).
 const REST: (f64, f64) = (54.0, 30.0);
 /// Rows of the output: in the glass's bar and in its client wherever the bend has it in
 /// these tests, and above the window (outside the mesh).
-const BAR_ROW: u32 = 45;
-const CLIENT_ROW: u32 = 90;
-const OUTSIDE_ROW: u32 = 8;
+pub(crate) const BAR_ROW: u32 = 45;
+pub(crate) const CLIENT_ROW: u32 = 90;
+pub(crate) const OUTSIDE_ROW: u32 = 8;
 
 /// The most the channels of the two pixels at the edge differ by on a blurred row, and the
 /// least they differ by on a sharp one (the raw edge under the tint alone: about 0x60).
-const BLURRED: u8 = 0x30;
-const SHARP: u8 = 0x50;
+pub(crate) const BLURRED: u8 = 0x30;
+pub(crate) const SHARP: u8 = 0x50;
 
 /// The largest difference of the red, green and blue channels of the pixels on either side
 /// of the edge on row `y`.
-fn edge_contrast(image: &Image8, y: u32) -> u8 {
+pub(crate) fn edge_contrast(image: &Image8, y: u32) -> u8 {
     let (a, b) = (image.rgba(EDGE - 1, y), image.rgba(EDGE, y));
     (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap_or(0)
 }
@@ -99,7 +99,7 @@ fn map(
 /// The scene: the red and the blue window, and across their edge the glass window (its
 /// client transparent; opaque by its opaque region if `opaque`), its frame resting at
 /// [`REST`]; the client (kept alive), the glass window's id and its frame at rest.
-fn glass_scene(
+pub(crate) fn glass_scene(
     gpu: &mut GpuFixture,
     opaque: bool,
 ) -> (
@@ -118,7 +118,7 @@ fn glass_scene(
 /// [`glass_scene`] on an output of scale `scale` (the same physical px: every logical size
 /// is the physical one over the scale, a whole number for the scales the tests use), the
 /// glass window's client holding `contents` (of [`CLIENT`]'s physical size over the scale).
-fn glass_scene_of(
+pub(crate) fn glass_scene_of(
     gpu: &mut GpuFixture,
     scale: koke_geom::Scale120,
     contents: ShmContents,
@@ -173,7 +173,7 @@ fn glass_scene_of(
 
 /// Presents the window at rest and checks the direct path's glass: the edge blurred under it,
 /// sharp above it.
-fn at_rest(gpu: &mut GpuFixture) {
+pub(crate) fn at_rest(gpu: &mut GpuFixture) {
     assert!(gpu.present(), "the window as it is");
     let image = gpu.read_output();
     assert!(
@@ -213,7 +213,7 @@ fn fling_declared(
 }
 
 /// Ends a test: the fixture settles.
-fn finish(mut gpu: GpuFixture, client: TestClient) {
+pub(crate) fn finish(mut gpu: GpuFixture, client: TestClient) {
     drop(client);
     gpu.fixture().settle(&mut []).expect("settled");
     gpu.settle();
@@ -913,7 +913,7 @@ fn a_bent_windows_glass_past_the_area_gets_no_mask_on_the_gpu() {
 
     use crate::app::window_layers::WindowLayers;
     use crate::elements::scene::{SceneDecoration, SceneUi};
-    use crate::elements::ui::aero::{AeroFrame, ClientCover};
+    use crate::elements::ui::aero::{AeroFrame, ClientCover, GlassDrawn, MaskReach};
     use crate::elements::ui::{UiElementIds, UiOps, UiPiece, UiPlace, scene_pieces};
     use crate::fx::{Squeeze, VisualState};
     use crate::vk_smithay::texture::VkTexture;
@@ -936,6 +936,8 @@ fn a_bent_windows_glass_past_the_area_gets_no_mask_on_the_gpu() {
     );
     let mut frame = AeroFrame::new(OUTPUT.into(), true);
     frame.window(id, ClientCover::none());
+    let anywhere = MaskReach::Anywhere(smithay::utils::Rectangle::from_size(OUTPUT.into()));
+    frame.draws(id, GlassDrawn::Masked(anywhere));
     let mut draw = GlassDraw(frame);
     let place = UiPlace {
         window: id,

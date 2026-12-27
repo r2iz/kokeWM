@@ -67,7 +67,7 @@ use super::plane::{
 };
 use super::scanout::{ScanoutElement, ScanoutShapeElement};
 use super::sky::{SceneSky, SkyElement};
-use super::ui::aero::GlassMap;
+use super::ui::aero::{BentGlassElement, BentPicture, GlassDrawn, GlassMap, MaskDraw, MaskReach};
 use super::ui::{UiElement, UiPiece, UiUnder, ui_elements};
 use super::withheld::{blacked_out, frame_box};
 use crate::capture::HideFrom;
@@ -1054,24 +1054,31 @@ pub(crate) struct SceneGhost {
 
 impl SceneGhost {
     /// The same ghost holding `glasses`, its decoration's as its image holds them, made and
-    /// drawn under its map on `out` ([`Self::glass_map`]), which is made here once for the
-    /// frame (J-10227: a glass made under a map is drawn under that same map alone), with
-    /// their `masks` for a ghost bent on a mesh.
+    /// drawn as its image is on `out`, which is told here once for the frame (J-10227: a glass
+    /// made under a map is drawn under that same map alone), with their `masks` for a ghost bent
+    /// on a mesh or drawn by a user's shader: one without a mask is not drawn there.
     pub(crate) fn with_glasses(
         self,
         glasses: Rc<[GhostGlass]>,
         masks: Vec<GhostMask<SnapshotKey>>,
         out: &OutputFrame,
     ) -> Self {
-        let map = if glasses.is_empty() {
-            None
-        } else {
-            self.map_of_glasses(!masks.is_empty(), out)
+        let drawn = match &self.look {
+            _ if glasses.is_empty() => None,
+            None => self.glass_map(out).map(GlassDrawn::Mapped),
+            Some(look) => ghost_look::glasses_drawn(&self, look, out),
+        };
+        let glasses = match drawn {
+            Some(GlassDrawn::Masked(_)) => {
+                let masked = |glass: &&GhostGlass| masks.iter().any(|mask| mask.is_of(glass));
+                glasses.iter().filter(masked).cloned().collect()
+            }
+            _ => glasses,
         };
         Self {
             glass: SceneGhostGlass {
                 glasses,
-                map,
+                drawn,
                 masks,
                 pieces: None,
             },
@@ -1079,53 +1086,40 @@ impl SceneGhost {
         }
     }
 
-    /// The map its glasses are made under on `out`, `masked` if it has masks of them: where its
-    /// image is drawn. On a mesh a glass is drawn through its mask, at the mesh's alpha, so that
-    /// it is made at an alpha of 1; without masks, and on a turned plane or one a user's shader
-    /// draws, none is.
-    fn map_of_glasses(&self, masked: bool, out: &OutputFrame) -> Option<GlassMap> {
-        let map = self.glass_map(out)?;
-        match &self.look {
-            None => Some(map),
-            Some(look) if look.visual.squeeze.is_some() && masked => {
-                Some(GlassMap { alpha: 1.0, ..map })
-            }
-            Some(_) => None,
-        }
-    }
-
     /// Where its image is drawn on `out`, from the image's px to the output's physical px (its
     /// element's geometry: [`ghost_elements`]), at its alpha; `None` where it is not drawn.
     pub(crate) fn glass_map(&self, out: &OutputFrame) -> Option<GlassMap> {
-        let geometry = out.rect_to_physical(self.drawn).ok()?;
-        let (w, h) = (self.content.w, self.content.h);
-        if geometry.is_empty() || w <= 0 || h <= 0 {
-            return None;
-        }
-        let scaled = Affine2::scaling(
-            f64::from(geometry.width()) / f64::from(w),
-            f64::from(geometry.height()) / f64::from(h),
-        );
-        let moved = Affine2::translation(f64::from(geometry.left()), f64::from(geometry.top()));
+        let place = out.rect_to_physical(self.drawn).ok()?.to_f64();
         Some(GlassMap {
-            map: scaled.then(&moved),
+            map: self.image_over(place)?.homography(),
             alpha: self.alpha,
         })
+    }
+
+    /// The map of its image's px that stretches the image over `place`; `None` if either is
+    /// empty.
+    fn image_over(&self, place: Rect<f64, OutputPhysical>) -> Option<Affine2<OutputPhysical>> {
+        let (w, h) = (self.content.w, self.content.h);
+        if place.is_empty() || w <= 0 || h <= 0 {
+            return None;
+        }
+        let scaled = Affine2::scaling(place.width() / f64::from(w), place.height() / f64::from(h));
+        Some(scaled.then(&Affine2::translation(place.left(), place.top())))
     }
 }
 
 /// A closed window's ghost's glasses on one output's frame (judgment-log 139): those of its
-/// window's decoration as its image holds them, where it lay at the close; how its image is
-/// drawn there, which they are made and drawn under; and the pieces the frame made of them.
+/// window's decoration as its image holds them, where it lay at the close; how they are made and
+/// drawn there, as its image is; and the pieces the frame made of them.
 /// None for the ghost of a window kokeWM does not decorate, of a panel, or whose image could
 /// not be drawn with its decoration.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SceneGhostGlass {
     pub(crate) glasses: Rc<[GhostGlass]>,
-    /// The ghost's map from its image's px to the output's, at its alpha
-    /// ([`SceneGhost::glass_map`]); `None`: none drawn.
-    pub(crate) map: Option<GlassMap>,
-    /// The masks of its glasses that have one, for a ghost bent on a mesh.
+    /// From the image's px to the output's; `None`: none drawn.
+    pub(crate) drawn: Option<GlassDrawn>,
+    /// The masks of its glasses that have one, for a ghost bent on a mesh or drawn by a user's
+    /// shader.
     pub(crate) masks: Vec<GhostMask<SnapshotKey>>,
     /// The glasses' pieces as the frame's preparation made and admitted them (a
     /// `Vec<UiPiece<T>>` of the renderer's texture `T`: `app::ui::paint::frames`), front to
@@ -1179,28 +1173,78 @@ impl SceneWindow {
             .is_some_and(|v| shader_draws(v, koke_render::UserVertex::Mesh))
     }
 
-    /// Whether the scene draws its decoration's glasses: where they lie while fx does not draw
-    /// the window, under its bent layer while fx bends it on a mesh, or mapped with it while
-    /// fx draws it mapped and seen ([`Self::glass_map`]; judgment-log 136). Otherwise (fx turns
-    /// it, a user's shader draws its plane, it is unseen) its decoration is mapped with it, the
-    /// tints and not the glasses (J-9087).
+    /// Whether the scene draws its decoration's glasses ([`Self::glass_drawn`]): not while fx
+    /// draws the window at an alpha of 0.
     pub(crate) fn glass_is_drawn(&self) -> bool {
-        self.visual.as_ref().is_none_or(|v| {
-            v.alpha > 0.0 && (v.mesh.is_some() || v.squeeze.is_some() || self.glass_mapped())
+        self.visual.as_ref().is_none_or(|v| v.alpha > 0.0)
+    }
+
+    /// How the scene draws the decoration's glasses on `out`: where they lie while fx does not
+    /// draw the window, through their masks under its bent layer while fx bends it (`picture`:
+    /// the most that layer may cover, where the window rests), else mapped with it (judgment-log
+    /// 136), as its tints are.
+    pub(crate) fn glass_drawn(
+        &self,
+        out: &OutputFrame,
+        picture: Option<Rect<f64, OutputPhysical>>,
+    ) -> GlassDrawn {
+        if let Some(mapped) = self.glass_map(out) {
+            return GlassDrawn::Mapped(mapped);
+        }
+        match (self.visual.as_ref()).and_then(|visual| self.mask_reach(visual, picture?, out)) {
+            Some(reach) => GlassDrawn::Masked(reach),
+            // At rest; or bent to where it has no place on the output, and is not drawn.
+            None => GlassDrawn::Lying,
+        }
+    }
+
+    /// How fx maps the window's frame on `out`, if it draws it on a plane: scaled, moved, turned
+    /// or tilted (not bent), at its alpha (faded, in grid's crossfade, or opaque). Its map is the
+    /// one the decoration's tints are drawn under ([`plane_map`]), its alpha theirs: at 0 no glass
+    /// is made (J-10219). A user's shader that draws the window's plane draws its client alone:
+    /// the decoration stays as without it.
+    pub(crate) fn glass_map(&self, out: &OutputFrame) -> Option<GlassMap> {
+        let visual = self.visual.as_ref().filter(|_| !self.is_bent())?;
+        Some(GlassMap {
+            map: plane_map(out, visual),
+            alpha: visual.alpha as f32,
         })
     }
 
-    /// How fx draws the window's decoration's glasses mapped with it on `out`, if it does
-    /// (judgment-log 136): while it draws the window's frame scaled about its middle and moved
-    /// (no mesh, no squeeze, no turn), at its alpha (faded, in grid's crossfade, or opaque),
-    /// and no user's shader draws its plane (J-10231). Its map is the one the decoration's tints are drawn under ([`effect_map`]), its
-    /// alpha theirs: at 0 no glass is made (J-10219).
-    pub(crate) fn glass_map(&self, out: &OutputFrame) -> Option<GlassMap> {
-        let visual = self.visual.as_ref().filter(|_| self.glass_mapped())?;
-        Some(GlassMap {
-            map: effect_map(out, visual),
-            alpha: visual.alpha as f32,
-        })
+    /// Whether fx draws the window on a mesh (its crossfade is drawn on a plane whatever its look
+    /// has: [`crossfade_window_elements`]).
+    pub(crate) fn is_bent(&self) -> bool {
+        let bent = |v: &VisualState| v.mesh.is_some() || v.squeeze.is_some();
+        self.crossfade.is_none() && self.visual.as_ref().is_some_and(bent)
+    }
+
+    /// Where the mesh of `visual` draws what lies in the window's bent layer, which covers at most
+    /// `picture`; `None` if it has no place on `out`.
+    fn mask_reach(
+        &self,
+        visual: &VisualState,
+        picture: Rect<f64, OutputPhysical>,
+        out: &OutputFrame,
+    ) -> Option<MaskReach> {
+        let frame = mesh_frame(self, visual, self.tree_origin(out).ok()?, out).ok()?;
+        let map = effect_map(out, visual);
+        let mesh = MeshEffect {
+            shape: mesh_shape(visual, frame, &map)?,
+            map,
+            part: MeshPart::of(picture, frame)?,
+            size: picture.size(),
+            radii: Radii::SQUARE,
+            tint: [1.0; 4],
+            adapt: None,
+        };
+        if shader_draws(visual, koke_render::UserVertex::Mesh) {
+            return mesh.reach().map(MaskReach::Anywhere);
+        }
+        Some(MaskReach::Bent(Rc::new(BentPicture {
+            mesh,
+            frame,
+            size: picture.size(),
+        })))
     }
 
     /// Whether a user's shader draws the window's client on a plane this frame: fx draws it
@@ -1228,17 +1272,6 @@ impl SceneWindow {
                 .visual
                 .as_ref()
                 .is_some_and(|v| v.alpha > 0.0 && shader_draws(v, koke_render::UserVertex::Plane))
-    }
-
-    /// Whether fx draws the window's glasses mapped with it ([`Self::glass_map`]).
-    fn glass_mapped(&self) -> bool {
-        self.visual.as_ref().is_some_and(|v| {
-            v.mesh.is_none()
-                && v.squeeze.is_none()
-                && v.rotation == 0.0
-                && v.tilt.is_flat()
-                && !shader_draws(v, koke_render::UserVertex::Plane)
-        })
     }
 
     /// What the window's own surfaces (its toplevel's tree, not its popups) surely cover on
@@ -1975,25 +2008,31 @@ where
             .adapted(adapt),
         ),
     }];
-    // Its decoration's glasses behind it, under the map they were made for (J-10227).
-    let pieces = ghost
-        .glass
-        .pieces
-        .as_ref()
-        .and_then(|p| p.downcast_ref::<Vec<UiPiece<R::TextureId>>>());
-    if let (Some(map), Some(pieces)) = (ghost.glass.map, pieces) {
-        let under = UiUnder {
-            map: &map.map.homography(),
-            alpha: map.alpha,
-            effects,
-        };
-        elements.extend(
-            ui_elements::<R>(pieces, Some(under))
-                .into_iter()
-                .map(OutputElement::Ui),
-        );
-    }
+    elements.extend(mapped_glasses(ghost, effects));
     Ok(elements)
+}
+
+/// The glasses of ghost `ghost`'s decoration that are mapped with it, front to back, behind its
+/// image: under the map they were made for (J-10227).
+fn mapped_glasses<R>(ghost: &SceneGhost, effects: EffectNamespace) -> Vec<OutputElement<R>>
+where
+    R: EffectRenderer + ImportAll,
+    R::TextureId: Clone + 'static,
+{
+    let glass = &ghost.glass;
+    let pieces = glass.pieces.as_ref();
+    let pieces = pieces.and_then(|p| p.downcast_ref::<Vec<UiPiece<R::TextureId>>>());
+    let mapped = glass.drawn.as_ref().and_then(GlassDrawn::mapped);
+    let (Some(mapped), Some(pieces)) = (mapped, pieces) else {
+        return Vec::new();
+    };
+    let under = UiUnder {
+        map: &mapped.map,
+        alpha: mapped.alpha,
+        effects,
+    };
+    let elements = ui_elements::<R>(pieces, Some(under)).into_iter();
+    elements.map(OutputElement::Ui).collect()
 }
 
 /// Ghost `ghost`'s image (`texture`) on `out` through its window's client's corners (`clip`,
@@ -2012,7 +2051,7 @@ where
     R: EffectRenderer,
 {
     let map = ghost.glass_map(out)?;
-    let transform = map.map.homography();
+    let transform = map.map;
     let rect = rect_from_smithay(clip.rect).ok()?.to_f64();
     let src = Rectangle::new(
         (rect.left(), rect.top()).into(),
@@ -2098,7 +2137,16 @@ where
             (Some(visual), Some(crossfade)) => {
                 match crossfade_window_elements(r, w, visual, crossfade, loc, out, effects, color) {
                     Some(placed) => placed,
-                    None => effect_window_elements(r, w, visual, loc, out, effects, &root),
+                    None => {
+                        // On a plane as the crossfade would be: its glasses were made for it
+                        // ([`SceneWindow::is_bent`]).
+                        let flat = VisualState {
+                            mesh: None,
+                            squeeze: None,
+                            ..visual.clone()
+                        };
+                        effect_window_elements(r, w, &flat, loc, out, effects, &root)
+                    }
                 }
             }
             (Some(visual), None) => effect_window_elements(r, w, visual, loc, out, effects, &root),
@@ -2953,18 +3001,9 @@ where
                 transform: Transform::Normal,
             };
             let commit = commit_of(&(glass.commit, glass.mask.revision));
-            let element = crate::elements::ui::aero::BentGlassElement::new(
-                effects.id(&glass.mask.id),
-                commit,
-                mask,
-                *effect,
-                glass.blur,
-                output,
-            )?;
-            let element = match shade {
-                Some(shade) => element.with_user(shade),
-                None => element,
-            };
+            let drawn = MaskDraw::on_mesh(*effect, shade);
+            let id = effects.id(&glass.mask.id);
+            let element = BentGlassElement::new(id, commit, mask, drawn, glass.blur, output)?;
             let ui: crate::elements::ui::UiElement<R> =
                 crate::elements::ui::aero::AeroElement::BentGlass(Box::new(element)).into();
             Some(OutputElement::Ui(ui))
@@ -4178,7 +4217,7 @@ mod tests {
         };
         use crate::elements::plane::{MeshElement, PlaneElement, Sampled};
         use crate::elements::ui::UiElement;
-        use crate::elements::ui::aero::{AeroElement, BentGlassElement, BlendedElement};
+        use crate::elements::ui::aero::{AeroElement, BentGlassElement, BlendedElement, MaskDraw};
 
         type Out = OutputElement<RecordingRenderer>;
 
@@ -4280,7 +4319,7 @@ mod tests {
             Id::new(),
             Default::default(),
             sampled(),
-            mesh,
+            MaskDraw::Mesh(mesh),
             GlassBlur {
                 id: 1,
                 region: place,
@@ -5676,13 +5715,12 @@ mod tests {
     }
 
     /// Judgment-log 136 (J-10223, J-10230, J-10231, J-10234, J-10235; J-9087, J-8312): which
-    /// windows' glasses the scene draws, and under which map of fx's. Where they lie with no
-    /// visual; under the bent layer of a squeeze, with no map (a user's shader that draws the
-    /// mesh draws their masks); mapped with the window under its tints' map (the rest frame's corners onto
-    /// the drawn frame's) at its alpha while fx draws it scaled and moved, opaque, faded or in
-    /// a crossfade, a declared shader of the mesh's kind drawing its plane the built-in way.
-    /// Not while fx turns it or a user's shader draws its plane; unseen (an alpha of 0), the
-    /// map is told at 0 and no glass is drawn.
+    /// windows' glasses the scene draws, and how. Where they lie with no visual; through their
+    /// masks under the bent layer of a squeeze, with no map; mapped with the window under its
+    /// tints' map (the rest frame's corners onto the drawn frame's) at its alpha while fx draws
+    /// it on a plane: scaled and moved, turned, tilted, faded or in a crossfade, by a user's
+    /// shader (which draws its client alone) or not. Unseen (an alpha of 0), the map is told at
+    /// 0 and no glass is drawn.
     #[test]
     fn how_the_scene_draws_a_windows_glasses() {
         use crate::fx::{ShaderDrawn, ShaderLook, Squeeze, VisualState};
@@ -5751,8 +5789,8 @@ mod tests {
                     rotation: 0.3,
                     ..at_rest.clone()
                 }),
-                false,
-                false,
+                true,
+                true,
             ),
             (
                 "tilted",
@@ -5760,8 +5798,8 @@ mod tests {
                     tilt: crate::fx::Tilt::default().rotated(0.4, 0.1),
                     ..at_rest.clone()
                 }),
-                false,
-                false,
+                true,
+                true,
             ),
             (
                 "its plane shaded",
@@ -5769,8 +5807,8 @@ mod tests {
                     shader: Some(shader(UserVertex::Plane)),
                     ..scaled.clone()
                 }),
-                false,
-                false,
+                true,
+                true,
             ),
             (
                 "unseen",
@@ -5816,8 +5854,11 @@ mod tests {
             let (Some(map), Some(visual)) = (map, visual) else {
                 continue;
             };
-            assert_eq!(map.map, super::effect_map(&out, &visual), "{what}");
+            assert_eq!(map.map, super::plane_map(&out, &visual), "{what}");
             assert_eq!(map.alpha, visual.alpha as f32, "{what}");
+            if visual.drawn != drawn {
+                continue;
+            }
             let k = 1.5;
             for (from, to) in [
                 ((rest.left(), rest.top()), (drawn.left(), drawn.top())),
@@ -5826,7 +5867,8 @@ mod tests {
                     (drawn.right(), drawn.bottom()),
                 ),
             ] {
-                let p = map.map.map(Point::new(from.0 * k, from.1 * k));
+                let p = Point::new(from.0 * k, from.1 * k);
+                let p = map.map.map(p).expect("in front of the viewer");
                 assert!(
                     (p.x() - to.0 * k).abs() < 1e-9 && (p.y() - to.1 * k).abs() < 1e-9,
                     "{what}: {from:?} goes to {p:?}, not {to:?}"

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The masks of a frame's glasses that a user's shader draws ([`DrawOp::MeshGlass`]'s `shade`):
+//! The masks of a frame's glasses that a user's shader draws ([`DrawOp::ShadedGlass`]):
 //! the shader draws the mask on the glass's surface into an image of the framebuffer's pixels
 //! under the surface, before the frame's scene passes, and the glass then reads its coverage
 //! there, pixel for pixel. The shader so decides where the glass shows as it decides where the
@@ -15,8 +15,8 @@ use koke_geom::{Affine2, Buffer, Framebuffer, Rect, Size, Transform};
 
 use super::user::drawn_area;
 use crate::ops::{
-    CornerRadii, DrawOp, Filter, MaskShade, MeshDraw, MeshSurface, Premultiplied, Sampling,
-    UserDraw, UserSecond, UserSurface,
+    CornerRadii, DrawOp, Filter, MeshDraw, MeshSurface, PlaneDraw, PlanePlace, Premultiplied,
+    Sampling, UserDraw, UserSecond, UserSurface,
 };
 use crate::user_budget::{UserBudget, UserShaderCost, UserVerdict};
 use crate::user_lookup::UserDrawKey;
@@ -30,11 +30,12 @@ pub(crate) struct ShadedMask<T> {
     pub(crate) op: DrawOp<T>,
 }
 
-/// Turns each glass of `ops` whose mask a user's shader draws ([`MaskShade`]) into one of a
-/// plain mask: the image, of `image`, that the shader draws in first (the draws returned, in
-/// order); an image of `image` holds at least the size it asks for. A glass `budget` refuses its mask, whose pipeline `ready` does not hold (it gives a
-/// ready one's cost), whose surface lies off `scene`, or for whose mask there is no image draws
-/// nothing. An error of `image` ends it.
+/// Turns each glass of `ops` whose mask a user's shader draws ([`DrawOp::ShadedGlass`]) into one
+/// of a plain mask ([`DrawOp::MeshGlass`]): the image, of `image`, that the shader draws in first
+/// (the draws returned, in order); an image of `image` holds at least the size it asks for. A
+/// glass `budget` refuses its mask, whose pipeline `ready` does not hold (it gives a ready one's
+/// cost), whose surface lies off `scene`, or for whose mask there is no image draws nothing. An
+/// error of `image` ends it.
 pub(crate) fn resolve_shaded_masks<T: Clone, E>(
     ops: &mut [DrawOp<T>],
     scene: Size<i32, Framebuffer>,
@@ -45,22 +46,18 @@ pub(crate) fn resolve_shaded_masks<T: Clone, E>(
     let scene = Rect::from_size(scene);
     let mut masks = Vec::new();
     for op in ops {
-        let DrawOp::MeshGlass {
+        let DrawOp::ShadedGlass {
+            key,
             mask,
-            shade,
             draw,
             damage,
-            ..
         } = op
         else {
             continue;
         };
-        let Some(shade) = shade.take() else {
-            continue;
-        };
-        let place = MaskPlace::of(draw, damage, scene).filter(|_| {
-            let area = drawn_area(&UserSurface::Mesh(*draw), &[scene], scene);
-            ready(&shade.pipeline).is_some_and(|cost| budget.admit(area, cost) == UserVerdict::Draw)
+        let place = MaskPlace::of(&draw.surface, damage, scene).filter(|_| {
+            let area = drawn_area(&draw.surface, &[scene], scene);
+            ready(&draw.pipeline).is_some_and(|cost| budget.admit(area, cost) == UserVerdict::Draw)
         });
         let leased = match &place {
             Some(place) => image(place.size())?,
@@ -70,12 +67,17 @@ pub(crate) fn resolve_shaded_masks<T: Clone, E>(
             damage.clear();
             continue;
         };
-        let lying = std::mem::replace(mask, image.clone());
+        let glass = DrawOp::MeshGlass {
+            key: key.clone(),
+            mask: image.clone(),
+            draw: place.read(),
+            damage: std::mem::take(damage),
+        };
         masks.push(ShadedMask {
             image,
-            op: place.drawn(lying, &shade, draw),
+            op: place.drawn(mask.clone(), draw),
         });
-        *draw = place.read();
+        *op = glass;
     }
     Ok(masks)
 }
@@ -88,14 +90,14 @@ struct MaskPlace {
 }
 
 impl MaskPlace {
-    /// The place of the mask of a glass drawn by `draw` within `damage`; `None` if it draws no
+    /// The place of the mask of a glass on `surface` within `damage`; `None` if it draws no
     /// pixel of `scene`.
     fn of(
-        draw: &MeshDraw,
+        surface: &UserSurface,
         damage: &[Rect<i32, Framebuffer>],
         scene: Rect<i32, Framebuffer>,
     ) -> Option<Self> {
-        let on_scene = draw.bounds()?.round_out().ok()?.intersection(&scene)?;
+        let on_scene = surface.reach()?.intersection(&scene)?;
         let damage: Vec<_> = damage
             .iter()
             .filter_map(|d| d.intersection(&on_scene))
@@ -109,8 +111,8 @@ impl MaskPlace {
             .expect("an intersection is not empty")
     }
 
-    /// The draw of the mask `lying` by `shade` on the surface of `draw`, in its image.
-    fn drawn<T>(&self, lying: T, shade: &MaskShade, draw: &MeshDraw) -> DrawOp<T> {
+    /// `draw` of the mask `lying`, in its image.
+    fn drawn<T>(&self, lying: T, draw: &UserDraw) -> DrawOp<T> {
         let (left, top) = (self.on_scene.left(), self.on_scene.top());
         let into_image = Affine2::translation(-f64::from(left), -f64::from(top));
         let moved = |r: &Rect<i32, Framebuffer>| {
@@ -122,22 +124,23 @@ impl MaskPlace {
             )
             .expect("a part of the place, moved to its corner")
         };
+        let surface = match draw.surface {
+            UserSurface::Mesh(mesh) => UserSurface::Mesh(MeshDraw {
+                surface: mesh.surface.mapped(&into_image),
+                ..mesh
+            }),
+            UserSurface::Plane(plane) => UserSurface::Plane(PlaneDraw {
+                place: PlanePlace {
+                    transform: plane.place.transform.then(&into_image.homography()),
+                    ..plane.place
+                },
+                ..plane
+            }),
+        };
         DrawOp::User {
             tex: lying,
             second: UserSecond::Clear,
-            draw: UserDraw {
-                pipeline: shade.pipeline,
-                surface: UserSurface::Mesh(MeshDraw {
-                    surface: draw.surface.mapped(&into_image),
-                    adapt: None,
-                    ..*draw
-                }),
-                // A mesh's shader has neither (its block has no room for them).
-                time: 0.0,
-                scale: 1.0,
-                size: [0.0; 4],
-                values: shade.values,
-            },
+            draw: UserDraw { surface, ..*draw },
             damage: self.damage.iter().map(moved).collect(),
         }
     }

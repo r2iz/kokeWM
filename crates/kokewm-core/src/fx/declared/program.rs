@@ -352,6 +352,15 @@ impl DeclaredEffect {
         self.shapes_ghosts() && cases.any(|case| case.outputs.contains(&Output::Squeeze))
     }
 
+    /// Whether the glasses of a ghost it draws blur through masks: it bends the ghost, or a
+    /// shader draws it. Not by one that reads what is behind the window on its plane: nothing is
+    /// behind a mask.
+    pub(crate) fn masks_ghosts(&self) -> bool {
+        let tells = |shader: &ShaderParts| shader.second != Some(crate::fx::ShaderSecond::Backdrop);
+        let shaded = self.shader.as_ref().is_some_and(tells);
+        self.bends_ghosts() || (self.shapes_ghosts() && shaded)
+    }
+
     /// Whether `kind` triggers it.
     pub(crate) fn runs_on(&self, kind: Kind) -> bool {
         self.kinds.contains(&kind)

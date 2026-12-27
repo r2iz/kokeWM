@@ -28,9 +28,9 @@ const BAR: [u8; 3] = [0x20, 0x50, 0xC0];
 
 /// Where the white 64x48 window lies (the theme's insets still place it: 3, 28), and its
 /// bar above it (the decoration's top inset, 28, its left 0).
-const WINDOW: (u32, u32, u32, u32) = (3, 28, 64, 48);
+pub(super) const WINDOW: (u32, u32, u32, u32) = (3, 28, 64, 48);
 
-fn rgb(image: &Image8, x: u32, y: u32) -> [u8; 3] {
+pub(super) fn rgb(image: &Image8, x: u32, y: u32) -> [u8; 3] {
     let [r, g, b, _] = image.rgba(x, y);
     [r, g, b]
 }
@@ -236,7 +236,7 @@ fn bands_left_to_go_up_keep_a_decorations_deadline() {
 }
 
 /// A gradient to the bottom from `from` to `to`.
-fn gradient(from: u32, to: u32) -> Fill {
+pub(super) fn gradient(from: u32, to: u32) -> Fill {
     let stop = |offset, color| Stop {
         offset,
         color: Color(color),
@@ -247,14 +247,14 @@ fn gradient(from: u32, to: u32) -> Fill {
     })
 }
 
-/// Maps a white window of [`WINDOW`]'s size whose frame (the theme's insets) looks as `look`,
+/// Maps a white window of `width` × `height` whose frame (the theme's insets) looks as `look`,
 /// alone on an output of 160 × 120.
-fn framed_window(
+pub(super) fn framed_window(
     gpu: &mut GpuFixture,
     client: &mut TestClient,
+    (width, height): (u32, u32),
     look: Style,
 ) -> (ClientToplevel, WindowId) {
-    let (_, _, width, height) = WINDOW;
     let (toplevel, window) = ssd(gpu.fixture(), client, (width as i32, height as i32));
     let frame = framed_looking((width, height), look, None);
     gpu.fixture()
@@ -266,7 +266,7 @@ fn framed_window(
 }
 
 /// Ends a test of [`framed_window`]'s.
-fn finish(mut gpu: GpuFixture, mut client: TestClient, toplevel: ClientToplevel) {
+pub(super) fn finish(mut gpu: GpuFixture, mut client: TestClient, toplevel: ClientToplevel) {
     client.destroy_toplevel(toplevel).expect("destroyed");
     gpu.fixture().roundtrip(&mut client).expect("a roundtrip");
     drop(client);
@@ -287,7 +287,8 @@ fn a_half_opaque_windows_gradient_frame_is_drawn_at_half_on_the_gpu() {
         corner_radius: Some(8.0),
         ..Style::default()
     };
-    let (toplevel, window) = framed_window(&mut gpu, &mut client, look);
+    let (left, top, width, height) = WINDOW;
+    let (toplevel, window) = framed_window(&mut gpu, &mut client, (width, height), look);
     let mut at = |opacity| {
         let fx = gpu.fixture().state_mut().fx_mut();
         fx.set_opacity(window, opacity);
@@ -296,7 +297,6 @@ fn a_half_opaque_windows_gradient_frame_is_drawn_at_half_on_the_gpu() {
     };
     let (whole, half) = (at(1.0), at(0.5));
 
-    let (left, top, width, height) = WINDOW;
     let in_client =
         |x: u32, y: u32| (left..left + width).contains(&x) && (top..top + height).contains(&y);
     let (mut lit, mut wrong) = (0, Vec::new());
@@ -324,12 +324,18 @@ fn a_half_opaque_windows_gradient_frame_is_drawn_at_half_on_the_gpu() {
 /// behind the window shows between the two, wherever between two pixels the client's edges
 /// land: a white window in a white frame (a gradient, a solid fill) over the black clear is
 /// at least as light as the frame alone in every pixel inside its box, through a zoom from
-/// 0.85.
+/// 0.85. So is a window so low that its client begins in its frame's lower half.
 #[test]
 fn a_zooming_windows_frame_leaves_no_gap_around_its_client_on_the_gpu() {
-    for (what, fill) in [
-        ("gradient", gradient(0xFFFF_FFFF, 0xFFFF_FFFF)),
-        ("solid", Fill::Solid(Color(0xFFFF_FFFF))),
+    let (gradient, solid) = (
+        gradient(0xFFFF_FFFF, 0xFFFF_FFFF),
+        Fill::Solid(Color(0xFFFF_FFFF)),
+    );
+    for (what, fill, height) in [
+        ("gradient", gradient.clone(), WINDOW.3),
+        ("solid", solid.clone(), WINDOW.3),
+        ("low-gradient", gradient, 16),
+        ("low-solid", solid, 16),
     ] {
         let name = format!("a_zooming_windows_frame_leaves_no_gap_around_its_client_{what}");
         let mut gpu = GpuFixture::new(&name);
@@ -344,7 +350,8 @@ fn a_zooming_windows_frame_leaves_no_gap_around_its_client_on_the_gpu() {
             }),
             ..Style::default()
         };
-        let (toplevel, window) = framed_window(&mut gpu, &mut client, look);
+        let size = (WINDOW.2, height);
+        let (toplevel, window) = framed_window(&mut gpu, &mut client, size, look);
         let zoom = TransitionChoice::Animate(TransitionSpec {
             effect: EffectKind::Zoom,
             duration: Duration::from_millis(400),

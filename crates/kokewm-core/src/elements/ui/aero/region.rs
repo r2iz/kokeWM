@@ -6,15 +6,21 @@
 //! would read the same surroundings again and again. The blur is computed for at most
 //! [`MAX_BOXES`] boxes that hold the rectangles and drawn on the rectangles alone, so that
 //! boxes cost only what they read and never show outside the region.
+//!
+//! Under a map that turns or tilts the window the rectangles are no longer whole pixels: the glass
+//! is drawn in them as [`Piece`]s, whose edges meet as they lie.
 
 use std::cmp::Reverse;
 use std::rc::Rc;
 
-use koke_geom::{Affine2, OutputPhysical, Point, Rect};
+use koke_geom::{Homography, OutputPhysical, Point, Rect};
 use smithay::utils::{Physical, Rectangle};
 
-use super::pieces::{area, reach, read_region};
+use super::cuts::Cuts;
+use super::pieces::{area, keeps_upright, reach, read_region};
 use crate::elements::commit::DrawnBits;
+use crate::elements::fold::{self, Piece};
+use crate::geom_bridge::rect_from_smithay;
 
 /// The most boxes one glass's blur is computed for.
 pub(crate) const MAX_BOXES: usize = 8;
@@ -26,6 +32,13 @@ pub(crate) const MAX_HOLES: usize = 64;
 /// The most rectangles of one region: past them nothing of it is blurred, and [`cut`] makes no
 /// more of one. Twice what a client's region may have, so that what covers it can be cut out.
 const MAX_RECTS: usize = 1024;
+
+/// The most pieces a region is cut into where it is turned, so that they meet corner to corner: a
+/// rectangle with corners of up to 21 px, a row of them a rectangle, is less. One of more is a
+/// piece for each rectangle: a pixel along an edge may be drawn twice, or not.
+const MAX_MEETING: usize = 2048;
+
+type Map = Homography<OutputPhysical, OutputPhysical>;
 
 /// Past any output, and within what a rectangle's size can tell.
 const FAR: i32 = 1 << 29;
@@ -41,13 +54,20 @@ pub(super) struct RegionBox {
     pub(super) shows: Shown,
 }
 
-/// The rectangles a piece of a glass draws in, absolute.
+/// What a piece of a glass draws in, absolute.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Shown(Rc<[Rectangle<i32, Physical>]>);
+pub(super) struct Shown {
+    /// The rectangles it draws in, or those that hold its `pieces`.
+    rects: Rc<[Rectangle<i32, Physical>]>,
+    /// What it draws in where the window is turned or tilted.
+    pieces: Option<Rc<[Piece]>>,
+}
 
 impl DrawnBits for Shown {
     fn feed<H: std::hash::Hasher>(&self, h: &mut H) {
-        self.0.feed(h);
+        let Self { rects, pieces } = self;
+        rects.feed(h);
+        pieces.as_deref().feed(h);
     }
 }
 
@@ -112,7 +132,7 @@ impl GlassRegion {
         let reach = reach(radius);
         let bounds = |rects: &[Rectangle<i32, Physical>]| {
             let merged = rects.iter().copied().reduce(|a, b| a.merge(b));
-            merged.expect("a region has rectangles")
+            merged.expect("a part has rectangles")
         };
         let around = |r: Rectangle<i32, Physical>| {
             read_region(
@@ -122,7 +142,7 @@ impl GlassRegion {
             )
             .unwrap_or_default()
         };
-        let everywhere = around(bounds(&self.0));
+        let everywhere = around(self.bounds());
         let boxes = boxes(self.0.to_vec(), reach, everywhere);
         let mut parts: Vec<_> = boxes.iter().map(|b| b.shows.rects().to_vec()).collect();
         // None of them reads what another draws.
@@ -153,14 +173,73 @@ impl GlassRegion {
             .map(Self)
     }
 
+    /// The boxes a blur that reaches `reach` px is computed for where the region is drawn on
+    /// `output`, its glass's shape filling `shape`, under fx's `map` if any.
+    pub(super) fn boxes_on(
+        &self,
+        shape: &Rect<f64, OutputPhysical>,
+        map: Option<&Map>,
+        reach: i32,
+        output: Rectangle<i32, Physical>,
+    ) -> Vec<RegionBox> {
+        match map {
+            Some(map) if !keeps_upright(map) => {
+                self.turned(shape, map, output).into_iter().collect()
+            }
+            _ => boxes(self.on_output(shape, map, output), reach, output),
+        }
+    }
+
+    /// The one box that holds the region where `map` turns or tilts it; `None` if nothing of it
+    /// is on `output`.
+    fn turned(
+        &self,
+        shape: &Rect<f64, OutputPhysical>,
+        map: &Map,
+        output: Rectangle<i32, Physical>,
+    ) -> Option<RegionBox> {
+        let rects = self.0.iter().filter_map(|r| rect_from_smithay(*r).ok());
+        let rects: Rc<[_]> = rects.map(|r| r.to_f64()).collect();
+        let lines = |ends: fn(&Rect<f64, OutputPhysical>) -> [f64; 2]| {
+            let mut at: Vec<f64> = rects.iter().flat_map(ends).collect();
+            at.sort_unstable_by(f64::total_cmp);
+            at.dedup();
+            at.len()
+        };
+        let cells = lines(|r| [r.left(), r.right()]) * lines(|r| [r.top(), r.bottom()]);
+        let meeting = (cells <= MAX_MEETING)
+            .then(|| Cuts::Boxes(rects.clone()).under(shape, map))
+            .flatten();
+        let pieces: Rc<[Piece]> = match meeting {
+            Some(Cuts::Pieces(pieces)) => pieces,
+            _ => rects.iter().map(|r| Piece::of(r, map)).collect(),
+        };
+        let held = |piece: &Piece| fold::reach(std::slice::from_ref(piece));
+        let rects: Rc<[_]> = pieces.iter().filter_map(held).collect();
+        let bounds = rects.iter().copied().reduce(|a, b| a.merge(b))?;
+        bounds.overlaps(output).then_some(RegionBox {
+            bounds,
+            shows: Shown {
+                rects,
+                pieces: Some(pieces),
+            },
+        })
+    }
+
+    /// What holds all of the region where it lies.
+    pub(super) fn bounds(&self) -> Rectangle<i32, Physical> {
+        let merged = self.0.iter().copied().reduce(|a, b| a.merge(b));
+        merged.expect("a region has rectangles")
+    }
+
     /// Where the region is drawn on `output`, its glass's shape filling `shape`, under `map`
     /// (scaled and moved: judgment-log 136), if any. An edge within the shape goes to the
     /// nearest pixel, the same for the two rectangles it parts; one on the shape's own edge
     /// goes out to the whole pixel, where the shape's coverage ends it.
-    pub(super) fn on_output(
+    fn on_output(
         &self,
         shape: &Rect<f64, OutputPhysical>,
-        map: Option<&Affine2<OutputPhysical>>,
+        map: Option<&Map>,
         output: Rectangle<i32, Physical>,
     ) -> Vec<Rectangle<i32, Physical>> {
         let Some(map) = map else {
@@ -188,7 +267,10 @@ impl GlassRegion {
             .filter_map(|r| {
                 let (l, t) = (f64::from(r.loc.x), f64::from(r.loc.y));
                 let (right, b) = (l + f64::from(r.size.w), t + f64::from(r.size.h));
-                let (p, q) = (map.map(Point::new(l, t)), map.map(Point::new(right, b)));
+                let (p, q) = (
+                    map.map(Point::new(l, t)).ok()?,
+                    map.map(Point::new(right, b)).ok()?,
+                );
                 let (x0, x1) = out(p.x(), q.x(), l <= shape.left(), right >= shape.right());
                 let (y0, y1) = out(p.y(), q.y(), t <= shape.top(), b >= shape.bottom());
                 let (ox, oy) = (output.loc.x + output.size.w, output.loc.y + output.size.h);
@@ -202,8 +284,20 @@ impl GlassRegion {
 }
 
 impl Shown {
+    fn whole(rects: Vec<Rectangle<i32, Physical>>) -> Self {
+        Self {
+            rects: rects.into(),
+            pieces: None,
+        }
+    }
+
     pub(super) fn rects(&self) -> &[Rectangle<i32, Physical>] {
-        &self.0
+        &self.rects
+    }
+
+    /// What it draws in instead of the whole pixels of its rectangles.
+    pub(super) fn pieces(&self) -> Option<&[Piece]> {
+        self.pieces.as_deref()
     }
 
     /// The parts of `damage` (relative to `dst`'s corner) within the rectangles.
@@ -212,7 +306,7 @@ impl Shown {
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
     ) -> Vec<Rectangle<i32, Physical>> {
-        self.0
+        self.rects
             .iter()
             .map(|r| Rectangle::new(r.loc - dst.loc, r.size))
             .flat_map(|r| damage.iter().filter_map(move |d| d.intersection(r)))
@@ -263,24 +357,41 @@ pub(super) fn boxes(
     open.into_iter()
         .map(|(bounds, held)| RegionBox {
             bounds,
-            shows: Shown(held.into()),
+            shows: Shown::whole(held),
         })
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use koke_geom::Affine2;
+
     use super::*;
     use crate::elements::commit::oracle::Moved;
 
     impl Moved for Shown {
         fn sample() -> Self {
-            Self(vec![Rectangle::sample()].into())
+            Self {
+                rects: vec![Rectangle::sample()].into(),
+                pieces: Some(vec![Piece::sample()].into()),
+            }
         }
 
         fn moved(&self) -> Vec<Self> {
-            let moved = self.0.to_vec().moved();
-            moved.into_iter().map(|rects| Self(rects.into())).collect()
+            let rects = self.rects.to_vec().moved().into_iter().map(|rects| Self {
+                rects: rects.into(),
+                ..self.clone()
+            });
+            let pieces = self.pieces.as_deref().unwrap_or_default().to_vec();
+            let pieces = pieces.moved().into_iter().map(|pieces| Self {
+                pieces: Some(pieces.into()),
+                ..self.clone()
+            });
+            let none = Self {
+                pieces: None,
+                ..self.clone()
+            };
+            rects.chain(pieces).chain([none]).collect()
         }
     }
 
@@ -435,6 +546,7 @@ mod tests {
         let whole = rect(10, 20, 100, 80);
         let region = GlassRegion::new(rounded(whole, 8)).unwrap();
         let map = Affine2::scaling(0.7331, 0.7331).then(&Affine2::translation(33.3, 11.7));
+        let map = map.homography();
         let drawn = region.on_output(&shape(whole), Some(&map), output());
         for (i, a) in drawn.iter().enumerate() {
             assert!(drawn[i + 1..].iter().all(|b| !a.overlaps(*b)), "{a:?}");
@@ -456,6 +568,77 @@ mod tests {
         assert_eq!(rows, 60);
     }
 
+    /// Turned or tilted, the region is one box whose pieces share their corners: each point of it
+    /// is in one of them, and none lies in two. One of too many rectangles is a piece for each.
+    #[test]
+    fn a_turned_region_is_drawn_in_pieces_that_meet() {
+        let whole = rect(200, 200, 300, 200);
+        let turned = Affine2::translation(-350.0, -300.0)
+            .then(&Affine2::rotation(0.4))
+            .then(&Affine2::translation(500.0, 400.0));
+        let map = turned.homography();
+        // Its sides, and what is between them at the bottom.
+        let region = vec![
+            rect(200, 200, 40, 200),
+            rect(460, 200, 40, 200),
+            rect(240, 350, 220, 50),
+        ];
+        let boxes_of = |rects: Vec<_>| {
+            let region = GlassRegion::new(rects).unwrap();
+            region.boxes_on(&shape(whole), Some(&map), 20, output())
+        };
+        let made = boxes_of(region.clone());
+        let [one] = &made[..] else {
+            panic!("one box: {made:?}");
+        };
+        let pieces = one.shows.pieces().expect("cut along the turned edges");
+        assert_eq!(one.shows.rects().len(), pieces.len());
+        assert_eq!(fold::reach(pieces), Some(one.bounds));
+        let holds = |piece: &Piece, x: f64, y: f64| {
+            let [from, .., to] = piece.part;
+            (from.x()..to.x()).contains(&x) && (from.y()..to.y()).contains(&y)
+        };
+        for r in &region {
+            for (dx, dy) in [(0.5, 0.5), (0.25, 0.75), (0.99, 0.01)] {
+                let x = f64::from(r.loc.x) + dx * f64::from(r.size.w);
+                let y = f64::from(r.loc.y) + dy * f64::from(r.size.h);
+                let held = pieces.iter().filter(|piece| holds(piece, x, y)).count();
+                assert_eq!(held, 1, "({x}, {y})");
+            }
+        }
+        // The middle of the hole.
+        assert!(pieces.iter().all(|piece| !holds(piece, 350.0, 280.0)));
+
+        // Corners as round as a window's, a row of them a rectangle.
+        let corners = rounded(whole, 20);
+        let made = boxes_of(corners.clone());
+        let pieces = made[0].shows.pieces().expect("pieces");
+        for r in &corners {
+            let y = f64::from(r.loc.y) + 0.5;
+            for x in [0.5, f64::from(r.size.w) - 0.5].map(|x| f64::from(r.loc.x) + x) {
+                let held = pieces.iter().filter(|piece| holds(piece, x, y)).count();
+                assert_eq!(held, 1, "({x}, {y})");
+            }
+        }
+        for corner in pieces.iter().flat_map(|piece| piece.part) {
+            for piece in pieces {
+                let [from, .., to] = piece.part;
+                let on_side = (corner.x() == from.x() || corner.x() == to.x())
+                    && corner.y() > from.y()
+                    && corner.y() < to.y();
+                assert!(!on_side, "{corner:?} within a side of {piece:?}");
+            }
+        }
+
+        let stairs: Vec<_> = (0..60).map(|i| rect(200 + i, 200 + i, 1, 1)).collect();
+        let made = boxes_of(stairs.clone());
+        let pieces = made[0].shows.pieces().expect("pieces still");
+        assert_eq!(pieces.len(), stairs.len());
+
+        let off = rect(1000, -900, 20, 20);
+        assert_eq!(boxes_of(vec![off]), [], "off the output");
+    }
+
     #[test]
     fn a_region_is_cut_to_the_output() {
         let whole = rect(-50, 700, 200, 200);
@@ -464,7 +647,7 @@ mod tests {
             region.on_output(&shape(whole), None, output()),
             [rect(0, 700, 150, 100)]
         );
-        let far = Affine2::translation(1.0e12, 0.0);
+        let far = Affine2::translation(1.0e12, 0.0).homography();
         assert_eq!(region.on_output(&shape(whole), Some(&far), output()), []);
         let moved = region.moved((i32::MAX, 0));
         assert_eq!(

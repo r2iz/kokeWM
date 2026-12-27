@@ -2267,36 +2267,15 @@ impl<A, S> SceneDraws<A, S> {
                 clip,
                 damage,
             } => {
-                let Some(Drawable {
-                    area,
-                    blur: Some((filter, layout)),
-                }) = (self.drawable)(key)
-                else {
-                    return;
-                };
-                let Some((quad, bounds)) = shape_quad(shape, map, clip.as_ref(), target) else {
-                    return;
-                };
-                let Some(bounds) = bounds.intersection(&area) else {
-                    return;
-                };
-                let push = Push::Glass(GlassPush::new(quad, shape, *clip, &filter, &layout));
-                for scissor in damage_scissors(damage, bounds, full) {
-                    draws.push(Draw {
-                        pipeline: PipelineKind::GlassOver,
-                        scissor,
-                        push,
-                        source: Some(Source::BlurredBackdrop { op: index }),
-                        second: None,
-                    });
+                if let Some(drawn) = shape_quad(shape, map, clip.as_ref(), target) {
+                    self.glass(index, key, (shape, *clip), drawn, damage, draws);
                 }
             }
-            // A mask a user's shader draws that no frame resolved draws nothing.
-            DrawOp::MeshGlass { shade: Some(_), .. } => {}
+            // One the frame did not resolve (`shaded_mask`) draws nothing.
+            DrawOp::ShadedGlass { .. } => {}
             DrawOp::MeshGlass {
                 key,
                 mask,
-                shade: None,
                 draw,
                 damage,
             } => {
@@ -2434,6 +2413,7 @@ impl<A, S> SceneDraws<A, S> {
         drawn: Drawn,
         draws: &mut Vec<Draw>,
     ) where
+        A: Fn(&BackdropKey) -> Option<Drawable>,
         S: Fn(&T) -> Size<i32, Buffer>,
     {
         match op {
@@ -2458,8 +2438,49 @@ impl<A, S> SceneDraws<A, S> {
                 damage,
                 ..
             } => self.paint(index, (shape, *clip, paint), map, drawn, damage, draws),
+            DrawOp::Glass {
+                key,
+                shape,
+                clip,
+                damage,
+                ..
+            } => self.glass(index, key, (shape, *clip), drawn, damage, draws),
             _ => {}
         }
+    }
+
+    /// Adds the draws of the blurred backdrop `key`, the operation at `index`'s, in a shape
+    /// shown as `drawn`, limited to `damage` and to what was captured.
+    fn glass(
+        &self,
+        index: usize,
+        key: &BackdropKey,
+        (shape, clip): (&RoundedRect, Option<Rect<f64, Framebuffer>>),
+        (quad, bounds): Drawn,
+        damage: &[Rect<i32, Framebuffer>],
+        draws: &mut Vec<Draw>,
+    ) where
+        A: Fn(&BackdropKey) -> Option<Drawable>,
+    {
+        let Some(Drawable {
+            area,
+            blur: Some((filter, layout)),
+        }) = (self.drawable)(key)
+        else {
+            return;
+        };
+        let Some(bounds) = bounds.intersection(&area) else {
+            return;
+        };
+        let push = Push::Glass(GlassPush::new(quad, shape, clip, &filter, &layout));
+        let scissors = damage_scissors(damage, bounds, self.full);
+        draws.extend(scissors.map(|scissor| Draw {
+            pipeline: PipelineKind::GlassOver,
+            scissor,
+            push,
+            source: Some(Source::BlurredBackdrop { op: index }),
+            second: None,
+        }));
     }
 
     /// Adds the draws of a shape filled by a paint, the operation at `index`, mapped by `map`
@@ -2655,9 +2676,7 @@ fn plane_uv(sampling: &Sampling, texture: Size<i32, Buffer>) -> Option<[[f32; 2]
 }
 
 impl PlaneQuad {
-    /// How far past the plane, in screen pixels, its drawn quad reaches: the pixels whose
-    /// centers lie less than half a pixel outside its edge are drawn.
-    const MARGIN_PX: f64 = 1.0;
+    const MARGIN_PX: f64 = crate::ops::PLANE_MARGIN_PX;
 
     /// The quad that draws `place` on `target`, and the pixels it may change (the bounds of
     /// the projected plane and a pixel around them). `None` if the plane is empty or does
@@ -3942,6 +3961,7 @@ mod tests {
                 | DrawOp::Mesh { .. }
                 | DrawOp::Glass { .. }
                 | DrawOp::MeshGlass { .. }
+                | DrawOp::ShadedGlass { .. }
                 | DrawOp::Paint { .. }
                 | DrawOp::Sky { .. }
                 | DrawOp::Pieces { .. }
