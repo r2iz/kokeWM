@@ -24,6 +24,7 @@ use super::annotate::Stroke;
 use super::wrot::Turn;
 use crate::app::State;
 use crate::geom_bridge::global_point_f64_from_smithay;
+use crate::wm::WindowId;
 
 /// The drag of a built-in effect going on.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -101,6 +102,14 @@ impl State {
             self.effect_drags.going = None;
             self.refresh_pointer();
         }
+    }
+
+    /// Window `id` unmapped or went: a drag that turns it ends, and turns no later mapping of
+    /// it. The grab keeps the pointer until every button is up.
+    pub(in crate::app) fn end_turn_of(&mut self, id: WindowId) {
+        let of_it =
+            |drag: &mut EffectDrag| matches!(drag, EffectDrag::Turn(turn) if turn.is_of(id));
+        self.effect_drags.going.take_if(of_it);
     }
 
     /// The pointer went to `at` while the effect's grab lasts (inside the pointer).

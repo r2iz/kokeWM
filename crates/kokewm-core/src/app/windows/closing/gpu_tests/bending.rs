@@ -13,7 +13,7 @@ use crate::app::effects::glass_tests::{
 };
 use crate::app::trial::BuildId;
 use crate::app::windows::closing::testing::{BEND, close_bent};
-use crate::fx::{DeclaredChoice, ShaderLook};
+use crate::fx::{DeclaredChoice, ShaderLook, Tilt};
 use crate::testkit::user_shaders::{cutting, install};
 
 mod turned;
@@ -195,12 +195,18 @@ fn a_policys_own_close_bends_the_ghost_as_it_bends_the_live_window_on_the_gpu() 
         (180, "glass"),
         (120, "bare-glass"),
     ] {
-        bends_as_the_live_window(wire, decoration);
+        bends_as_the_live_window(wire, decoration, None);
     }
 }
 
-fn bends_as_the_live_window(wire: u32, decoration: &str) {
-    let what = format!("closing-bend-{decoration}-{wire}");
+/// The user's turn of a window: its name, in its plane, and in depth.
+type Turn = (&'static str, f64, Tilt);
+
+/// The same of a window at rest or `turned` by the user. In depth the window keeps its plane as
+/// it is squeezed: no mesh's shader draws it then.
+fn bends_as_the_live_window(wire: u32, decoration: &str, turned: Option<Turn>) {
+    let (name, rotation, tilt) = turned.unwrap_or(("upright", 0.0, Tilt::default()));
+    let what = format!("closing-bend-{decoration}-{wire}-{name}");
     let mut gpu = desk(&what, Scale120::from_wire(wire).expect("a scale"));
     install(&mut gpu);
     let mut client = gpu.fixture().connect().expect("a client");
@@ -213,21 +219,29 @@ fn bends_as_the_live_window(wire: u32, decoration: &str) {
         _ => rounded_frame(),
     };
     let (toplevel, id) = map_decorated(&mut gpu, &mut client, revision, AT);
-    close_bent(gpu.fixture().state_mut(), Some(FAR));
+    let state = gpu.fixture().state_mut();
+    state.fx_mut().set_rotation(id, rotation);
+    state.fx_mut().set_tilt(id, tilt);
+    close_bent(state, Some(FAR));
     let scene = scene_of(&mut gpu, MonotonicClock.now(), None);
     let rest = shown(&mut gpu, &scene);
 
     // By the window's color: a place would lie elsewhere in the ghost's image, which is larger.
-    let shades = [None, Some(cutting(1.0, 0.8, 0.1))];
+    let mut shades = vec![None, Some(cutting(1.0, 0.8, 0.1))];
+    shades.truncate(if tilt.is_flat() { 2 } else { 1 });
     let now = MonotonicClock.now();
     bend_live(&mut gpu, id, FAR, now);
-    let live = shades.each_ref().map(|shade| {
-        let scene = scene_of(&mut gpu, after(now, 20), shade.as_ref());
-        assert!(scene.ghosts.is_empty(), "{what}: the live window");
-        shown(&mut gpu, &scene)
-    });
+    let live: Vec<Image8> = (shades.iter())
+        .map(|shade| {
+            let scene = scene_of(&mut gpu, after(now, 20), shade.as_ref());
+            assert!(scene.ghosts.is_empty(), "{what}: the live window");
+            shown(&mut gpu, &scene)
+        })
+        .collect();
     assert!(live[0].bytes != rest.bytes, "{what}: the live window bent");
-    assert!(live[0].bytes != live[1].bytes, "{what}: and cut");
+    if let [bent, cut] = &live[..] {
+        assert!(bent.bytes != cut.bytes, "{what}: and cut");
+    }
     let back = crate::fx::TransitionChoice::AtOnce;
     let state = gpu.fixture().state_mut();
     state.fx_mut().show(id, &back, after(now, 20));

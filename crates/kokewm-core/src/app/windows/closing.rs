@@ -27,7 +27,9 @@
 //! frame, the title, the tints and the shadow, in the same image: [`decorated`]; judgment-log
 //! 139), and the decoration's glasses blur under it where it is drawn
 //! ([`crate::elements::ghost::GhostGlass`], held while the ghost lasts as the window's own:
-//! [`State::closing_windows`]); a ghost that cannot be dressed so shows the surfaces alone.
+//! [`State::closing_windows`]); a ghost that cannot be dressed so shows the surfaces alone. A
+//! window the user turned (wrot) leaves its ghost turned so, whatever closes it (the user's
+//! decision of 2026-12-28).
 //!
 //! A ghost draws from a snapshot, so the close's transition is a heavy effect (ADR-027
 //! decision 13): it runs only if the gate admits `Effect::Zap` (its trial marker, its GPU time

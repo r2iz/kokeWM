@@ -25,7 +25,7 @@ use crate::elements::scene::{
 };
 use crate::elements::ui::UiPiece;
 use crate::elements::ui::aero::{AeroFrame, FrameWindow, GlassHolder, admit_frame};
-use crate::fx::{GhostLook, ShaderDrawn, ShaderLook, ShaderSecond, Squeeze, VisualState};
+use crate::fx::{GhostLook, ShaderDrawn, ShaderLook, ShaderSecond, Squeeze, Tilt, VisualState};
 use crate::input::OutputId;
 use crate::testkit::recording::{
     RecordedOp, RecordingFramebuffer, RecordingRenderer, RecordingTexture,
@@ -483,6 +483,77 @@ fn a_turned_ghost_and_its_glass_are_on_its_windows_plane() {
     assert_eq!(glass.intersection(&image), Some(glass), "within its image");
 }
 
+/// A ghost turned in depth is on its window's plane whole: its image, its glass with the blur
+/// under all of it, its client alone through its corners.
+#[test]
+fn a_tilted_ghost_and_its_glass_are_on_its_windows_plane() {
+    let close = |a: Rect<f64, _>, b: Rect<f64, _>, by: f64| {
+        let edges = |r: Rect<f64, _>| [r.left(), r.top(), r.right(), r.bottom()];
+        (edges(a).into_iter().zip(edges(b))).all(|(a, b)| (a - b).abs() <= by)
+    };
+    for (yaw, pitch) in [(0.8, -0.4), (std::f64::consts::PI - 0.5, 0.2)] {
+        let tilted = || VisualState {
+            tilt: Tilt::default().rotated(yaw, pitch),
+            rotation: 0.3,
+            ..faded()
+        };
+        let there = |part: Rect<f64, GlobalLogical>| {
+            let quad = tilted().projection().project(part);
+            let to = quad.expect("in front of the viewer").bounds();
+            Rect::from_edges(to.left(), to.top(), to.right(), to.bottom()).expect("a rectangle")
+        };
+        let Drawn { elements, ops, .. } = drawn(Case {
+            masked: false,
+            ..Case::of(tilted())
+        });
+        let [OutputElement::Picture(_), OutputElement::Ui(_)] = elements.as_slice() else {
+            panic!("its image and its glass behind it: {elements:?}");
+        };
+        let plane = |ops: &[RecordedOp]| {
+            let plane = ops.iter().find_map(|op| match op {
+                RecordedOp::Plane { effect, .. } => Some(*effect),
+                _ => None,
+            });
+            plane.unwrap_or_else(|| panic!("a plane: {ops:?}"))
+        };
+        let image = plane(&ops);
+        let bounds = image.projected().expect("in front of the viewer");
+        assert!(close(bounds, there(area()), 1e-6), "{bounds:?}");
+        assert_eq!(image.tint, [0.5; 4]);
+        let glass = ops.iter().find_map(|op| match op {
+            RecordedOp::DrawGlass { area, place, .. } => Some(place.map.project(area.rect)),
+            _ => None,
+        });
+        let glass = glass.unwrap_or_else(|| panic!("its glass: {ops:?}"));
+        let glass = glass.expect("in front of the viewer").bounds();
+        let region = blurs(&ops).next().expect("a blur").region;
+        assert!(
+            f64::from(region.loc.x) <= glass.left()
+                && f64::from(region.loc.y) <= glass.top()
+                && f64::from(region.loc.x + region.size.w) >= glass.right()
+                && f64::from(region.loc.y + region.size.h) >= glass.bottom(),
+            "under all that it draws: {region:?}, {glass:?}"
+        );
+
+        let radii = Radii([8.0; 4]);
+        let clip = Some(ClientClip {
+            rect: Rectangle::new((5, 15).into(), (60, 60).into()),
+            radii,
+        });
+        let alone = plane(
+            &drawn(Case {
+                clip,
+                ..Case::of(tilted())
+            })
+            .ops,
+        );
+        assert_eq!(alone.area.radii, radii);
+        let bounds = alone.projected().expect("in front of the viewer");
+        let client = rect(305.0, 215.0, 365.0, 275.0);
+        assert!(close(bounds, there(client), 1e-6), "{bounds:?}");
+    }
+}
+
 /// A plane's shader draws a ghost's image, and its glass's mask with the same values, so that the
 /// blur stays where the shader keeps the window. One that reads what is behind the window would
 /// find nothing behind a mask: its glass, as one without a mask, is its tint in the image alone.
@@ -540,6 +611,10 @@ fn a_withheld_ghost_is_black_on_a_mesh_a_plane_and_by_a_shader() {
         rotation: std::f64::consts::FRAC_PI_4,
         ..faded()
     };
+    let tilted = VisualState {
+        tilt: Tilt::default().rotated(0.8, -0.4),
+        ..turned.clone()
+    };
     let shaded = |visual: VisualState, vertex| VisualState {
         shader: Some(shader(vertex)),
         ..visual
@@ -547,6 +622,7 @@ fn a_withheld_ghost_is_black_on_a_mesh_a_plane_and_by_a_shader() {
     for visual in [
         squeezed(),
         turned,
+        tilted,
         shaded(squeezed(), UserVertex::Mesh),
         shaded(faded(), UserVertex::Plane),
     ] {

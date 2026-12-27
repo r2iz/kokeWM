@@ -252,9 +252,11 @@ impl State {
     }
 
     /// Window `id` unmapped or went: fx draws nothing of it any more, and its next map opens
-    /// from a launch origin of its own.
+    /// from a launch origin of its own, straight, whatever still drags it.
     pub(super) fn forget_visual(&mut self, id: WindowId) {
+        self.end_turn_of(id);
         self.fx.forget(id);
+        self.straighten_unmapped_resize(id);
         self.launch_unmapped(id);
     }
 

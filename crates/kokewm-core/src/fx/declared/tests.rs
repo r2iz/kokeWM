@@ -26,6 +26,8 @@ use crate::input::OutputId;
 use crate::testkit::log_capture::capture;
 use crate::wm::WindowId;
 
+mod turned_ghosts;
+
 const OUT: OutputId = OutputId(1);
 const STOPPED: &str = "the CPU watch stopped a declared effect for the session: its running \
                        effects end, new starts take its fallback, a default effect's built-in, \
