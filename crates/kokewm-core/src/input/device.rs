@@ -21,11 +21,50 @@ impl Calibration {
     /// Every place counts for itself.
     pub(crate) const NONE: Self = Self([1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
 
-    /// Whether every number is one, and the device does not shrink to a line or a point.
+    /// Whether the device still points at something: every number is one, some of its area counts
+    /// for places on it, and those are some of its area.
     pub(crate) fn is_sound(&self) -> bool {
-        let [a, b, _, d, e, _] = self.0.map(f64::from);
-        self.0.iter().all(|number| number.is_finite()) && (a * e - b * d).abs() > 1e-6
+        /// Less of an area than this is none.
+        const NONE: f64 = 1e-6;
+        let [a, b, c, d, e, f] = self.0;
+        // In the precision of libinput: a far shift leaves nothing of the place that is shifted.
+        let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+            .map(|[x, y]: [f32; 2]| [a * x + b * y + c, d * x + e * y + f].map(f64::from));
+        if !corners.as_flattened().iter().all(|at| at.is_finite()) {
+            return false;
+        }
+        let counts = area(&on_the_device(corners.to_vec()));
+        counts > NONE && counts / area(&corners) > NONE
     }
+}
+
+/// The area of the polygon with these corners.
+fn area(corners: &[[f64; 2]]) -> f64 {
+    let next = corners.iter().cycle().skip(1);
+    let twice: f64 = (corners.iter().zip(next))
+        .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
+        .sum();
+    twice.abs() / 2.0
+}
+
+/// The part of a convex polygon where both fractions are from 0 to 1.
+fn on_the_device(mut corners: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    for (axis, limit, inward) in [(0, 0.0, 1.0), (0, 1.0, -1.0), (1, 0.0, 1.0), (1, 1.0, -1.0)] {
+        let depth = |at: &[f64; 2]| (at[axis] - limit) * inward;
+        let mut kept = Vec::with_capacity(corners.len() + 1);
+        for (from, to) in corners.iter().zip(corners.iter().cycle().skip(1)) {
+            let (inside, next) = (depth(from), depth(to));
+            if inside >= 0.0 {
+                kept.push(*from);
+            }
+            if (inside >= 0.0) != (next >= 0.0) {
+                let along = inside / (inside - next);
+                kept.push([0, 1].map(|i| from[i] + (to[i] - from[i]) * along));
+            }
+        }
+        corners = kept;
+    }
+    corners
 }
 
 /// Settings of a pointing device, a touchpad too.
@@ -412,6 +451,43 @@ mod tests {
             touchpad,
         });
         device_settings(device, levels)
+    }
+
+    /// Where all of a device would point beside itself, at an edge of what it spans, is no
+    /// calibration; one that turns, mirrors, or moves it a little is.
+    #[test]
+    fn a_calibration_leaves_some_of_the_device_on_itself() {
+        for (matrix, sound) in [
+            ([1.0, 0.0, 0.0, 0.0, 1.0, 0.0], true),
+            // Turned by 90, 180 and 270 degrees, and mirrored.
+            ([0.0, -1.0, 1.0, 1.0, 0.0, 0.0], true),
+            ([-1.0, 0.0, 1.0, 0.0, -1.0, 1.0], true),
+            ([0.0, 1.0, 0.0, -1.0, 0.0, 1.0], true),
+            ([-1.0, 0.0, 1.0, 0.0, 1.0, 0.0], true),
+            // Moved and stretched a little, and to a half that is in use.
+            ([1.0, 0.0, 0.02, 0.0, 1.5, -0.01], true),
+            ([1.0, 0.0, -0.006, 0.0, 1.0, 0.0], true),
+            ([2.0, 0.0, -1.0, 0.0, 1.0, 0.0], true),
+            ([1.0, 0.0, 0.9, 0.0, 1.0, -0.9], true),
+            // A line, a point, no numbers.
+            ([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], false),
+            ([0.0; 6], false),
+            ([1.0, 0.0, f32::NAN, 0.0, 1.0, 0.0], false),
+            ([1.0, 0.0, 0.0, 0.0, f32::INFINITY, 0.0], false),
+            // Beside the device: by a shift, or for it is not mirrored about its middle.
+            ([1.0, 0.0, 1.0, 0.0, 1.0, 0.0], false),
+            ([1.0, 0.0, 0.0, 0.0, 1.0, -1.5], false),
+            ([-1.0, 0.0, 0.0, 0.0, 1.0, 0.0], false),
+            // Past a corner, where the box about it would still be on the device.
+            ([1.0, -1.0, 1.6, 1.0, 1.0, 0.5], false),
+            // The place is lost beside such a number, or all but a hair of the device is out.
+            ([1.0, 0.0, 1e30, 0.0, 1.0, 0.0], false),
+            ([1.0, 0.0, -1e30, 0.0, 1.0, 1e30], false),
+            ([1e30, 0.0, 0.0, 0.0, 1.0, 0.0], false),
+            ([f32::MAX, f32::MAX, 0.0, 0.0, 1.0, 0.0], false),
+        ] {
+            assert_eq!(Calibration(matrix).is_sound(), sound, "{matrix:?}");
+        }
     }
 
     #[test]

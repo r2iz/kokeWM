@@ -710,6 +710,135 @@
         }
       },
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "mouse"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "calibration": false,
+              "tablet": {
+                "maxProperties": 0
+              },
+              "touch": {
+                "maxProperties": 0
+              },
+              "touchpad": {
+                "maxProperties": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "touchpad",
+                  "keyboard"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "calibration": false,
+              "tablet": {
+                "maxProperties": 0
+              },
+              "touch": {
+                "maxProperties": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "touchpad"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "pointer": {
+                "propertyNames": {
+                  "enum": [
+                    "accel_profile",
+                    "accel_speed",
+                    "natural_scroll"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "tablet"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "pointer": {
+                "maxProperties": 0
+              },
+              "touch": {
+                "maxProperties": 0
+              },
+              "touchpad": {
+                "maxProperties": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "touchscreen"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "pointer": {
+                "maxProperties": 0
+              },
+              "tablet": {
+                "maxProperties": 0
+              },
+              "touchpad": {
+                "maxProperties": 0
+              }
+            }
+          }
+        }
+      ],
       "not": {
         "properties": {
           "kind": false,
@@ -870,7 +999,7 @@
       "type": "object",
       "properties": {
         "action": {
-          "description": "Built-in action to invoke. previous-group, next-group, expo and cube follow the fingers;\nthe others run once, as the fingers lift beyond half the distance.",
+          "description": "Built-in action to invoke. previous-group, next-group, expo and cube follow the fingers;\nthe others run once, as the fingers lift. All of them count the way the fingers' speed\nwould still take them (inertia_ms): half the distance with it is enough, so a quick short\nswipe does.",
           "allOf": [
             {
               "$ref": "#/definitions/GestureAction"
@@ -878,6 +1007,7 @@
           ]
         },
         "fingers": {
+          "description": "How many fingers: 3 to 10, or 2 to 10 for a pinch on a touchpad.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
@@ -907,6 +1037,44 @@
         }
       },
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "gesture": {
+                "const": "hold"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "action": {
+                "not": {
+                  "const": "cube"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "else": {
+        "properties": {
+          "fingers": {
+            "maximum": 10,
+            "minimum": 3
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "gesture": {
+            "enum": [
+              "pinch-in",
+              "pinch-out"
+            ]
+          }
+        }
+      },
       "oneOf": [
         {
           "required": [
@@ -927,7 +1095,15 @@
       "required": [
         "gesture",
         "fingers"
-      ]
+      ],
+      "then": {
+        "properties": {
+          "fingers": {
+            "maximum": 10,
+            "minimum": 2
+          }
+        }
+      }
     },
     "Gestures": {
       "description": "`[input.gestures]` as written.",
@@ -940,23 +1116,28 @@
           }
         },
         "distance": {
+          "description": "How far a swipe goes for one step, in logical pixels.",
           "type": "integer",
           "format": "uint16",
           "default": 240,
-          "maximum": 65535,
-          "minimum": 0
+          "maximum": 2000,
+          "minimum": 40
         },
         "inertia_ms": {
+          "description": "For how many milliseconds the fingers' speed counts on as they lift (0: not at all).",
           "type": "integer",
           "format": "uint16",
           "default": 90,
-          "maximum": 65535,
+          "maximum": 300,
           "minimum": 0
         },
         "scroll_factor": {
+          "description": "What the finger scrolling is multiplied by.",
           "type": "number",
           "format": "double",
-          "default": 1.0
+          "default": 1.0,
+          "maximum": 10.0,
+          "minimum": 0.1
         }
       },
       "additionalProperties": false
@@ -1473,7 +1654,24 @@
           "description": "Swipes and pinches of three fingers and more on a touch screen, and what they do.",
           "type": "array",
           "items": {
-            "$ref": "#/definitions/GestureBinding"
+            "allOf": [
+              {
+                "$ref": "#/definitions/GestureBinding"
+              },
+              {
+                "properties": {
+                  "fingers": {
+                    "maximum": 10,
+                    "minimum": 3
+                  },
+                  "gesture": {
+                    "not": {
+                      "const": "hold"
+                    }
+                  }
+                }
+              }
+            ]
           }
         },
         "distance": {
@@ -1481,15 +1679,15 @@
           "type": "integer",
           "format": "uint16",
           "default": 240,
-          "maximum": 65535,
-          "minimum": 0
+          "maximum": 2000,
+          "minimum": 40
         },
         "inertia_ms": {
-          "description": "For how long the fingers' speed goes on as they lift.",
+          "description": "For how many milliseconds the fingers' speed counts on as they lift (0: not at all).",
           "type": "integer",
           "format": "uint16",
           "default": 90,
-          "maximum": 65535,
+          "maximum": 300,
           "minimum": 0
         }
       },

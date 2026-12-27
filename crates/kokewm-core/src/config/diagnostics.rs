@@ -274,6 +274,10 @@ impl Diagnostics {
                 format!("{value} is not one of {names}")
             }
             Kind::Enum { .. } => return,
+            // What another key of the table leaves no room for.
+            Kind::FalseSchema | Kind::MaxProperties { limit: 0 } => {
+                "cannot be set beside the other keys here".into()
+            }
             Kind::Maximum { .. } | Kind::Minimum { .. } => {
                 let parent = error
                     .schema_path()

@@ -821,8 +821,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         self.on_device_lost(super::super::recovery::LostCause::Injected);
     }
 
-    fn input_devices(&self) -> Vec<crate::app::input::report::DeviceReport> {
-        self.device_reports()
+    fn input_devices(&self, most: usize) -> crate::app::input::report::DeviceReports {
+        self.device_reports(most)
     }
 
     fn vrr_status(&self, head: HeadId) -> Option<crate::app::vrr::VrrReport> {

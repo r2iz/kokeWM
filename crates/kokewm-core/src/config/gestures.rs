@@ -2,12 +2,23 @@
 //! Opt-in desktop gestures, keyed by motion and finger count: a touchpad's
 //! (`[input.gestures]`), and those on a touch screen (`[input.touch.gestures]`).
 
+use std::ops::RangeInclusive;
+
 use garde::Validate;
 use serde::Deserialize;
 
 use super::bindings::{BindingAction, MAX_VT, valid_command};
 use super::{Problem, validate_section, wire};
 use crate::input::binding;
+
+/// The logical pixels a swipe may take for one step.
+const DISTANCE: RangeInclusive<u16> = 40..=2000;
+/// The milliseconds the fingers' speed may go on for.
+const INERTIA_MS: RangeInclusive<u16> = 0..=300;
+/// What the finger scrolling may be multiplied by.
+const SCROLL_FACTOR: RangeInclusive<f64> = 0.1..=10.0;
+/// The most fingers a gesture may take.
+const MOST_FINGERS: u32 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -35,7 +46,8 @@ pub(crate) enum Follow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     Follow(Follow),
-    /// A key binding's action, once, as the gesture ends beyond half its way.
+    /// A key binding's action, once, as the gesture ends where its speed takes it beyond half its
+    /// way.
     Once(binding::Action),
 }
 
@@ -145,17 +157,28 @@ impl From<GestureAction> for Action {
 /// A gesture, and what it does: exactly one of spawn, vt and action.
 #[derive(Deserialize, Validate)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
-#[cfg_attr(test, schemars(extend("oneOf" = [
-    {"required": ["spawn"]}, {"required": ["vt"]}, {"required": ["action"]}
-])))]
+#[cfg_attr(test, schemars(extend(
+    "oneOf" = [{"required": ["spawn"]}, {"required": ["vt"]}, {"required": ["action"]}],
+    // `On::least`.
+    "if" = {"properties": {"gesture": {"enum": ["pinch-in", "pinch-out"]}}},
+    "then" = {"properties": {"fingers": {"minimum": 2, "maximum": MOST_FINGERS}}},
+    "else" = {"properties": {"fingers": {"minimum": 3, "maximum": MOST_FINGERS}}},
+    "allOf" = [{
+        "if": {"properties": {"gesture": {"const": "hold"}}},
+        "then": {"properties": {"action": {"not": {"const": "cube"}}}}
+    }]
+)))]
 #[cfg_attr(test, schemars(rename = "GestureBinding"))]
 #[serde(deny_unknown_fields)]
 #[garde(allow_unvalidated)]
 struct BindingSettings {
     gesture: Gesture,
+    /// How many fingers: 3 to 10, or 2 to 10 for a pinch on a touchpad.
     fingers: u32,
     /// Built-in action to invoke. previous-group, next-group, expo and cube follow the fingers;
-    /// the others run once, as the fingers lift beyond half the distance.
+    /// the others run once, as the fingers lift. All of them count the way the fingers' speed
+    /// would still take them (inertia_ms): half the distance with it is enough, so a quick short
+    /// swipe does.
     action: Option<GestureAction>,
     /// Program and arguments to start, without a shell.
     #[garde(inner(custom(valid_command)))]
@@ -177,8 +200,14 @@ struct BindingSettings {
 pub(super) struct Settings {
     #[serde(deserialize_with = "wire::tables")]
     bindings: Vec<BindingSettings>,
+    /// How far a swipe goes for one step, in logical pixels.
+    #[cfg_attr(test, schemars(range(min = *DISTANCE.start(), max = *DISTANCE.end())))]
     distance: u16,
+    /// For how many milliseconds the fingers' speed counts on as they lift (0: not at all).
+    #[cfg_attr(test, schemars(range(min = *INERTIA_MS.start(), max = *INERTIA_MS.end())))]
     inertia_ms: u16,
+    /// What the finger scrolling is multiplied by.
+    #[cfg_attr(test, schemars(range(min = *SCROLL_FACTOR.start(), max = *SCROLL_FACTOR.end())))]
     scroll_factor: f64,
 }
 
@@ -207,8 +236,9 @@ impl BindingSettings {
         };
         match on.least(self.gesture) {
             None => invalid(".gesture", "a touch screen has swipes and pinches".into()),
-            Some(least) if !(least..=10).contains(&self.fingers) => {
-                invalid(".fingers", format!("expected {least} to 10 fingers"));
+            Some(least) if !(least..=MOST_FINGERS).contains(&self.fingers) => {
+                let message = format!("expected {least} to {MOST_FINGERS} fingers");
+                invalid(".fingers", message);
             }
             Some(_) => {}
         }
@@ -243,11 +273,21 @@ impl BindingSettings {
 #[serde(default, deny_unknown_fields)]
 pub(super) struct ScreenSettings {
     /// Swipes and pinches of three fingers and more on a touch screen, and what they do.
+    #[cfg_attr(test, schemars(extend("items" = {"allOf": [
+        {"$ref": "#/definitions/GestureBinding"},
+        // `On::least`.
+        {"properties": {
+            "gesture": {"not": {"const": "hold"}},
+            "fingers": {"minimum": 3, "maximum": MOST_FINGERS}
+        }}
+    ]})))]
     #[serde(deserialize_with = "wire::tables")]
     bindings: Vec<BindingSettings>,
     /// How far a swipe goes for one step, in logical pixels.
+    #[cfg_attr(test, schemars(range(min = *DISTANCE.start(), max = *DISTANCE.end())))]
     distance: u16,
-    /// For how long the fingers' speed goes on as they lift.
+    /// For how many milliseconds the fingers' speed counts on as they lift (0: not at all).
+    #[cfg_attr(test, schemars(range(min = *INERTIA_MS.start(), max = *INERTIA_MS.end())))]
     inertia_ms: u16,
 }
 
@@ -268,17 +308,17 @@ impl ScreenSettings {
     }
 
     fn checked(self, on: On, section: &str, problems: &mut Vec<Problem>) -> ScreenGestures {
-        let mut invalid = |key: &str, message: &str| {
-            problems.push(Problem {
-                path: format!("{section}.{key}"),
-                message: message.into(),
-            });
-        };
-        if !(40..=2000).contains(&self.distance) {
-            invalid("distance", "expected 40 to 2000 logical pixels");
-        }
-        if self.inertia_ms > 300 {
-            invalid("inertia_ms", "expected 0 to 300 ms");
+        for (key, value, allowed, unit) in [
+            ("distance", self.distance, DISTANCE, "logical pixels"),
+            ("inertia_ms", self.inertia_ms, INERTIA_MS, "ms"),
+        ] {
+            if !allowed.contains(&value) {
+                let (least, most) = allowed.into_inner();
+                problems.push(Problem {
+                    path: format!("{section}.{key}"),
+                    message: format!("expected {least} to {most} {unit}"),
+                });
+            }
         }
         let mut seen = std::collections::HashSet::new();
         let mut bindings = Vec::new();
@@ -302,10 +342,11 @@ impl ScreenSettings {
 
 impl Settings {
     pub(super) fn into_config(self, problems: &mut Vec<Problem>) -> Gestures {
-        if !(0.1..=10.0).contains(&self.scroll_factor) {
+        if !SCROLL_FACTOR.contains(&self.scroll_factor) {
+            let (least, most) = SCROLL_FACTOR.into_inner();
             problems.push(Problem {
                 path: "input.gestures.scroll_factor".into(),
-                message: "expected 0.1 to 10".into(),
+                message: format!("expected {least} to {most}"),
             });
         }
         // The rest is as a screen's.

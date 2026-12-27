@@ -35,7 +35,7 @@ use crate::app::deferred::AppData;
 use crate::app::effects::{Effect, Scope};
 use crate::app::frame_counts::{Attempt, FrameCounts};
 use crate::app::frame_times::RecentFrame;
-use crate::app::input::report::DeviceReport;
+use crate::app::input::report::DeviceReports;
 use crate::app::output_change::{
     MirrorChange, OutputChange, OutputChangeError, OutputSet, PowerChange, ShownMirror,
     TestedOutputs,
@@ -125,10 +125,10 @@ pub(crate) trait IpcTarget: AppData {
         Vec::new()
     }
 
-    /// The seat's input devices and what each took (`input-devices`). None unless a backend
-    /// reads devices itself (TTY).
-    fn input_devices(&self) -> Vec<DeviceReport> {
-        Vec::new()
+    /// The first `most` of the seat's input devices, and what each took (`input-devices`).
+    /// None unless a backend reads devices itself (TTY).
+    fn input_devices(&self, _most: usize) -> DeviceReports {
+        DeviceReports::default()
     }
 
     /// The VRR of `head` (`output status`, m5a-plan 4.6); `None` where the backend drives
@@ -1662,8 +1662,11 @@ mod tests {
     }
 
     impl IpcTarget for Target {
-        fn input_devices(&self) -> Vec<crate::app::input::report::DeviceReport> {
-            self.devices.clone()
+        fn input_devices(&self, most: usize) -> crate::app::input::report::DeviceReports {
+            crate::app::input::report::DeviceReports {
+                first: self.devices.iter().take(most).cloned().collect(),
+                more: self.devices.len().saturating_sub(most),
+            }
         }
 
         fn change_output(&mut self, change: &OutputChange) -> Result<(), OutputChangeError> {
@@ -3800,6 +3803,44 @@ mod tests {
         let waits: Vec<bool> = devices.iter().map(|device| device.waits).collect();
         assert_eq!(waits, [true, false, false, true]);
         assert_eq!(output(&devices[3]).as_deref(), Some("\"auto\""), "as it is");
+    }
+
+    /// Very many devices, each with a long list of entries for it: the answer goes on one line,
+    /// and says how many devices are not on it.
+    #[test]
+    fn input_devices_lists_those_that_fit_the_line() {
+        use crate::app::input::report::DeviceReport;
+        use crate::input::{DeviceId, DeviceInfo};
+
+        let mut target = Target::with_one_output();
+        let device = |id| DeviceReport {
+            info: DeviceInfo::new(DeviceId(id), "one of many"),
+            settings: Vec::new(),
+            switches: Vec::new(),
+            waits: false,
+        };
+        let listed = |target: &mut Target| {
+            let mut codec = koke_ipc::LineCodec::default();
+            let answer = target.answer(Request::InputDevices);
+            let line = codec.encode(&answer).expect("it fits on a line");
+            codec.push(&line);
+            let answer = codec.next_value().expect("JSON").expect("a line");
+            let list: reply::InputDevices = reply::decode(ok(answer)).expect("devices");
+            (list, line.len())
+        };
+        target.devices = (0..300).map(device).collect();
+        let (list, _) = listed(&mut target);
+        assert_eq!((list.devices.len(), list.left_out), (256, 44));
+
+        let text = "[[input.device]]\nname = '*'\n".repeat(1100);
+        let config = crate::config::parse(&text).expect("valid");
+        target.fixture.use_config(config);
+        let (list, line) = listed(&mut target);
+        assert!(list.devices.len() < 256, "or this tests nothing");
+        assert_eq!(list.devices.len() + list.left_out, 300);
+        assert_eq!(list.devices[0].entries.len(), 1100, "each is told whole");
+        let another = serde_json::to_vec(&list.devices[0]).unwrap().len();
+        assert!(line + another > koke_ipc::MAX_LINE, "it is full");
     }
 
     /// m5a-plan 4.6: `output status` tells each output's VRR, as the backend drives it, in

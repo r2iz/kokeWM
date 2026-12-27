@@ -820,7 +820,7 @@ mod tests {
         };
         reads_back("[input.touchpad]", &touchpad, &others.over(pointer));
 
-        let calibration = Calibration([1.02, 1e-7, -1.0 / 3.0, 0.0, 1.0, 1.0]);
+        let calibration = Calibration([1.02, 1e-7, -1.0 / 3.0, 0.0, 1.0, 0.25]);
         let settings = DeviceSettings {
             calibration: Some(calibration),
             ..DeviceSettings::default()

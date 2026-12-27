@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::app::input::report::{DeviceReport, SettingReport};
+use crate::app::input::report::{DeviceReport, DeviceReports, SettingReport};
 use crate::backend::tty::input::LibinputSeat;
 use crate::backend::tty::input::configure::{Outcome, SettingError};
 use crate::config::InputConfig;
@@ -128,10 +128,9 @@ impl Devices {
         }
     }
 
-    /// The devices and what each took, in the order they were added.
-    pub(super) fn reports(&self) -> Vec<DeviceReport> {
-        self.set
-            .values()
+    /// The first `most` devices and what each took, in the order they were added.
+    pub(super) fn reports(&self, most: usize) -> DeviceReports {
+        let first = (self.set.values().take(most))
             .map(|set| DeviceReport {
                 info: set.info.clone(),
                 settings: set
@@ -148,7 +147,11 @@ impl Devices {
                     .collect(),
                 waits: set.behind && self.config.device_settings(&set.info) != set.settings,
             })
-            .collect()
+            .collect();
+        DeviceReports {
+            first,
+            more: self.set.len().saturating_sub(most),
+        }
     }
 }
 
@@ -227,7 +230,7 @@ mod tests {
 
         devices.follow(&input(FOR_ONE), |_| true, Some(&mut seat));
         assert_eq!(seat.speeds(), [], "not in a stroke");
-        let waits = |devices: &Devices| [0, 1].map(|at| devices.reports()[at].waits);
+        let waits = |devices: &Devices| [0, 1].map(|at| devices.reports(2).first[at].waits);
         assert_eq!(waits(&devices), [true, false]);
         devices.follow(&input(FOR_ONE), |_| false, Some(&mut seat));
         assert_eq!(seat.speeds(), [(1, Some(0.5))], "the other's are the same");
@@ -385,13 +388,13 @@ mod tests {
         let mut devices = Devices::new(Config::default().input);
         devices.added(&lid, &mut seat);
         assert!(!devices.is_on(Switch::Lid), "open unless it says so");
-        assert_eq!(devices.reports()[0].switches, [(Switch::Lid, false)]);
+        assert_eq!(devices.reports(1).first[0].switches, [(Switch::Lid, false)]);
 
         devices.turned(turned(true));
         devices.turned(turned(true));
         assert!(devices.is_on(Switch::Lid));
         assert!(!devices.is_on(Switch::TabletMode));
-        assert_eq!(devices.reports()[0].switches, [(Switch::Lid, true)]);
+        assert_eq!(devices.reports(1).first[0].switches, [(Switch::Lid, true)]);
         devices.follow(&input(FOR_ONE), |_| false, Some(&mut seat));
         assert!(devices.is_on(Switch::Lid), "whatever the settings");
 
@@ -420,8 +423,10 @@ mod tests {
         let mut seat = FakeSeat::default();
         let mut devices = Devices::new(input(FOR_ONE));
         devices.added(&mouse(1, "one"), &mut seat);
-        let [report] = &devices.reports()[..] else {
-            panic!("one device");
+        devices.added(&mouse(2, "two"), &mut seat);
+        let reports = devices.reports(1);
+        let ([report], 1) = (&reports.first[..], reports.more) else {
+            panic!("the first of two devices");
         };
         assert_eq!(report.info.name.as_str(), "one");
         let said: Vec<_> = report

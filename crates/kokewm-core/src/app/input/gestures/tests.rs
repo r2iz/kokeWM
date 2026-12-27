@@ -105,6 +105,38 @@ fn a_swipe_starts_its_program_once_as_the_fingers_lift_far_enough() {
     assert_eq!(started(&f), 2);
 }
 
+/// A quick short swipe goes on with the speed it has as the fingers lift, unless `inertia_ms`
+/// is 0.
+#[test]
+fn a_quick_swipe_starts_its_program_before_half_the_way() {
+    for (inertia, starts) in [(None, 1), (Some(90), 1), (Some(0), 0)] {
+        let mut f = Fixture::new().expect("a fixture");
+        f.pointer_at(10.0, 10.0);
+        let inertia = inertia.map_or(String::new(), |ms| format!("inertia_ms = {ms}\n"));
+        let text = format!(
+            "[input.gestures]\n{inertia}[[input.gestures.bindings]]\nfingers = 3\n\
+             gesture = 'swipe-up'\n{SPAWN}"
+        );
+        f.state_mut().use_config(parse(&text).expect("valid"));
+        let quick = [
+            SwipeBegin {
+                fingers: 3,
+                time_us: 0,
+            },
+            SwipeUpdate {
+                delta: Point::new(0.0, -48.0),
+                time_us: 20 * MS,
+            },
+            SwipeEnd {
+                cancelled: false,
+                time_us: 20 * MS,
+            },
+        ];
+        inject(&mut f, quick);
+        assert_eq!(started(&f), starts, "a fifth of the way, {inertia:?}");
+    }
+}
+
 #[test]
 fn a_hold_and_a_pinch_act_at_their_end() {
     let mut f = with("hold", SPAWN);

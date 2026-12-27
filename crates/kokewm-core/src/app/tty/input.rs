@@ -30,7 +30,7 @@ use crate::app::actions;
 use crate::app::deadline::DeadlineTimer;
 use crate::app::entry::LaunchErrorKind;
 use crate::app::input;
-use crate::app::input::report::DeviceReport;
+use crate::app::input::report::DeviceReports;
 use crate::app::stop::Stop;
 use crate::backend::tty::color::ConnectorColors;
 use crate::backend::tty::input::LibinputSeat;
@@ -179,9 +179,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         devices.follow(&state.config().input, is_touched, seat.as_mut());
     }
 
-    /// The seat's devices and their settings.
-    pub(super) fn device_reports(&self) -> Vec<DeviceReport> {
-        self.input.devices.reports()
+    /// The first `most` of the seat's devices and their settings.
+    pub(super) fn device_reports(&self, most: usize) -> DeviceReports {
+        self.input.devices.reports(most)
     }
 
     /// The keyboards show the lock LEDs of the seat keyboard's state, if they changed.

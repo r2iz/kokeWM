@@ -4,6 +4,15 @@
 use crate::input::DeviceInfo;
 use crate::input::switch::Switch;
 
+/// The backend's input devices.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct DeviceReports {
+    /// As many as were asked for, in the order they were added.
+    pub(crate) first: Vec<DeviceReport>,
+    /// How many there are besides.
+    pub(crate) more: usize,
+}
+
 /// An input device, and the settings the backend asked it to take.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DeviceReport {

@@ -22,9 +22,45 @@ use crate::input::{DeviceInfo, DeviceKind};
 /// sets on them.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Validate)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
-#[cfg_attr(test, schemars(extend("not" = {"properties": {
-    "name": false, "vendor": false, "product": false, "kind": false
-}})))]
+#[cfg_attr(test, schemars(extend(
+    "not" = {"properties": {"name": false, "vendor": false, "product": false, "kind": false}},
+    // `DeviceRule::useless`.
+    "allOf" = [
+        {
+            "if": {"required": ["kind"], "properties": {"kind": {"const": "mouse"}}},
+            "then": {"properties": {
+                "touchpad": {"maxProperties": 0}, "tablet": {"maxProperties": 0},
+                "touch": {"maxProperties": 0}, "calibration": false
+            }}
+        },
+        {
+            "if": {"required": ["kind"], "properties": {"kind": {"enum": ["touchpad", "keyboard"]}}},
+            "then": {"properties": {
+                "tablet": {"maxProperties": 0}, "touch": {"maxProperties": 0}, "calibration": false
+            }}
+        },
+        {
+            "if": {"required": ["kind"], "properties": {"kind": {"const": "touchpad"}}},
+            "then": {"properties": {"pointer": {"propertyNames": {
+                "enum": ["accel_profile", "accel_speed", "natural_scroll"]
+            }}}}
+        },
+        {
+            "if": {"required": ["kind"], "properties": {"kind": {"const": "tablet"}}},
+            "then": {"properties": {
+                "pointer": {"maxProperties": 0}, "touchpad": {"maxProperties": 0},
+                "touch": {"maxProperties": 0}
+            }}
+        },
+        {
+            "if": {"required": ["kind"], "properties": {"kind": {"const": "touchscreen"}}},
+            "then": {"properties": {
+                "pointer": {"maxProperties": 0}, "touchpad": {"maxProperties": 0},
+                "tablet": {"maxProperties": 0}
+            }}
+        }
+    ]
+)))]
 #[serde(default, deny_unknown_fields)]
 #[garde(custom(DeviceRule::is_sound))]
 pub(crate) struct DeviceRule {
@@ -77,7 +113,7 @@ fn sound_calibration(calibration: &Calibration, _: &()) -> garde::Result {
         return Ok(());
     }
     Err(garde::Error::new(
-        "expected six numbers that map the device onto an area ([1, 0, 0, 0, 1, 0] changes nothing)",
+        "expected six numbers that leave some of the device on itself ([1, 0, 0, 0, 1, 0] changes nothing)",
     ))
 }
 
@@ -451,6 +487,10 @@ mod tests {
             ),
             (
                 "name = 'x'\ncalibration = [1, 0, nan, 0, 1, 0]",
+                &["input.device[1].calibration"],
+            ),
+            (
+                "name = 'x'\ncalibration = [1, 0, 1e30, 0, 1, 0]",
                 &["input.device[1].calibration"],
             ),
             (
