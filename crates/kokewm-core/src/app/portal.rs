@@ -36,6 +36,7 @@ use super::client::{ClientCaps, sandbox_of};
 use super::env_import::SessionKind;
 use super::global_shortcuts::ShortcutsQuery;
 use super::outputs::{OutputEntry, Outputs};
+use super::screencast::switchable;
 use crate::config::PortalConfig;
 use crate::output::configure::HeadIdentity;
 
@@ -380,12 +381,14 @@ impl State {
     }
 
     /// The windows as `Introspect.GetWindows` shows them: the toplevel list's (by its ids),
-    /// each at its size, with its sandbox's application id when its client is sandboxed.
+    /// each at its size, with its sandbox's application id when its client is sandboxed; and
+    /// after them the switchable share, if the portal's dialog offers it
+    /// (`app::screencast::switchable`: no window, and listed nowhere else).
     pub(crate) fn portal_windows(&self) -> Vec<WindowEntry> {
         let world = self.windows.world();
-        self.toplevel_list()
-            .list()
-            .iter()
+        let switchable = self.offers_switchable_share().then(switchable::entry);
+        let windows = self.toplevel_list().list().iter();
+        windows
             .map(|toplevel| {
                 let window = self.toplevel_list().window(toplevel.id);
                 let size = window
@@ -412,6 +415,7 @@ impl State {
                     share_height: share.1,
                 }
             })
+            .chain(switchable)
             .collect()
     }
 

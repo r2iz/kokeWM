@@ -207,12 +207,16 @@ impl PipeWire {
             generation_start: 0,
             retry: None,
             node: None,
+            streaming: false,
+            used: false,
+            withdrew: false,
         }));
         let buffers = spa_fill::listen(&stream, Rc::clone(&shared))
             .map_err(|e| StreamError::pipewire("follow a stream's buffers", e))?;
         let changes = stream
             .add_local_listener_with_user_data(Rc::clone(&shared))
             .state_changed(|stream, shared, _old, new| {
+                shared.borrow_mut().streaming = new == StreamState::Streaming;
                 let event = match new {
                     StreamState::Paused => {
                         let mut s = shared.borrow_mut();
@@ -300,6 +304,7 @@ impl std::fmt::Debug for VideoStream {
 impl VideoStream {
     /// What happened since the last call, the buffers the consumer gave back included.
     pub fn events(&mut self) -> Vec<StreamEvent> {
+        self.keep_from_a_paused_consumer();
         let mut shared = self.shared.borrow_mut();
         let freed = spa_fill::dequeue_all(&self.stream, &mut shared.table);
         for id in freed {
@@ -346,8 +351,49 @@ impl VideoStream {
         if !spa_fill::queue(&self.stream, &mut shared.table, id, &fill) {
             return Err(StreamError::NotFree(id.0));
         }
+        shared.used = true;
         self.seq += 1;
         Ok(seq)
+    }
+
+    /// Takes back the frames queued that the consumer has not got yet (it is paused, or
+    /// behind): it never sees them, and their buffers are free again
+    /// ([`StreamEvent::Free`] of the next [`Self::events`]). A paused consumer may negotiate
+    /// again instead ([`StreamEvent::FormatLost`]), its buffers made again; so may one that
+    /// turns out to have paused by now.
+    ///
+    /// # Errors
+    /// PipeWire cannot flush the stream (its node is gone).
+    pub fn take_back(&mut self) -> Result<(), StreamError> {
+        self.stream
+            .flush(false)
+            .map_err(|e| StreamError::pipewire("take back the frames queued", e))?;
+        {
+            let mut shared = self.shared.borrow_mut();
+            shared.withdrew |= std::mem::take(&mut shared.used);
+        }
+        self.keep_from_a_paused_consumer();
+        Ok(())
+    }
+
+    /// Has a consumer that is paused negotiate again, if frames were taken back while it was, or
+    /// just before it was heard to be. A cycle hands a frame over even to a paused consumer,
+    /// which gets it once it goes on, whether its buffer came back or not: no flush takes that
+    /// back, but the buffers are made again before. (A frame queued into one of now would reach
+    /// it as an empty new one.) The stream ends if PipeWire refuses.
+    fn keep_from_a_paused_consumer(&mut self) {
+        {
+            let mut shared = self.shared.borrow_mut();
+            if shared.streaming || !shared.withdrew {
+                return;
+            }
+            shared.retire_format();
+        }
+        if let Err(e) = self.renegotiate() {
+            let mut shared = self.shared.borrow_mut();
+            shared.withdrew = false;
+            shared.events.push(StreamEvent::Ended(e.to_string()));
+        }
     }
 
     /// Runs a graph cycle without a new frame, in which the buffers the consumer is done
@@ -383,6 +429,7 @@ impl VideoStream {
             let mut s = self.shared.borrow_mut();
             s.fixed = None;
             s.retry = None;
+            s.withdrew = false;
             format::enum_formats(&s.offer, s.allocator.makes_dmabufs())
         };
         let mut pods: Vec<&Pod> = params.iter().filter_map(|p| Pod::from_bytes(p)).collect();
@@ -416,6 +463,13 @@ pub(crate) struct Shared {
     generation_start: u64,
     retry: Option<Retry>,
     node: Option<u32>,
+    /// The consumer takes frames (it is there, and not paused).
+    streaming: bool,
+    /// A frame was queued since frames were last taken back.
+    used: bool,
+    /// Frames were taken back, and the consumer has not negotiated again since: one that
+    /// paused before may have been handed one of them.
+    withdrew: bool,
 }
 
 enum Rejection {
@@ -735,6 +789,9 @@ mod tests {
             generation_start: 0,
             retry: None,
             node: None,
+            streaming: false,
+            used: false,
+            withdrew: false,
         }
     }
 

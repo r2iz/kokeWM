@@ -198,7 +198,8 @@ impl Backend {
         reply.body().deserialize().expect("a session")
     }
 
-    /// The ids `Introspect.GetWindows` publishes the windows by.
+    /// The ids `Introspect.GetWindows` publishes the windows by (without the switchable
+    /// share, which is listed as one: ADR-051).
     fn windows(&self) -> Vec<u64> {
         let reply = self
             .conn
@@ -212,7 +213,7 @@ impl Backend {
             .unwrap_or_else(|e| panic!("{INTROSPECT}.GetWindows: {e}"));
         let windows: std::collections::HashMap<u64, Props> =
             reply.body().deserialize().expect("the windows");
-        windows.into_keys().collect()
+        windows.into_keys().filter(|id| *id != u64::MAX).collect()
     }
 
     /// A match of `session`'s `Closed` signal, made before what closes it.

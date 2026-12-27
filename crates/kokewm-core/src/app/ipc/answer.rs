@@ -24,6 +24,7 @@ use koke_timing::{Early, FlickerPolicyMode, Start};
 
 use super::blur_status::{BlurStatus, output_blur};
 use super::decorations::{self, Mapped, ShowsDecorations};
+use super::share;
 use super::shell;
 use crate::app::State;
 use crate::app::census_keys::{CAPTURE_OFFSCREENS, CAPTURE_REDACTED_SCENES};
@@ -220,6 +221,10 @@ pub(crate) fn answer(target: &mut impl IpcTarget, request: Request) -> Response 
         } => shell::toplevel_request(target.state_mut(), &id, |state, id| {
             state.send_window(id, workspace.map(GroupId), output.as_deref())
         }),
+        Request::ShareWindow { id } => share::window(target.state_mut(), &id),
+        Request::ShareOutput { output } => share::output(target.state_mut(), output.as_deref()),
+        Request::ShareNothing => share::nothing(target.state_mut()),
+        Request::ShareStatus => Response::ok(&share::status(target.state_mut())),
         Request::SessionExit => shell::session_exit(target),
         Request::WorkspaceList => Response::ok(&shell::workspace_list(target.state_mut())),
         Request::WorkspaceActivate { id } => shell::workspace_activate(target.state_mut(), id),

@@ -1304,6 +1304,21 @@ fn the_capture_indicator_is_a_badge_unless_turned_off() {
     );
 }
 
+/// `[capture] switchable_share` (ADR-051): on unless turned off, beside the other keys.
+#[test]
+fn the_switchable_share_is_offered_unless_turned_off() {
+    assert!(Config::default().capture.switchable_share);
+    assert!(parse("").expect("a configuration").capture.switchable_share);
+    let config = parse("[capture]\nindicator = \"none\"\n").expect("a configuration");
+    assert!(config.capture.switchable_share);
+    let config = parse("[capture]\nswitchable_share = false\n").expect("a configuration");
+    assert!(!config.capture.switchable_share);
+    assert_eq!(
+        problem_paths("[capture]\nswitchable_share = \"no\"\n"),
+        BTreeSet::from(["capture.switchable_share".to_owned()])
+    );
+}
+
 /// `[capture] window_decoration` (judgment-log 144.3): `"frame"` (the default) or `"none"`,
 /// beside the other keys of the section; another value is a problem at its path, and a word
 /// that is not one names the words.

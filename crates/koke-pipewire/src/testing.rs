@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A consumer of a video stream for tests (m3-plan 6.2: the private PipeWire's reader): it
 //! takes the formats it is told, links itself to a producer's node (no session manager
-//! links nodes in a test's PipeWire) and records each frame it reads: its sequence number
+//! links nodes in a test's PipeWire) and records each frame it reads (a buffer marked as
+//! corrupted holds none, for it as for other consumers): its sequence number
 //! and time, its damage, transform and cursor metadata, its size, and what its pixels show
 //! (the first pixel and a sample of the frame on a grid) when its memory could be mapped
 //! (memfds, and dmabufs the producer says are mappable): which sampled pixels changed since
@@ -14,6 +15,7 @@ use std::rc::Rc;
 use pipewire::link::Link;
 use pipewire::properties::properties;
 use pipewire::spa::buffer::meta::{MetaCursor, MetaHeader, MetaVideoDamage, Metadata};
+use pipewire::spa::buffer::{ChunkFlags, Data};
 use pipewire::spa::param::ParamType;
 use pipewire::spa::pod::Pod;
 use pipewire::spa::sys as spa_sys;
@@ -186,6 +188,10 @@ impl Reader {
             })
             .process(|stream, seen| {
                 while let Some(mut buffer) = stream.dequeue_buffer() {
+                    let marked = |data: &Data| data.chunk().flags().contains(ChunkFlags::CORRUPTED);
+                    if buffer.datas_mut().iter().any(marked) {
+                        continue;
+                    }
                     let header = buffer.find_meta::<MetaHeader>();
                     let seq = header.map(MetaHeader::seq);
                     let pts_ns = header.map(MetaHeader::pts);
@@ -282,6 +288,16 @@ impl Reader {
             .map_err(|e| StreamError::pipewire("link a reader", e))?;
         self.link = Some(link);
         Ok(())
+    }
+
+    /// Pauses the reader (it takes no frame), or lets it go on.
+    ///
+    /// # Errors
+    /// PipeWire refused it.
+    pub fn set_active(&self, active: bool) -> Result<(), StreamError> {
+        self.stream
+            .set_active(active)
+            .map_err(|e| StreamError::pipewire("pause a reader", e))
     }
 
     /// The frames read since the last call.

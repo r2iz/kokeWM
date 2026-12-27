@@ -51,8 +51,8 @@ use crate::capture::{
     BufferRing, CapturedFrame, CursorMode, FrameSink, Lease, SinkError, SinkId, SinkRequest,
 };
 use crate::output::capture::{
-    CaptureDest, CaptureDrawn, CaptureEncode, CaptureImageKey, CaptureOutcome, CaptureReceipt,
-    CaptureTone, MemfdDest, Receipt, capture_ticket,
+    CaptureDelivery, CaptureDest, CaptureDrawn, CaptureEncode, CaptureImageKey, CaptureOutcome,
+    CaptureReceipt, CaptureTone, MemfdDest, Receipt, capture_ticket,
 };
 
 /// The buffers of a stream at most (ADR-010 decision 11; koke-pipewire asks for four).
@@ -121,6 +121,8 @@ pub(super) struct CastSink {
     image: CaptureImageKey,
     /// What the stream's last frame showed.
     last: Option<crate::capture::ScenePoint>,
+    /// When the first frame of what the source shows now was queued.
+    shown_since: Option<MonoTime>,
     /// The tone of the stream's last frame (`None`: its source showed SDR only).
     last_tone: Option<CaptureTone>,
     /// The frames queued to the stream.
@@ -141,6 +143,8 @@ pub(super) struct CastSink {
     next: Option<(Lease, CastTarget, CursorMode)>,
     riding: Option<Riding>,
     drawn: VecDeque<Drawn>,
+    /// Frames withdrawn while the GPU was, or is to be, drawing them.
+    withdrawn: Vec<Withdrawn>,
     /// The cursor told beside the frames (cursor mode "metadata").
     pointer: Option<CastCursor>,
     /// Where the cursor's hotspot is now, in the source's pixels (`None`: off the source).
@@ -196,6 +200,38 @@ struct Drawn {
     transform: u32,
 }
 
+/// A frame that is not to be queued, whose dmabuf the GPU may draw it into yet. Nothing orders
+/// two draws into one dmabuf, so the next into it waits for this one.
+struct Withdrawn {
+    buffer: BufferId,
+    draw: Draw,
+}
+
+/// How far the draw of a frame has come.
+enum Draw {
+    /// The renderer has not answered.
+    Asked(CaptureReceipt),
+    /// The GPU works on it, or has.
+    Submitted(Box<dyn CaptureDelivery>),
+}
+
+impl Draw {
+    /// Whether nothing of it is to come any more.
+    fn is_over(&mut self) -> bool {
+        match self {
+            Self::Asked(receipt) => match receipt.take() {
+                Receipt::Waiting => false,
+                Receipt::Answered(CaptureOutcome::Drawn(drawn)) => {
+                    *self = Self::Submitted(drawn.delivery);
+                    self.is_over()
+                }
+                Receipt::Answered(_) | Receipt::Dropped => true,
+            },
+            Self::Submitted(delivery) => delivery.poll().is_ready(),
+        }
+    }
+}
+
 /// What a sink's stream told it that the app acts on.
 #[derive(Debug, PartialEq)]
 pub(super) enum CastNews {
@@ -230,6 +266,8 @@ pub(super) struct Followed {
     pub(super) unchanged: bool,
     /// The riding frame was not drawn: it rides again.
     pub(super) again: bool,
+    /// A withdrawn frame's buffer is free now: a frame that was missed can be drawn.
+    pub(super) freed: bool,
     /// Frames queued to the consumer.
     pub(super) queued: usize,
 }
@@ -259,6 +297,7 @@ impl CastSink {
             fresh: VecDeque::new(),
             image: CaptureImageKey::new(),
             last: None,
+            shown_since: None,
             last_tone: None,
             queued: 0,
             tone_switches: 0,
@@ -269,6 +308,7 @@ impl CastSink {
             next: None,
             riding: None,
             drawn: VecDeque::new(),
+            withdrawn: Vec::new(),
             pointer: (cursor == CursorMode::Metadata).then(|| CastCursor::new(RING)),
             place: None,
             hidden: false,
@@ -428,11 +468,13 @@ impl CastSink {
         self.format = None;
         self.riding = None;
         self.drawn.clear();
+        self.withdrawn.clear();
         self.buffers.clear();
         self.fresh.clear();
         self.reset_ring();
         self.image = CaptureImageKey::new();
         self.last = None;
+        self.shown_since = None;
         self.last_tone = None;
         self.forget_cursor_image();
     }
@@ -518,6 +560,7 @@ impl CastSink {
             self.riding = None;
         }
         self.drawn.retain(|d| d.buffer != id);
+        self.withdrawn.retain(|w| w.buffer != id);
         if self.slots.iter().any(|(b, _)| *b == id) {
             self.reset_ring();
         }
@@ -534,6 +577,13 @@ impl CastSink {
                 self.fresh.push_back(target.buffer);
             }
         }
+    }
+
+    /// Whether a frame was asked for that the consumer has not got: it rides, or is drawn and
+    /// not queued.
+    #[cfg(all(test, feature = "gpu-tests"))]
+    pub(super) fn has_a_frame_on_its_way(&self) -> bool {
+        self.riding.is_some() || !self.drawn.is_empty()
     }
 
     /// Picks a free buffer for a frame `force`d or drawn only on a change, of the device
@@ -626,7 +676,10 @@ impl CastSink {
     /// Takes the renderer's answer and queues the frames whose GPU work completed, at
     /// `now`.
     pub(super) fn follow(&mut self, now: MonoTime) -> Followed {
-        let mut followed = Followed::default();
+        let mut followed = Followed {
+            freed: self.free_withdrawn(),
+            ..Followed::default()
+        };
         // The cursor's image first: a frame queued now carries one read back now.
         if let Some(pointer) = &mut self.pointer {
             followed.again |= pointer.follow();
@@ -686,7 +739,10 @@ impl CastSink {
                         presented: first.at,
                     };
                     match self.deliver(captured) {
-                        Ok(()) => followed.queued += 1,
+                        Ok(()) => {
+                            followed.queued += 1;
+                            self.shown_since.get_or_insert(now);
+                        }
                         Err(e) => tracing::debug!(%e, "a cast's frame was not queued"),
                     }
                 }
@@ -715,11 +771,15 @@ impl CastSink {
             self.fresh.push_back(drawn.buffer);
             ended = true;
         }
+        for withdrawn in std::mem::take(&mut self.withdrawn) {
+            self.fresh.push_back(withdrawn.buffer);
+        }
         self.reset_ring();
         for buffer in &mut self.buffers {
             buffer.shows = None;
         }
         self.last = None;
+        self.shown_since = None;
         if let Some(pointer) = &mut self.pointer {
             pointer.device_lost();
         }
@@ -730,19 +790,67 @@ impl CastSink {
     }
 
     /// What its source showed until now is not to be seen any more: the frames that ride or
-    /// are drawn are not queued, and neither is a cursor's image asked for before; their
-    /// buffers are free again and drawn whole. What the consumer holds already stays its own.
+    /// are drawn are not queued, those queued that the consumer has not got yet are taken back
+    /// (their buffers are free once the stream is followed, a dmabuf not before the GPU is done
+    /// with it), and a cursor's image asked for before is not told. Every buffer is drawn whole from now on. What the consumer got stays
+    /// its own.
     pub(super) fn withdraw(&mut self) {
-        let riding = self.riding.take().map(|r| (r.lease, r.buffer));
-        let drawn = std::mem::take(&mut self.drawn);
-        for (lease, buffer) in riding
-            .into_iter()
-            .chain(drawn.into_iter().map(|d| (d.lease, d.buffer)))
-        {
-            self.ring.returned(lease, None);
-            self.forget(buffer);
+        let riding = (self.riding.take()).map(|r| (r.buffer, Draw::Asked(r.receipt)));
+        let drawn = std::mem::take(&mut self.drawn).into_iter();
+        let drawn = drawn.map(|d| (d.buffer, Draw::Submitted(d.drawn.delivery)));
+        for (buffer, draw) in riding.into_iter().chain(drawn) {
+            let mut dmabufs =
+                (self.buffers.iter()).filter(|b| matches!(b.dest, CaptureDest::Dmabuf(_)));
+            if dmabufs.any(|b| b.id == buffer) {
+                self.withdrawn.push(Withdrawn { buffer, draw });
+            } else {
+                // The GPU never writes a memfd: its delivery would.
+                self.freed(buffer);
+            }
         }
+        self.free_withdrawn();
+        if let Err(e) = self.stream.take_back() {
+            tracing::warn!(%e, "a cast's consumer may still get a frame of before");
+        }
+        for buffer in &mut self.buffers {
+            buffer.shows = None;
+        }
+        self.last = None;
+        self.shown_since = None;
         self.forget_cursor_image();
+    }
+
+    /// The buffers of the withdrawn frames whose draws are over are free again. Returns whether
+    /// there is one.
+    fn free_withdrawn(&mut self) -> bool {
+        let over: Vec<BufferId> = (self.withdrawn.extract_if(.., |w| w.draw.is_over()))
+            .map(|w| w.buffer)
+            .collect();
+        for &buffer in &over {
+            self.freed(buffer);
+        }
+        !over.is_empty()
+    }
+
+    /// Its source is another from now on, whose frames show the cursor as `cursor` (a sink
+    /// that tells the cursor goes on telling it). Nothing of the former one reaches the
+    /// consumer any more ([`Self::withdraw`]).
+    pub(super) fn switch_source(&mut self, cursor: CursorMode) {
+        debug_assert_eq!(cursor == CursorMode::Metadata, self.pointer.is_some());
+        self.withdraw();
+        self.cursor = cursor;
+        self.embedding = false;
+    }
+
+    /// Since when the consumer is given frames of what the source shows now
+    /// ([`Self::switch_source`]); `None` before the first.
+    pub(super) fn shown_since(&self) -> Option<MonoTime> {
+        self.shown_since
+    }
+
+    /// Whether the consumer has a format that an SDR frame can be drawn in.
+    pub(super) fn takes_sdr(&self) -> bool {
+        self.format.is_some() && !self.hdr()
     }
 
     /// What the buffer `id` shows is unknown.

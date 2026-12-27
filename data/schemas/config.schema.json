@@ -413,6 +413,11 @@
             }
           ]
         },
+        "switchable_share": {
+          "description": "List a share whose contents can be switched while it runs among the windows of the\nportal's dialog.",
+          "type": "boolean",
+          "default": true
+        },
         "window_decoration": {
           "description": "What a share of a window shows around it.",
           "allOf": [
@@ -1005,7 +1010,10 @@
         "wrot-reset",
         "wrot-reset-one",
         "annotate-clear",
-        "fisheye-toggle"
+        "fisheye-toggle",
+        "share-focused-window",
+        "share-focused-output",
+        "share-nothing"
       ]
     },
     "OpenEffect": {

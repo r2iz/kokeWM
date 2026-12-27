@@ -46,6 +46,7 @@ mod shares;
 mod shots;
 mod small_protocols;
 mod starts;
+mod switched;
 mod text_shadows;
 
 /// The most loop iterations any wait may take.

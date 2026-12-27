@@ -250,6 +250,19 @@ pub(crate) enum Action {
     /// Wayfire's fisheye toggle (m4-plan E17): the lens goes on the output under the
     /// pointer, or comes off.
     ToggleFisheye,
+    /// What the switchable shares show (`app::screencast::switchable`; ADR-051).
+    Share(Shared),
+}
+
+/// What a binding turns the switchable shares to.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Shared {
+    /// The window with the focus.
+    FocusedWindow,
+    /// Its output.
+    FocusedOutput,
+    /// Black.
+    Nothing,
 }
 
 /// A modifier a binding may hold.

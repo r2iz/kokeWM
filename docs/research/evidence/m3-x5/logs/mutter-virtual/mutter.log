@@ -1,0 +1,2 @@
+(mutter:<pid>): mutter-WARNING **: <time>: Failed to retrieve locale properties: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.freedesktop.locale1 was not provided by any .service files
+(mutter:<pid>): libmutter-WARNING **: <time>: There is no colord server available

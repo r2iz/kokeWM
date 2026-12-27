@@ -914,6 +914,7 @@ fn run_opening(state: &mut State, action: Action, key: Option<ModeKey>) {
         Action::Straighten { all } => state.straighten(all),
         Action::ClearAnnotations => state.clear_annotations(),
         Action::ToggleFisheye => state.toggle_fisheye(),
+        Action::Share(shared) => state.share_on_a_binding(shared),
         Action::Emergency(EmergencyAction::TogglePolicyFallback) => {
             state.toggle_policy_fallback();
         }

@@ -75,7 +75,7 @@ RemoteDesktop と InputCapture は [ADR-042](0042-remote-desktop-and-input-captu
 
 ### 9. Introspect のウィンドウ一覧はポータルバックエンドに限定する
 
-`org.gnome.Shell.Introspect` を `/org/gnome/Shell/Introspect` に公開する。`GetWindows() → a{ta{sv}}` は `wm::export` と同じ一覧を `ExportId` で返す。`RecordWindow` もこの ID を受け取る。
+`org.gnome.Shell.Introspect` を `/org/gnome/Shell/Introspect` に公開する。`GetWindows() → a{ta{sv}}` は `wm::export` と同じ一覧を `ExportId` で返す。`RecordWindow` もこの ID を受け取る。2026-12-27 からは、最後にウィンドウではない項目「切り替えられる対象」を 1 つ足す（[ADR-051](0051-switchable-shares-and-virtual-monitors.md) の決定 1）。
 
 各項目には `app-id` `title` `client-type` `is-hidden` `has-focus`、枠の論理サイズ `width` `height` を含める。X のウィンドウも satellite 経由なので `client-type` は 0。最小化中やポリシーが非表示にしたものは `is-hidden` とする。`sandboxed-app-id` は security-context のクライアントが空でない ID を申告した場合のみ付ける。変更時は `WindowsChanged()` を送る。
 
@@ -145,7 +145,7 @@ KMS が点灯を拒否した出力については消灯理由を保持し、次�
 
 `RecordMonitor(s connector, a{sv})` と `RecordWindow(a{sv})` は `/org/gnome/Mutter/ScreenCast/Stream/u<n>` を返す。未知のコネクタや `window-id`、不正な `cursor-mode` は `InvalidArgs`。カーソルの指定は 0 が非表示（デフォルト）、1 が埋め込み、2 がメタデータで、ポータル側の 1、2、4 に対応する。
 
-`Parameters` はモニタなら論理座標の `position` と `size`、および `output-name` `mapping-id`（ADR-042）を含む。ウィンドウなら記録要求時の `share_width` と `share_height` を `size` に使う。`[capture] window_decoration = "frame"` では装飾込み、`"none"` ではウィンドウのジオメトリに従う。後のバッファ交渉で値を更新しない。
+`Parameters` はモニタなら論理座標の `position` と `size`、および `output-name` `mapping-id`（ADR-042）を含む。ウィンドウなら記録要求時の `share_width` と `share_height` を `size` に使う。`[capture] window_decoration = "frame"` では装飾込み、`"none"` ではウィンドウのジオメトリに従う。後のバッファ交渉で値を更新しない。「切り替えられる対象」の `size` は `(1280, 720)` である。
 
 `Start()` はストリーム登録後に 1 回だけ許可する。各 `start_cast` の応答を待ち、`PipeWireStreamAdded(u)` を送ってから戻る。1 件でも失敗した場合は、タイムアウト後に開始する可能性のあるものにも `stop_cast` を送り、セッションを閉じる。
 

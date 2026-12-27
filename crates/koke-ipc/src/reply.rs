@@ -130,6 +130,26 @@ pub struct Workspace {
     pub active: bool,
 }
 
+/// The payload of [`Request::ShareStatus`](crate::Request::ShareStatus): what each switchable
+/// share that runs shows, the oldest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitchableShares {
+    /// The shares.
+    pub shares: Vec<SwitchableShare>,
+}
+
+/// What a switchable share shows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwitchableShare {
+    /// Black.
+    Nothing,
+    /// The window of this identifier.
+    Window(String),
+    /// The output of this connector name.
+    Output(String),
+}
+
 /// The payload of [`Request::Outputs`](crate::Request::Outputs): the outputs that show
 /// windows, in the order kokeWM added them, and those that mirror another one instead.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2280,6 +2300,19 @@ mod tests {
             {"id": 13, "name": "13", "output": null, "coordinates": null, "active": false}]});
         assert_eq!(serde_json::to_value(&workspaces).unwrap(), value);
         assert_eq!(decode::<super::Workspaces>(value).unwrap(), workspaces);
+    }
+
+    /// ADR-051: what each switchable share shows.
+    #[test]
+    fn switchable_shares_have_their_documented_json() {
+        use super::SwitchableShare::{Nothing, Output, Window};
+
+        let shares = super::SwitchableShares {
+            shares: vec![Nothing, Window("6e3f".into()), Output("DP-2".into())],
+        };
+        let value = json!({"shares": ["nothing", {"window": "6e3f"}, {"output": "DP-2"}]});
+        assert_eq!(serde_json::to_value(&shares).unwrap(), value);
+        assert_eq!(decode::<super::SwitchableShares>(value).unwrap(), shares);
     }
 
     /// m3-plan C4: the capture sessions with what they capture, who (the client's pid and

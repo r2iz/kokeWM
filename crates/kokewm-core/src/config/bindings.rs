@@ -13,7 +13,9 @@ use garde::Validate;
 use serde::Deserialize;
 
 use super::{Problem, validate_section};
-use crate::input::binding::{Action, BindingFlags, BindingSpec, EmergencyAction, ModKey, Tier};
+use crate::input::binding::{
+    Action, BindingFlags, BindingSpec, EmergencyAction, ModKey, Shared, Tier,
+};
 use crate::input::table::{BindingRefused, BindingTable};
 
 /// The highest VT a binding may switch to (the kernel's MAX_NR_CONSOLES).
@@ -86,6 +88,8 @@ pub(crate) enum BindingAction {
     ClearAnnotations,
     /// Wayfire's fisheye toggle: the lens goes on the output under the pointer, or off.
     ToggleFisheye,
+    /// The switchable shares show this from now on (ADR-051).
+    Share(Shared),
 }
 
 impl BindingAction {
@@ -107,6 +111,7 @@ impl BindingAction {
             Self::Straighten { all } => Action::Straighten { all: *all },
             Self::ClearAnnotations => Action::ClearAnnotations,
             Self::ToggleFisheye => Action::ToggleFisheye,
+            Self::Share(shared) => Action::Share(*shared),
         }
     }
 }
@@ -360,6 +365,9 @@ enum NamedAction {
     WrotResetOne,
     AnnotateClear,
     FisheyeToggle,
+    ShareFocusedWindow,
+    ShareFocusedOutput,
+    ShareNothing,
 }
 
 impl From<NamedAction> for BindingAction {
@@ -376,6 +384,9 @@ impl From<NamedAction> for BindingAction {
             NamedAction::WrotResetOne => Self::Straighten { all: false },
             NamedAction::AnnotateClear => Self::ClearAnnotations,
             NamedAction::FisheyeToggle => Self::ToggleFisheye,
+            NamedAction::ShareFocusedWindow => Self::Share(Shared::FocusedWindow),
+            NamedAction::ShareFocusedOutput => Self::Share(Shared::FocusedOutput),
+            NamedAction::ShareNothing => Self::Share(Shared::Nothing),
         }
     }
 }

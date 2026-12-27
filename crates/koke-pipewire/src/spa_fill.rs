@@ -149,15 +149,17 @@ fn spa_buffer_of(
 }
 
 /// Gives the buffer `raw` (just added) the planes of `memory`, each of `plane_size` bytes.
-/// A LINEAR dmabuf is said to be mappable (a consumer may read it as a memfd). False
-/// (nothing written) if the buffer has fewer data than `memory` has planes.
+/// A LINEAR dmabuf is said to be mappable (a consumer may read it as a memfd). It is marked as
+/// no frame until one is queued in it: a consumer that was given a buffer of the format before
+/// may read this one in its place. False (nothing written) if the buffer has fewer data than
+/// `memory` has planes.
 fn give_memory(raw: NonNull<pw_sys::pw_buffer>, memory: &BufferMemory, plane_size: u32) -> bool {
     let data_type = match memory.memory {
         Memory::Dmabuf { .. } => spa_sys::SPA_DATA_DmaBuf,
         Memory::Memfd => spa_sys::SPA_DATA_MemFd,
     };
     let flags = data_flags(memory.memory);
-    let Some((_, buffer)) = spa_buffer_of(raw) else {
+    let Some((buffer_ptr, buffer)) = spa_buffer_of(raw) else {
         return false;
     };
     let datas = buffer.datas;
@@ -180,7 +182,26 @@ fn give_memory(raw: NonNull<pw_sys::pw_buffer>, memory: &BufferMemory, plane_siz
         // The descriptor written stays open in the stream's `BufferTable` until the buffer's
         // `remove_buffer` event, as long as PipeWire may use it.
         unsafe { place.write(data) };
+        if !data.chunk.is_null() {
+            let empty = spa_sys::spa_chunk {
+                offset: 0,
+                size: 0,
+                stride: 0,
+                flags: spa_sys::SPA_CHUNK_FLAG_CORRUPTED.cast_signed(),
+            };
+            // SAFETY: the data's non-null `chunk`, PipeWire's, of a buffer in its `add_buffer`
+            // event, which only the producer writes. Written whole.
+            unsafe { data.chunk.write(empty) };
+        }
     }
+    let header = spa_sys::spa_meta_header {
+        flags: spa_sys::SPA_META_HEADER_FLAG_CORRUPTED,
+        offset: 0,
+        pts: 0,
+        dts_offset: 0,
+        seq: 0,
+    };
+    write_header(buffer_ptr, header);
     true
 }
 
@@ -261,28 +282,14 @@ pub(crate) fn queue(
         // buffer writes before queueing it (the consumer reads it after). Written whole.
         unsafe { data.chunk.write(chunk) };
     }
-    let header_size = std::mem::size_of::<spa_sys::spa_meta_header>();
-    // SAFETY: `buffer_ptr` is the live `spa_buffer` of `raw`; SPA's lookup walks its metas
-    // and returns the data of one of at least `header_size` bytes, or null.
-    let header = unsafe {
-        spa_sys::spa_buffer_find_meta_data(buffer_ptr, spa_sys::SPA_META_Header, header_size)
+    let header = spa_sys::spa_meta_header {
+        flags: 0,
+        offset: 0,
+        pts: fill.pts,
+        dts_offset: 0,
+        seq: fill.seq,
     };
-    if !header.is_null() {
-        let value = spa_sys::spa_meta_header {
-            flags: 0,
-            offset: 0,
-            pts: fill.pts,
-            dts_offset: 0,
-            seq: fill.seq,
-        };
-        // SAFETY: a header meta of at least its size (the lookup's guarantee), in the
-        // buffer's metadata, which the producer of a dequeued buffer writes. Written whole.
-        unsafe {
-            header
-                .cast::<spa_sys::spa_meta_header>()
-                .write_unaligned(value)
-        };
-    }
+    write_header(buffer_ptr, header);
     let transform_size = std::mem::size_of::<spa_sys::spa_meta_videotransform>();
     // SAFETY: as the header's lookup.
     let transform = unsafe {
@@ -312,6 +319,25 @@ pub(crate) fn queue(
     unsafe { stream.queue_raw_buffer(raw.as_ptr()) };
     trigger(stream);
     true
+}
+
+/// Writes `header` into the header meta of `buffer` (the live `spa_buffer` of a buffer just
+/// added, or dequeued), if it has one.
+fn write_header(buffer: *mut spa_sys::spa_buffer, header: spa_sys::spa_meta_header) {
+    let size = std::mem::size_of::<spa_sys::spa_meta_header>();
+    // SAFETY: `buffer` is a live `spa_buffer` (the caller's); SPA's lookup walks its metas and
+    // returns the data of one of at least `size` bytes, or null.
+    let meta =
+        unsafe { spa_sys::spa_buffer_find_meta_data(buffer, spa_sys::SPA_META_Header, size) };
+    if meta.is_null() {
+        return;
+    }
+    // SAFETY: a header meta of at least its size (the lookup's guarantee), in the buffer's
+    // metadata, which its producer writes before it queues the buffer. Written whole.
+    unsafe {
+        meta.cast::<spa_sys::spa_meta_header>()
+            .write_unaligned(header)
+    };
 }
 
 /// Writes `damage` into the damage meta of `buffer` (a dequeued buffer's live

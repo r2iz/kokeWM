@@ -23,12 +23,12 @@ fn black(pixels: &[u8]) -> usize {
 }
 
 /// `client` locks the session, and every output shows the lock.
-fn lock(s: &mut Session, client: &mut TestClient) {
+pub(super) fn lock(s: &mut Session, client: &mut TestClient) {
     client.lock_session().expect("a lock");
     s.until(client, "the session is locked", |_, c| c.is_locked());
 }
 
-fn unlock(s: &mut Session, client: &mut TestClient) {
+pub(super) fn unlock(s: &mut Session, client: &mut TestClient) {
     client.unlock_session().expect("an unlock");
     s.until(client, "the session is unlocked", |s, _| {
         !s.app.runtime.state().session_locked()

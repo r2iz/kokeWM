@@ -4,8 +4,9 @@ m3-plan 3 の 14、17、45、46、4.4 の Mutter 互換の節、2.4 の X5 の�
 
 - 版(`pacman -Q`。何も入れず、何も上げていない): xdg-desktop-portal 1.22.1、xdg-desktop-portal-gnome 50.0、mutter 50.5、gnome-shell 1:50.5、pipewire 1:1.6.9、dbus 1.16.2、sway 1:1.12、python-dbus 1.5.0、python-gobject 3.56.3。
 - 注(2026-10-21、CP-M5b-2 の統合。judgment-log 47.5 の J-2751): 2026-10-19 のシステムの更新で xdg-desktop-portal-gnome が 50.0 から 51.0 になり、`--tier full` の `fixture_xdp_gnome_contract` が落ちた。違いは `contract/contract-portal.txt` の 1 行だけ: xdg-desktop-portal が xdp-gnome の `org.freedesktop.impl.portal.Screenshot` の性質を `GetAll` で読むと、51.0 は `"AvailableTargets": 0` を足して返す(portal と xdp-gnome の間。kokeWM は持たない)。xdp-gnome が kokeWM の Mutter の面に頼むもの(`contract-calls.txt`)とアプリの見るもの(`contract-app.txt`)は変わらないので、記録のその行を 51.0 の形に改めた。前の記録は git の履歴にある。ほかの行と、この README の本文の「xdp-gnome 50」の記述は 50.0 の時のまま。
+- 追記(2026-12-27、[ADR-051](../../../adr/0051-switchable-shares-and-virtual-monitors.md)): xdg-desktop-portal 1.22.2、xdg-desktop-portal-gnome 51.0、mutter 51.2 で 2 つを記録した(下の「仮想モニターと、ウィンドウでない項目」)。
 - ここにあるもの: `x5.py`(場面の駆動)、`fake_mutter.py`(偽の Mutter)、`monitor.py`(バスの記録)、`collect.py`(ログを写して user のデータを外す)、`contract/`(契約の正解)、`logs/`(各場面の記録と、絞って消毒したログと、ダイアログの写真)。どれも自分で書いたもの。mutter と gnome-shell のファイルは写していない(下の「ライセンス」)。
-- 走らせ方: e2e の `crates/kokewm/tests/e2e/xdp_gnome.rs`。契約の `fixture_xdp_gnome_contract` は全部の段(`scripts/check-gpu.sh --tier full`)にある。X5 の記録の 4 つ(`fixture_x5_fake_mutter_variants`、`fixture_x5_restart`、`fixture_x5_real_mutter`、`fixture_x5_standard_services`)は ignored で段に入れていない(関門ではない)。1 つずつ `--run-ignored only` で回す。`X5_EXPLORE=1` で、ダイアログでキーを 1 つ打つごとに写真を撮る(手順を探したときの道具)。
+- 走らせ方: e2e の `crates/kokewm/tests/e2e/xdp_gnome.rs`。契約の `fixture_xdp_gnome_contract` は全部の段(`scripts/check-gpu.sh --tier full`)にある。X5 の記録の 6 つ(`fixture_x5_fake_mutter_variants`、`fixture_x5_restart`、`fixture_x5_real_mutter`、`fixture_x5_standard_services`、`fixture_xdp_gnome_virtual`、`fixture_x5_real_mutter_virtual`)は ignored で段に入れていない(関門ではない)。1 つずつ `--run-ignored only` で回す。`X5_EXPLORE=1` で、ダイアログでキーを 1 つ打つごとに写真を撮る(手順を探したときの道具)。
 
 ## 手順と隔離
 
@@ -93,6 +94,17 @@ ScreenCast の順(`CreateSession` から `Closed` まで)、引数(`{}`、`curso
 - `fixture_xdp_gnome_contract`(全部の段): 偽の Mutter(計画の面。`--no-shell`)に対して、ScreenCast(ダイアログ)、restore token の ScreenCast、許可した Screenshot、interactive の Screenshot(NotSupported)を回し、3 つの記録を `contract/` と比べる: `contract-calls.txt`(xdp-gnome と Mutter)、`contract-portal.txt`(xdg-desktop-portal と xdp-gnome)、`contract-app.txt`(アプリに見えるもの)。毎回変わるもの(unique name、時刻、PipeWire の node、uuid、Sandbox のパス)は消してある。今の形で 3 回続けて同じ記録になった(その前の形でも 3 回、消す前のパスと node のほかは同じ)。
 - xdg-desktop-portal、xdp-gnome、permission store の版が変わり、Mutter や Shell に頼むこと、portal と backend の間、アプリへの答えのどれかが変わると、この試験が差分つきで落ちる(決めること 10: そのとき P を止めて聞く)。正解を取り直すときは、`target/e2e-artifacts/fixture_xdp_gnome_contract/` の 3 つを読んでから写す。
 - P の項目(P2–P7)の `nested_xdp_gnome_contract`(6.1)は、偽の Mutter の代わりにネストの kokeWM を置き、同じ `contract-calls.txt` と比べる形にできる(この試験の `PortalSession` と `x5.py` の `contract` の場面を使い、`Fake` を kokeWM に替える)。
+
+## 仮想モニターと、ウィンドウでない項目(2026-12-27)
+
+xdg-desktop-portal 1.22.2、xdg-desktop-portal-gnome 51.0、mutter 51.2 での記録。`logs/virtual/` は偽の Mutter(`fixture_xdp_gnome_virtual`)、`logs/mutter-virtual/` は headless の本物の mutter(`fixture_x5_real_mutter_virtual`)。
+
+- **mutter 51.2 の `ScreenCast` の `Version` は 4 のまま**で、xdp-gnome 51 は 4 のときに `AvailableSourceTypes` 7(モニター、ウィンドウ、仮想)を出す。kokeWM が版を上げる必要はない。
+- 選択画面は、仮想を許したアプリ(`types` に 4)に「Virtual Monitor」を 1 つ出す。モニターも許すと、モニターの一覧の最後に並ぶ。**仮想だけを許すと、初めから選ばれている**(Shift+Tab、Space で共有)。
+- 共有を押すと `CreateSession({})`、Session の `GetAll`(性質なし)、**`Session.RecordVirtual({"cursor-mode": 1})` → `o`**、Stream の `GetAll`(**`Parameters` は空**)、`Session.Start()`、`PipeWireStreamAdded(u node)`。閉じると `Session.Stop()` と `Closed()`。モニターの場合と順は同じで、大きさも名前も渡らない。
+- 記憶した選択(restore token)の 2 回目は、選択画面なしで `CreateSession` から同じ順に `RecordVirtual` を呼ぶ。
+- アプリへの答えは `source_type` 4 と `id` だけで、`size` も `position` もない。
+- `GetWindows` に、ID が 2^64−1 で実在しないウィンドウの項目を足すと、選択画面の「Window」にほかのウィンドウと同じ形で並ぶ(`logs/virtual/shots/window-dialog.png`)。
 
 ## 道具の注意
 

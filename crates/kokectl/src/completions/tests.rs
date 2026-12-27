@@ -91,6 +91,16 @@ fn values_come_from_kokewm_and_words_from_the_table() {
         complete("debug ui "),
         ["0000002a.7", "0000002a.8", "--focused"]
     );
+    assert_eq!(
+        complete("share "),
+        ["window", "output", "none", "status"],
+        "what a switchable share shows"
+    );
+    assert_eq!(
+        complete("share output "),
+        ["DP-2", "HDMI-A-2", "--focused"],
+        "those that show the desktop"
+    );
     assert_eq!(complete("effects reset e"), ["expo"]);
     assert_eq!(
         complete("agent offer 5 --window 0000002a.7 "),

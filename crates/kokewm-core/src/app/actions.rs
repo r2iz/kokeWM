@@ -68,6 +68,9 @@ pub(crate) fn carry_out(action: Action, backend: &mut (impl BackendControl + Lau
         Action::ToggleFisheye => {
             tracing::warn!("the state puts the fisheye on, not the loop");
         }
+        Action::Share(_) => {
+            tracing::warn!("the state switches the shares, not the loop");
+        }
         Action::Policy(id) => {
             tracing::warn!(
                 ?id,

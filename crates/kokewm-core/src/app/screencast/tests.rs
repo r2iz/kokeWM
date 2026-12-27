@@ -6,7 +6,7 @@
 //! offscreen of its own) and what paces a cast window no output shows; the policy's cursor
 //! drawn into a metadata cast's frames (`embed`), and its picture as their cursor's image
 //! (`image`); a window cast's share of its window's Captured look (`captured`); what a locked
-//! session keeps from the casts (`locked`).
+//! session keeps from the casts (`locked`); a share the user switches (`switchable`).
 
 mod captured;
 mod embed;
@@ -14,6 +14,7 @@ mod hdr;
 mod hidden;
 mod image;
 mod locked;
+mod switchable;
 
 use std::thread;
 use std::time::Duration;
@@ -692,7 +693,8 @@ fn a_metadata_cast_tells_the_cursor_beside_frames_without_it() {
 
 /// The id `Introspect.GetWindows` publishes the fixture's only window by.
 fn published_window(fixture: &Fixture) -> u64 {
-    let windows = fixture.state().portal_windows();
+    let mut windows = fixture.state().portal_windows();
+    windows.retain(|w| w.id != crate::app::screencast::switchable::SWITCHABLE);
     assert_eq!(windows.len(), 1, "one window");
     windows[0].id
 }

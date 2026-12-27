@@ -18,6 +18,10 @@ pub(crate) trait CastStream {
     /// Hands the free buffer `id`, drawn into, to the consumer: the frame's sequence number.
     fn queue(&mut self, id: BufferId, meta: &FrameMeta) -> Result<u64, StreamError>;
 
+    /// Takes back the frames queued that the consumer has not got yet: it never sees them, and
+    /// their buffers are free (the next [`Self::events`] tell so).
+    fn take_back(&mut self) -> Result<(), StreamError>;
+
     /// Lets the buffers the consumer is done with come back (after a frame found none).
     fn recycle(&mut self);
 
@@ -35,6 +39,10 @@ impl CastStream for VideoStream {
 
     fn queue(&mut self, id: BufferId, meta: &FrameMeta) -> Result<u64, StreamError> {
         VideoStream::queue(self, id, meta)
+    }
+
+    fn take_back(&mut self) -> Result<(), StreamError> {
+        VideoStream::take_back(self)
     }
 
     fn recycle(&mut self) {

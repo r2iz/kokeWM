@@ -34,6 +34,7 @@ pub(crate) fn reply(request: &Request, payload: Value) -> Result<String, IpcErro
         Request::ShortcutsList => shortcuts::shortcuts(&reply::decode(payload)?),
         Request::ToplevelList => shell::toplevels(&reply::decode(payload)?),
         Request::WorkspaceList => shell::workspaces(&reply::decode(payload)?),
+        Request::ShareStatus => shell::shares(&reply::decode(payload)?),
         Request::EffectsStatus | Request::EffectsReset { .. } => effects(&reply::decode(payload)?),
         _ if payload.is_null() => String::new(),
         _ => format!("{payload}\n"),

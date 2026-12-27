@@ -12,6 +12,9 @@
 //! - `nested_xdp_gnome_window_cast` (CP-M3-2 F2-6): a window shared in the dialog is cast
 //!   through `RecordWindow`; its frames reach a consumer in sequence, showing the window's
 //!   new frames.
+//! - `nested_xdp_gnome_switchable_share` (ADR-051): the item of the switchable share, last in
+//!   the dialog's list of windows, casts black, then the window kokectl's request turns it to,
+//!   then black again, all in one stream.
 //! - `nested_xdp_gnome_contract`: the calls of X5's record, with its outcomes: a ScreenCast
 //!   through the dialog, again with its restore token and no dialog, a screenshot the
 //!   permission store allows, and an interactive one the user cancels on kokewm's pick
@@ -33,20 +36,22 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use koke_ipc::{Request, Response, reply};
+use koke_ipc::{Request, Response, WindowSelector, reply};
 use koke_pipewire::PipeWireRemote;
+use koke_pipewire::testing::ReadFrame;
+use kokewm_core::testkit::client::{ClientToplevel, ShmContents, TestClient};
 use kokewm_core::testkit::daemons::PrivatePipeWire;
-use kokewm_core::testkit::input_codes::{KEY_ESC, KEY_LEFTSHIFT, KEY_SPACE, KEY_TAB};
+use kokewm_core::testkit::input_codes::{KEY_DOWN, KEY_ESC, KEY_LEFTSHIFT, KEY_SPACE, KEY_TAB};
 use kokewm_core::testkit::sandbox::SandboxDir;
 use nix::sys::signal::Signal;
 use rustix::process::{PidfdFlags, pidfd_open, pidfd_send_signal};
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Str};
 
 use crate::artifacts::Artifacts;
-use crate::deadline::poll;
+use crate::deadline::{Deadline, poll};
 use crate::headless::ask;
 use crate::kokewm::{Kokewm, Launch, Sandboxed};
-use crate::screencast::{assert_no_gap, read_cast, stamp_of};
+use crate::screencast::{Read, assert_no_gap, read_cast, stamp_of};
 use crate::sway::{HeadlessSway, HostRenderer};
 use crate::xdp_gnome::portal_services;
 
@@ -137,6 +142,16 @@ impl GnomeSession {
             "256,256",
         ];
         Kokewm::start(self, artifacts, &args, launch)
+    }
+
+    /// Reads the cast on `node` for `length`, a consumer of memfds of `size` at first.
+    fn read(&self, node: u32, size: (u32, u32), length: Duration) -> thread::JoinHandle<Read> {
+        let config = (self.pipewire.env().into_iter())
+            .find(|(var, _)| *var == "PIPEWIRE_CONFIG_DIR")
+            .map(|(_, dir)| PathBuf::from(dir).join("client.conf"))
+            .expect("the clients' configuration");
+        let remote = PipeWireRemote::new(self.pipewire.remote()).expect("an absolute socket");
+        read_cast(remote, config, node, size, false, length)
     }
 
     fn address(&self) -> String {
@@ -780,15 +795,8 @@ fn nested_portal_restore_token() {
     let [(node, _)] = restored.streams[..] else {
         panic!("one stream");
     };
-    let client_config = session
-        .pipewire
-        .env()
-        .into_iter()
-        .find(|(var, _)| *var == "PIPEWIRE_CONFIG_DIR")
-        .map(|(_, dir)| PathBuf::from(dir).join("client.conf"))
-        .expect("the clients' configuration");
-    let remote = PipeWireRemote::new(session.pipewire.remote()).expect("an absolute socket");
-    let read = read_cast(remote, client_config, node, (1280, 720), false, READ)
+    let read = session
+        .read(node, (1280, 720), READ)
         .join()
         .expect("the reader");
     assert!(read.ended.is_none(), "the reader ended: {:?}", read.ended);
@@ -806,22 +814,26 @@ fn nested_portal_restore_token() {
 /// The portal's source types.
 const MONITOR: u32 = 1;
 const WINDOW: u32 = 2;
-/// The window `nested_xdp_gnome_window_cast` shares.
+/// The window the tests share.
 const SHARED_WINDOW: (i32, i32) = (320, 240);
+/// The size a switchable share starts with.
+const BLACK_AT_FIRST: (u32, u32) = (1280, 720);
+/// How long a switchable share shows each thing it is turned to.
+const STEP: Duration = Duration::from_secs(2);
 
-/// The user shares the only window in xdp-gnome's ScreenCast dialog of windows: the
+/// The user shares the row `row` (from 0) of xdp-gnome's ScreenCast dialog of windows: the
 /// dialog shows in kokewm with the keyboard's focus. The keys assume it opens as the
 /// monitor's does, with the focus on "Remember this selection", and that Share is
 /// insensitive until a window is selected: Tab moves the focus into the list of windows
-/// (its first row), Space selects and activates that row, two Shift+Tabs go back past
-/// "Remember this selection" to Share, and Space presses it.
+/// (its first row), Down to the next ones, Space selects and activates a row, Shift+Tab goes
+/// back row by row, then past "Remember this selection" to Share, and Space presses it.
 ///
 /// The keys are not recorded as the monitor's are (X5's README, "ダイアログ"); they pass
 /// the full tier. The first guess (Space, Shift+Tab, Space) made Start answer 1
 /// (cancelled) there. The likely cause, read from X5's screenshot of the monitor's dialog
 /// and not from this dialog, is that Space unticked "Remember this selection" and
 /// Shift+Tab skipped the insensitive Share to Cancel. The judgment log records both.
-fn share_window_in_dialog(session: &mut GnomeSession, kokewm: &Kokewm) {
+fn share_window_in_dialog(session: &mut GnomeSession, kokewm: &Kokewm, row: usize) {
     let focused = poll(TIMEOUT, POLL, || {
         toplevels(session, kokewm, true)
             .into_iter()
@@ -833,13 +845,12 @@ fn share_window_in_dialog(session: &mut GnomeSession, kokewm: &Kokewm) {
         toplevels(session, kokewm, false)
     );
     thread::sleep(Duration::from_secs(1));
-    for combo in [
-        &[KEY_TAB][..],
-        &[KEY_SPACE],
-        &[KEY_LEFTSHIFT, KEY_TAB],
-        &[KEY_LEFTSHIFT, KEY_TAB],
-        &[KEY_SPACE],
-    ] {
+    let mut combos: Vec<&[u32]> = vec![&[KEY_TAB]];
+    combos.extend(std::iter::repeat_n(&[KEY_DOWN][..], row));
+    combos.push(&[KEY_SPACE]);
+    combos.extend(std::iter::repeat_n(&[KEY_LEFTSHIFT, KEY_TAB][..], row + 2));
+    combos.push(&[KEY_SPACE]);
+    for combo in combos {
         session
             .sway
             .input()
@@ -849,16 +860,8 @@ fn share_window_in_dialog(session: &mut GnomeSession, kokewm: &Kokewm) {
     }
 }
 
-/// CP-M3-2 F2-6 (m3-plan P5 and P7): a window the user shares in xdp-gnome's dialog is cast
-/// through kokewm's `RecordWindow` (the id `GetWindows` published): Start gives one window
-/// stream of the window's size, and its frames reach a consumer in sequence, showing the
-/// window's new frames (it draws one at each frame callback).
-#[test]
-#[ignore = "full tier (the portal stack, xdp-gnome's dialog and a sway): scripts/check-gpu.sh --tier full"]
-fn nested_xdp_gnome_window_cast() {
-    let artifacts = Artifacts::new("nested_xdp_gnome_window_cast");
-    let mut session = GnomeSession::start(&artifacts);
-    let mut kokewm = session.start_kokewm(&artifacts);
+/// The window the tests share, white, mapped.
+fn shared_window(kokewm: &Kokewm) -> (TestClient, ClientToplevel) {
     let mut window = kokewm.connect();
     let toplevel = window.create_toplevel().expect("a toplevel");
     window
@@ -873,20 +876,32 @@ fn nested_xdp_gnome_window_cast() {
     assert!(configured.is_some(), "the window is not configured");
     let (width, height) = SHARED_WINDOW;
     window
-        .ack_configure_and_attach_shm(
-            toplevel,
-            kokewm_core::testkit::client::ShmContents::White { width, height },
-        )
+        .ack_configure_and_attach_shm(toplevel, ShmContents::White { width, height })
         .expect("the window's buffer");
     window
         .roundtrip_blocking()
         .expect("the window's connection");
+    (window, toplevel)
+}
+
+/// CP-M3-2 F2-6 (m3-plan P5 and P7): a window the user shares in xdp-gnome's dialog is cast
+/// through kokewm's `RecordWindow` (the id `GetWindows` published): Start gives one window
+/// stream of the window's size, and its frames reach a consumer in sequence, showing the
+/// window's new frames (it draws one at each frame callback).
+#[test]
+#[ignore = "full tier (the portal stack, xdp-gnome's dialog and a sway): scripts/check-gpu.sh --tier full"]
+fn nested_xdp_gnome_window_cast() {
+    let artifacts = Artifacts::new("nested_xdp_gnome_window_cast");
+    let mut session = GnomeSession::start(&artifacts);
+    let mut kokewm = session.start_kokewm(&artifacts);
+    let (mut window, toplevel) = shared_window(&kokewm);
+    let (width, height) = SHARED_WINDOW;
 
     let mut app = App::connect(&session.address());
     wait_for_name(&app.conn, MUTTER_SCREEN_CAST, true);
     session.activate(&app.conn, &kokewm);
     let cast = app.screencast_of("window-cast", WINDOW, None, || {
-        share_window_in_dialog(&mut session, &kokewm);
+        share_window_in_dialog(&mut session, &kokewm, 0);
     });
     let [(node, ref props)] = cast.streams[..] else {
         panic!("one stream: {:?}", cast.streams);
@@ -897,16 +912,8 @@ fn nested_xdp_gnome_window_cast() {
         "a window"
     );
 
-    let client_config = session
-        .pipewire
-        .env()
-        .into_iter()
-        .find(|(var, _)| *var == "PIPEWIRE_CONFIG_DIR")
-        .map(|(_, dir)| PathBuf::from(dir).join("client.conf"))
-        .expect("the clients' configuration");
-    let remote = PipeWireRemote::new(session.pipewire.remote()).expect("an absolute socket");
     let size = (width.unsigned_abs(), height.unsigned_abs());
-    let reader = read_cast(remote, client_config, node, size, false, READ);
+    let reader = session.read(node, size, READ);
     // The window draws a new frame at each frame callback, its number in its first pixel.
     let mut drawn = 0u32;
     let mut done = window.frames_done(toplevel);
@@ -937,6 +944,103 @@ fn nested_xdp_gnome_window_cast() {
         "the frames show the window's new frames"
     );
     app.close("window-cast", &cast);
+
+    drop(app);
+    drop(window);
+    kokewm.signal(Signal::SIGTERM);
+    kokewm.expect_exit(0, EXIT_TIMEOUT);
+    let failures = kokewm.exit_check_failures();
+    assert!(failures.is_empty(), "failed exit checks: {failures:#?}");
+}
+
+/// ADR-051: the user picks the switchable share, the row after the one window's, in
+/// xdp-gnome's dialog; its one stream shows black, the window once a request turns it to
+/// that, and black again once turned to nothing. Of the window's frames none is seen before
+/// or after.
+#[test]
+fn nested_xdp_gnome_switchable_share() {
+    let artifacts = Artifacts::new("nested_xdp_gnome_switchable_share");
+    let mut session = GnomeSession::start(&artifacts);
+    let mut kokewm = session.start_kokewm(&artifacts);
+    let (mut window, toplevel) = shared_window(&kokewm);
+    let id = (toplevels(&session, &kokewm, false).into_iter())
+        .find(|t| t.app_id.is_empty())
+        .map(|t| t.id)
+        .expect("the window's identifier");
+    let black = u64::from(BLACK_AT_FIRST.0) * u64::from(BLACK_AT_FIRST.1) * 4;
+
+    let mut app = App::connect(&session.address());
+    wait_for_name(&app.conn, MUTTER_SCREEN_CAST, true);
+    session.activate(&app.conn, &kokewm);
+    let cast = app.screencast_of("switchable-share", WINDOW, None, || {
+        share_window_in_dialog(&mut session, &kokewm, 1);
+    });
+    let [(node, ref props)] = cast.streams[..] else {
+        panic!("one stream: {:?}", cast.streams);
+    };
+    assert_eq!(props.get("source_type").map(number), Some(WINDOW));
+    let shares = |session: &GnomeSession| {
+        let Response::Ok(payload) = ask(session, &kokewm, &Request::ShareStatus) else {
+            panic!("what the shares show");
+        };
+        let shares: reply::SwitchableShares = reply::decode(payload).expect("the shares");
+        shares.shares
+    };
+    assert_eq!(shares(&session), [reply::SwitchableShare::Nothing]);
+
+    let reader = session.read(node, BLACK_AT_FIRST, STEP * 3);
+    let deadline = |steps| Deadline::after(STEP * steps);
+    let (to_window, to_nothing) = (deadline(1), deadline(2));
+    let mut turn = [
+        (
+            to_window,
+            Request::ShareWindow {
+                id: WindowSelector::Id(id.clone()),
+            },
+        ),
+        (to_nothing, Request::ShareNothing),
+    ]
+    .into_iter()
+    .peekable();
+    // The window draws all the while, its number, from 1, in its first pixel.
+    let mut drawn = 1u32;
+    while !reader.is_finished() {
+        window
+            .roundtrip_blocking()
+            .expect("the window's connection");
+        window.stamp(toplevel, stamp_of(drawn)).expect("a frame");
+        drawn += 1;
+        if let Some((_, request)) = turn.next_if(|(at, _)| at.passed()) {
+            let answer = ask(&session, &kokewm, &request);
+            assert!(matches!(answer, Response::Ok(_)), "{request:?}: {answer:?}");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let read = reader.join().expect("the reader");
+    assert!(read.ended.is_none(), "the reader ended: {:?}", read.ended);
+    let (width, height) = SHARED_WINDOW;
+    let taken = read.format.map(|f| (f.width, f.height));
+    assert_eq!(taken, Some((width.unsigned_abs(), height.unsigned_abs())));
+
+    let shows_window = |frame: &ReadFrame| frame.first_pixel.is_some_and(|p| p[..3] != [0; 3]);
+    let frames = &read.frames;
+    let first = frames.iter().position(shows_window).expect("the window");
+    let last = frames.iter().rposition(shows_window).expect("the window");
+    assert!(
+        first > 0 && last + 1 < frames.len(),
+        "black before and after"
+    );
+    assert!(frames[..first].iter().all(|f| u64::from(f.size) == black));
+    let shown = &frames[first..=last];
+    assert!(
+        shown.iter().all(shows_window),
+        "the window alone in between"
+    );
+    assert!(shown.len() >= AT_LEAST, "{} of the window", shown.len());
+    let of_window = width.unsigned_abs() * height.unsigned_abs() * 4;
+    assert!(frames[first..].iter().all(|f| f.size == of_window));
+    assert_eq!(shares(&session), [reply::SwitchableShare::Nothing]);
+    app.close("switchable-share", &cast);
 
     drop(app);
     drop(window);

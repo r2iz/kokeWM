@@ -11,7 +11,7 @@
 //! `GetRunningApplications` is not offered: xdg-desktop-portal-gnome 50's ScreenCast and
 //! Screenshot do not call it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -45,12 +45,12 @@ impl IntrospectFace {
 
 #[zbus::interface(name = "org.gnome.Shell.Introspect")]
 impl IntrospectFace {
-    /// The windows, by id; the portal backend's only.
+    /// The windows, in the order of their ids; the portal backend's only.
     async fn get_windows(
         &self,
         #[zbus(connection)] conn: &Connection,
         #[zbus(header)] header: Header<'_>,
-    ) -> fdo::Result<HashMap<u64, Props>> {
+    ) -> fdo::Result<BTreeMap<u64, Props>> {
         require_portal_backend(conn, &header).await?;
         let windows = self
             .backend

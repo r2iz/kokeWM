@@ -86,7 +86,9 @@
 ## and tilt on the focused window), "wrot-reset" (reset both on all windows),
 ## "annotate-clear" (the output under the pointer shows no
 ## line Alt+Super and the left button drew), "fisheye-toggle" (a fisheye lens about the
-## pointer, on or off), or "none" to remove the default of its keys) or a table
+## pointer, on or off), "share-focused-window", "share-focused-output" and "share-nothing"
+## (what a switchable share shows: see [capture]), or "none" to remove the default of its
+## keys) or a table
 ## of one of spawn (a command's arguments, not a shell line), vt (a VT to switch to) and
 ## action, with the flags repeat, when_locked, when_inhibited and ime_key (all false by
 ## default). A binding of the same keys replaces the default. The defaults are:
@@ -282,10 +284,19 @@
 ##   from = "captures"
 ##   [[capture.hide]]
 ##   namespace = "notifications"
+## switchable_share: whether the portal's dialog lists "切り替えられる対象" among the windows.
+## A share of it starts black and shows what you switch it to while it runs, with
+## kokectl share (kokectl help share) or the bindings share-focused-window,
+## share-focused-output and share-nothing. For example:
+##   [bindings]
+##   "Mod+Shift+W" = "share-focused-window"
+##   "Mod+Shift+O" = "share-focused-output"
+##   "Mod+Shift+N" = "share-nothing"
 #[capture]
 #indicator = "badge"
 #policy_cursor = "theme"
 #window_decoration = "frame"
+#switchable_share = true
 
 ## Agents: programs that see and operate windows for you (kokectl agent, the C# SDK).
 ## control = true lets them connect to this session. Each still asks for the window or the

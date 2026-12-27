@@ -24,7 +24,8 @@
 //! - A window cast is a share of its window from its stream's first node (the face's `Start`
 //!   answered): its window wears its decoration's Captured look a second after that.
 //! - A source whose size changed is offered again once it stops changing
-//!   (`koke_pipewire::Debounce`); a source that went, a new size its stream refuses, a stream
+//!   (`koke_pipewire::Debounce`); a source that went (not a switchable share's:
+//!   [`switchable`]), a new size its stream refuses, a stream
 //!   that ended, or a broken connection end the cast, and the face closes its session
 //!   (`MutterHandle::cast_closed`). The face's `Stop` and the exit end it too.
 //! - A device loss abandons the frames drawn on the lost device and offers the formats
@@ -46,6 +47,7 @@ mod cursor;
 mod pipewire_tests;
 mod sink;
 mod stream;
+pub(super) mod switchable;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
 
@@ -72,6 +74,7 @@ use self::sink::{CastNews, CastSink, Ride};
 #[cfg(test)]
 pub(crate) use self::stream::CastStream;
 pub(crate) use self::stream::{CastStreams, PipeWireStreams};
+use self::switchable::{SIZE, SWITCHABLE};
 use super::State;
 use super::capture::{
     CaptureColor, CaptureMark, OffscreenCapture, OffscreenKey, Paced, SourceKey, WindowView,
@@ -79,6 +82,7 @@ use super::capture::{
 use super::census_keys::SCREENCAST_CASTS;
 use super::env_import::SessionKind;
 use crate::capture::{CursorMode, Due, Pacing, SinkId};
+use crate::elements::scene::CaptureContent;
 use crate::input::OutputId;
 use crate::output::capture::CaptureEncode;
 use crate::wm::WindowId;
@@ -120,17 +124,25 @@ struct SourceOffer {
 /// One cast.
 struct Cast {
     id: CastId,
-    key: SourceKey,
-    /// A window's scale, fixed when the cast started.
+    /// What it shows; `None`: nothing, in black (a switchable one's).
+    shows: Option<SourceKey>,
+    /// The user switches what it shows ([`switchable`]).
+    switchable: bool,
+    /// What it shows once its consumer has the black it shows until then.
+    next: Option<SourceKey>,
+    /// How its consumer asked for the cursor.
+    cursor: WireCursor,
+    /// A window's scale, fixed when the cast began to show it.
     scale: Option<Scale120>,
-    /// The offscreen a window's frames are drawn on, kept while the cast lives.
+    /// The offscreen a window's frames, or black, are drawn on, kept while the cast shows it.
     offscreen: Option<OffscreenKey>,
     /// The changes counted when a window's frame was last asked for.
     asked: Option<u64>,
     sink: CastSink,
     /// The face's `Start`, until the node is there.
     answer: Option<Answer<CastStarted>>,
-    /// When its stream's node first came: a window cast is a share of its window from then.
+    /// When its stream's node first came, or it was switched since: a window cast is a share
+    /// of its window from then.
     ready: Option<MonoTime>,
     /// The source's size and refresh last seen by the debounce timer.
     seen: (u32, u32),
@@ -147,7 +159,7 @@ impl Screencast {
     pub(crate) fn cursor_modes(&self, key: SourceKey) -> impl Iterator<Item = CursorMode> + '_ {
         self.casts
             .iter()
-            .filter(move |cast| cast.key == key)
+            .filter(move |cast| cast.shows == Some(key))
             .map(|cast| cast.sink.cursor_now())
     }
 
@@ -255,29 +267,28 @@ impl State {
     /// Starts the screen cast `request`, answering `answer` once its stream's node is there.
     /// A cast that cannot start drops the answer (the face's `Start` fails), with a WARN.
     pub(crate) fn start_cast(&mut self, request: CastRequest, answer: Answer<CastStarted>) {
-        let Some(key) = self.cast_source(&request.source) else {
-            return;
-        };
-        // A window's offscreen has no cursor to draw into its frames.
-        let cursor = match (request.cursor, key) {
-            (WireCursor::Hidden, _) | (WireCursor::Embedded, SourceKey::Toplevel(_)) => {
-                CursorMode::Hidden
+        let switchable = request.source == CastSource::Window { id: SWITCHABLE };
+        let shows = if switchable && self.offers_switchable_share() {
+            None
+        } else {
+            match self.cast_source(&request.source) {
+                Some(key) => Some(key),
+                None => return,
             }
-            (WireCursor::Embedded, SourceKey::Output(_)) => CursorMode::Embedded,
-            (WireCursor::Metadata, _) => CursorMode::Metadata,
         };
-        let scale = match key {
-            SourceKey::Output(_) => None,
-            SourceKey::Toplevel(_) => self.source_scale(key),
-        };
-        let Some(SourceOffer { offer, .. }) =
-            self.cast_offer(key, scale, cursor == CursorMode::Metadata)
-        else {
-            return;
+        let cursor = switchable::cursor_over(shows, request.cursor);
+        let tells = cursor == CursorMode::Metadata;
+        let scale = shows.and_then(|key| self.cast_scale(key));
+        let offer = match shows {
+            Some(key) => match self.cast_offer(key, scale, tells) {
+                Some(SourceOffer { offer, .. }) => offer,
+                None => return,
+            },
+            None => self.black_offer((SIZE.0, SIZE.1, DEFAULT_FPS), tells),
         };
         let size = (offer.width, offer.height);
         let seen_fps = offer.max_fps;
-        let transform = self.cast_transform(key);
+        let transform = self.cast_transform(shows);
         let allocator = Box::new(CastAllocator::new(self.cast_gbm()));
         let Some(streams) = self.screencast.streams.as_mut() else {
             tracing::warn!("no PipeWire: the screen cast is refused");
@@ -297,14 +308,17 @@ impl State {
         let sink_id = self
             .capture
             .scheduler_mut()
-            .add(Paced::Frames(key), pacing, now);
+            .add(switchable::paced(shows), pacing, now);
         let census = self.screencast.census.clone();
-        let captured = self.mark_captured(key, scale);
+        let captured = shows.and_then(|key| self.mark_captured(key, scale));
         self.screencast.casts.push(Cast {
             id: request.id,
-            key,
+            shows,
+            switchable,
+            next: None,
+            cursor: request.cursor,
             scale,
-            offscreen: matches!(key, SourceKey::Toplevel(_)).then(OffscreenKey::new),
+            offscreen: switchable::offscreen(shows),
             asked: None,
             sink: CastSink::new(sink_id, stream, offer, cursor, transform, &census),
             answer: Some(answer),
@@ -317,14 +331,24 @@ impl State {
         });
         tracing::info!(
             cast = request.id.get(),
-            ?key,
+            ?shows,
+            switchable,
             cursor = ?request.cursor,
             width = size.0,
             height = size.1,
             "a screen cast started"
         );
-        if let Some(window) = self.source_window(key) {
+        if let Some(window) = shows.and_then(|key| self.source_window(key)) {
             self.pace_window(window);
+        }
+    }
+
+    /// The scale a cast that begins to show `key` keeps: a window's now; none for an output,
+    /// whose frames are its own.
+    fn cast_scale(&self, key: SourceKey) -> Option<Scale120> {
+        match key {
+            SourceKey::Output(_) => None,
+            SourceKey::Toplevel(_) => self.source_scale(key),
         }
     }
 
@@ -360,10 +384,9 @@ impl State {
 
     /// Where what the screen cast `id` shows is on the desktop; `None` while it is not there.
     pub(super) fn cast_rect(&self, id: CastId) -> Option<Rect<f64, GlobalLogical>> {
-        let key = self.screencast.casts.iter().find(|c| c.id == id)?.key;
-        match key {
+        match self.screencast.casts.iter().find(|c| c.id == id)?.shows? {
             SourceKey::Output(output) => Some(self.output_frame(output)?.logical_rect().to_f64()),
-            SourceKey::Toplevel(_) => self.share_rect(self.source_window(key)?),
+            key @ SourceKey::Toplevel(_) => self.share_rect(self.source_window(key)?),
         }
     }
 
@@ -402,9 +425,9 @@ impl State {
     /// counted as captured by it (`app::capture`'s `captured`), a window it cast is paced as
     /// it is shown again.
     fn cast_gone(&mut self, cast: Cast) {
-        let key = cast.key;
+        let shown = cast.shows;
         drop(cast);
-        if let Some(window) = self.source_window(key) {
+        if let Some(window) = shown.and_then(|key| self.source_window(key)) {
             self.pace_window(window);
         }
     }
@@ -414,20 +437,27 @@ impl State {
         self.screencast.casts.len()
     }
 
+    /// Whether every cast has a frame its consumer has not got yet.
+    #[cfg(all(test, feature = "gpu-tests"))]
+    pub(super) fn cast_frames_are_on_their_way(&self) -> bool {
+        let mut casts = self.screencast.casts.iter();
+        casts.all(|cast| cast.sink.has_a_frame_on_its_way())
+    }
+
     /// The windows the casts show, each with when its cast's node came (a share of the window
     /// from then: `app::capture`'s `shared`); a cast whose node never came shares nothing.
     pub(super) fn cast_shares(&self) -> impl Iterator<Item = (WindowId, MonoTime)> + '_ {
         self.screencast
             .casts
             .iter()
-            .filter_map(|c| Some((self.source_window(c.key)?, c.ready?)))
+            .filter_map(|c| Some((self.source_window(c.shows?)?, c.ready?)))
     }
 
     /// The window casts of `window` have something new to show (its decoration moves:
     /// `app::capture`'s `motion`): each draws its next frame due whatever changed.
     pub(super) fn cast_window_changed(&mut self, window: WindowId) {
         let of: Vec<bool> = (self.screencast.casts.iter())
-            .map(|c| self.source_window(c.key) == Some(window))
+            .map(|c| c.shows.and_then(|key| self.source_window(key)) == Some(window))
             .collect();
         for (cast, of) in self.screencast.casts.iter_mut().zip(of) {
             if of {
@@ -542,13 +572,15 @@ impl State {
             .casts
             .iter()
             .position(|c| c.sink.id == sink)?;
-        let (key, scale) = (
-            self.screencast.casts[index].key,
+        let (shows, scale) = (
+            self.screencast.casts[index].shows,
             self.screencast.casts[index].scale,
         );
-        let place = self.cursor_position(key, scale).map(|p| (p.x, p.y));
+        let place = shows
+            .and_then(|key| self.cursor_position(key, scale))
+            .map(|p| (p.x, p.y));
         let hidden = self.plain_cursor_hidden();
-        let transform = self.cast_transform(key);
+        let transform = self.cast_transform(shows);
         let cast = &mut self.screencast.casts[index];
         cast.sink.place_cursor(place, hidden);
         cast.sink.set_transform(transform);
@@ -588,6 +620,9 @@ impl State {
             if followed.unchanged {
                 scheduler.unchanged(cast.sink.id);
             }
+            if followed.freed {
+                scheduler.freed(cast.sink.id);
+            }
             if followed.again {
                 // A window's offscreen draws it again.
                 cast.asked = None;
@@ -597,6 +632,7 @@ impl State {
         for id in failed {
             self.end_cast(id, "its SDR fallback was refused");
         }
+        self.turn_blanked_casts(now);
         again
     }
 
@@ -604,14 +640,22 @@ impl State {
     /// share one debounce timer, while SDR streams keep their rate across outputs.
     pub(super) fn follow_cast_sources(&mut self, now: MonoTime) {
         let mut gone = Vec::new();
+        let mut dark = Vec::new();
         for index in 0..self.screencast.casts.len() {
             let cast = &self.screencast.casts[index];
+            let Some(key) = cast.shows else {
+                continue;
+            };
             let Some(SourceOffer {
                 offer,
                 awaiting_probe,
-            }) = self.cast_offer(cast.key, cast.scale, cast.sink.tells_cursor())
+            }) = self.cast_offer(key, cast.scale, cast.sink.tells_cursor())
             else {
-                gone.push(cast.id);
+                if cast.switchable {
+                    dark.push(cast.id);
+                } else {
+                    gone.push(cast.id);
+                }
                 continue;
             };
             let size = (offer.width, offer.height);
@@ -642,6 +686,13 @@ impl State {
                 cast.debounce.changed(now);
             }
         }
+        for id in dark {
+            tracing::info!(
+                cast = id.get(),
+                "what a switchable share showed went: black"
+            );
+            self.switch_cast(id, None);
+        }
         self.offer_due(now);
         for id in gone {
             self.end_cast(id, "its source went");
@@ -656,11 +707,14 @@ impl State {
             if cast.debounce.deadline().is_none_or(|due| due > now) {
                 continue;
             }
+            let Some(key) = cast.shows else {
+                continue;
+            };
             // The deadline can run before the renderer probes the new size.
             let Some(SourceOffer {
                 offer,
                 awaiting_probe: false,
-            }) = self.cast_offer(cast.key, cast.scale, cast.sink.tells_cursor())
+            }) = self.cast_offer(key, cast.scale, cast.sink.tells_cursor())
             else {
                 continue;
             };
@@ -693,30 +747,34 @@ impl State {
     /// What the casts drew or asked for until now is not queued any more, and is drawn again
     /// ([`Self::withdraw_captures`]).
     pub(super) fn withdraw_casts(&mut self) {
+        let now = self.clock.now();
         for cast in &mut self.screencast.casts {
             cast.sink.withdraw();
             cast.asked = None;
+            self.capture.scheduler_mut().restart(cast.sink.id, now);
         }
+        self.follow_cast_streams();
     }
 
     /// The device was lost: the casts abandon the frames drawn on it and negotiate again.
     pub(super) fn casts_device_lost(&mut self) -> usize {
         self.screencast.generation += 1;
         self.screencast.hdr_sizes.clear();
-        self.screencast
-            .casts
-            .iter_mut()
-            .map(|c| {
-                c.asked = None;
-                usize::from(c.sink.device_lost())
-            })
-            .sum()
+        let now = self.clock.now();
+        let mut abandoned = 0;
+        for cast in &mut self.screencast.casts {
+            cast.asked = None;
+            self.capture.scheduler_mut().restart(cast.sink.id, now);
+            abandoned += usize::from(cast.sink.device_lost());
+        }
+        abandoned
     }
 
     /// The casts' frames drawn on offscreens of their own that are due at `now`, `changes`
     /// counted so far (ADR-010 decision 5): a window's (its first forced, a later one once
     /// something changed since the last was asked for, the drawer then finding what changed
-    /// in the window), and the cursor's image of a cast that tells it (a picture of the
+    /// in the window), the black of one that shows nothing, and the cursor's image of a cast
+    /// that tells it (a picture of the
     /// policy's past the metadata's largest drawn at a lower scale: judgment-log 140).
     pub(super) fn cast_offscreen_captures(
         &mut self,
@@ -726,11 +784,13 @@ impl State {
         let mut jobs = Vec::new();
         for index in 0..self.screencast.casts.len() {
             jobs.extend(self.cast_window_job(index, now, changes));
+            jobs.extend(self.cast_black_job(index, now));
             let cast = &self.screencast.casts[index];
             if !cast.sink.wants_cursor_image(changes) {
                 continue;
             }
-            let Some(scale) = self.session_scale(cast.key, cast.scale) else {
+            let shown = cast.shows;
+            let Some(scale) = shown.and_then(|key| self.session_scale(key, cast.scale)) else {
                 continue;
             };
             let (cursor, scale) = match self.cursor_capture_within(scale, CURSOR_SIZE_MAX) {
@@ -764,7 +824,7 @@ impl State {
             .casts
             .iter()
             .filter(|c| c.sink.tells_cursor())
-            .filter_map(|c| self.session_scale(c.key, c.scale))
+            .filter_map(|c| self.session_scale(c.shows?, c.scale))
             .collect()
     }
 
@@ -777,7 +837,7 @@ impl State {
         changes: u64,
     ) -> Option<OffscreenCapture> {
         let cast = &self.screencast.casts[index];
-        let (key, scale, asked, sink) = (cast.key, cast.scale, cast.asked, cast.sink.id);
+        let (key, scale, asked, sink) = (cast.shows?, cast.scale, cast.asked, cast.sink.id);
         let offscreen = cast.offscreen.clone()?;
         let window = self.source_window(key)?;
         let size = self.source_size(key, scale)?;
@@ -813,6 +873,29 @@ impl State {
             scale,
             content,
             frame,
+            captures: vec![encode],
+        })
+    }
+
+    /// The black frame of the cast `index`, if it shows nothing and one is due at `now`, of the
+    /// size its stream took last (what was shown before had it: nothing is negotiated for it).
+    fn cast_black_job(&mut self, index: usize, now: MonoTime) -> Option<OffscreenCapture> {
+        let cast = &self.screencast.casts[index];
+        if cast.shows.is_some() {
+            return None;
+        }
+        let (key, sink) = (cast.offscreen.clone()?, cast.sink.id);
+        let size = cast.sink.size()?;
+        let scheduler = self.capture.scheduler();
+        let mut due = scheduler.due(Paced::Nothing, now).into_iter();
+        let (_, due) = due.find(|(id, _)| *id == sink)?;
+        let encode = self.ride_cast(sink, due, now, CaptureColor::default(), false)?;
+        Some(OffscreenCapture {
+            key,
+            size,
+            scale: Scale120::ONE,
+            content: CaptureContent::Withheld,
+            frame: None,
             captures: vec![encode],
         })
     }
@@ -902,16 +985,7 @@ impl State {
             .map(|m| u32::try_from(m.refresh).unwrap_or(0).div_ceil(1000))
             .filter(|fps| *fps > 0)
             .unwrap_or(DEFAULT_FPS);
-        let carried = |code: u32| FormatOffer {
-            fourcc: code,
-            modifiers: Fourcc::try_from(code)
-                .map(|code| self.capture.dmabuf_modifiers(code))
-                .unwrap_or_default()
-                .iter()
-                .map(|modifier| u64::from(*modifier))
-                .collect(),
-        };
-        let mut formats: Vec<_> = CAST_FORMATS.into_iter().map(carried).collect();
+        let mut formats = self.sdr_formats();
         let hdr = if self.config().capture.pipewire_hdr
             && let SourceKey::Output(id) = key
             && self.pq_monitor(id)
@@ -926,7 +1000,7 @@ impl State {
             Some(false)
         };
         if hdr == Some(true) {
-            formats.insert(0, carried(XRGB2101010));
+            formats.insert(0, self.carried(XRGB2101010));
         }
         Some(SourceOffer {
             offer: StreamOffer {
@@ -940,14 +1014,44 @@ impl State {
         })
     }
 
-    /// The transform the frames of `key`'s source are told: the output's.
-    fn cast_transform(&self, key: SourceKey) -> u32 {
-        match key {
-            SourceKey::Output(id) => self
+    /// The offer of a cast that shows nothing: black of this width and height, up to this many
+    /// frames a second; the cursor told as metadata if `cursor`.
+    fn black_offer(&self, (width, height, max_fps): (u32, u32, u32), cursor: bool) -> StreamOffer {
+        StreamOffer {
+            width,
+            height,
+            max_fps,
+            formats: self.sdr_formats(),
+            cursor,
+        }
+    }
+
+    /// The formats every cast offers.
+    fn sdr_formats(&self) -> Vec<FormatOffer> {
+        CAST_FORMATS.map(|code| self.carried(code)).into()
+    }
+
+    /// The format `code` with what carries it: dmabufs of the renderer's modifiers, memfds.
+    fn carried(&self, code: u32) -> FormatOffer {
+        FormatOffer {
+            fourcc: code,
+            modifiers: Fourcc::try_from(code)
+                .map(|code| self.capture.dmabuf_modifiers(code))
+                .unwrap_or_default()
+                .iter()
+                .map(|modifier| u64::from(*modifier))
+                .collect(),
+        }
+    }
+
+    /// The transform the frames of a cast that `shows` this are told: an output's.
+    fn cast_transform(&self, shows: Option<SourceKey>) -> u32 {
+        match shows {
+            Some(SourceKey::Output(id)) => self
                 .outputs
                 .get(id)
                 .map_or(0, |o| spa_transform(o.frame.transform())),
-            SourceKey::Toplevel(_) => 0,
+            Some(SourceKey::Toplevel(_)) | None => 0,
         }
     }
 
