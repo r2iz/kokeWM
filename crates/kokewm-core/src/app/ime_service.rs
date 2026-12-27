@@ -47,6 +47,7 @@ pub(crate) fn service(config: &ImeConfig, owners: Box<dyn NameOwners>) -> Option
         sockets: Vec::new(),
         check: Some(Box::new(FreeBusName { owners })),
         vars: Vec::new(),
+        restart_vars: Vec::new(),
         exit: plain_exit,
     })
 }

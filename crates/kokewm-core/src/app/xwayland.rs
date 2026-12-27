@@ -77,6 +77,7 @@ pub(crate) fn satellite_service(
         sockets,
         check: None,
         vars: Vec::new(),
+        restart_vars: Vec::new(),
         exit: plain_exit,
     })
 }
