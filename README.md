@@ -39,6 +39,7 @@ yay -S kokewm-git
 ### 実行時の推奨パッケージ
 
 - **IME**: `fcitx5` kokeWM から特権接続で起動します。
+- **フォント**: `fontconfig` 装飾とメッセージの文字のフォントを選びます
 - **X11 互換**: `xwayland-satellite`
 - **画面共有・スクリーンショット等**: `xdg-desktop-portal` `xdg-desktop-portal-gnome` `xdg-desktop-portal-kde` `xdg-desktop-portal-gtk`
 - **デフォルトのキーバインド用アプリ**: `alacritty` `wofi` `dolphin` `swaylock` `amixer` `light` いずれも `config.toml` で変更できます
