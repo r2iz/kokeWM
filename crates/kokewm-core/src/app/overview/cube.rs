@@ -189,6 +189,19 @@ impl State {
         self.open_cube(None)
     }
 
+    /// Whether [`Self::begin_pad_cube`] would open a cube on `output`, were the pointer free
+    /// there.
+    pub(crate) fn pad_cube_could_open(&mut self, output: OutputId) -> bool {
+        let row = self.windows.group_row(output);
+        if row.is_none_or(|(groups, _)| groups.len() < 2) {
+            return false;
+        }
+        match self.declared_pad_cube() {
+            Some((id, _)) => self.declared_mode_could_open(id, output),
+            None => self.built_in_modes_stand_in() && self.effects.may_run(Effect::Cube),
+        }
+    }
+
     /// A button owns even a refused press. A gesture owns only a cube that opened.
     fn open_cube(&mut self, button: Option<u32>) -> bool {
         if self.session_locked() || self.mode_owns_pointer() {
@@ -319,10 +332,15 @@ impl State {
     }
 
     /// The press on the open mode is taken back: it is no click or drop of what it is on, and
-    /// what it turned lets go.
+    /// chooses nothing. The cube it opened closes.
     pub(crate) fn overview_press_forgotten(&mut self) {
         self.declared_press_forgotten();
-        self.overview_released();
+        let Some(cube) = &mut self.overview.cube else {
+            return;
+        };
+        if std::mem::take(&mut cube.held) && cube.closing.is_none() {
+            self.cancel_cube();
+        }
     }
 
     /// Every button went up while a mode owns the pointer: the cube turns to the face nearest

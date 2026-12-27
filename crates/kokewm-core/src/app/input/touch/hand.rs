@@ -18,6 +18,7 @@ use smithay::backend::input::AxisRelativeDirection;
 use smithay::desktop::PopupPointerGrab;
 use smithay::input::pointer::{ClickGrab, Focus, GrabStartData};
 use smithay::reexports::wayland_server::Resource;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{SERIAL_COUNTER, Serial};
 
 use super::client::{self, PointerFocus};
@@ -31,7 +32,7 @@ use crate::decor::Part;
 use crate::elements::scene::SceneLayer;
 use crate::input::constraint::Motion;
 use crate::input::touch::stand_in::{Deed, StandIn, Which};
-use crate::input::{AxisFrame, AxisSource};
+use crate::input::{AxisFrame, AxisSource, OutputId};
 
 const LEFT: u32 = 0x110;
 const RIGHT: u32 = 0x111;
@@ -52,23 +53,46 @@ enum Does {
     Client { stands: bool },
     /// It is a mouse whose left button is down, this far from the finger.
     Pointer { off: [f64; 2] },
-    /// It stands in for a mouse, with the second finger that came down for it.
-    StandsIn(StandIn, Option<Name>),
+    /// It stands in for a mouse on what it came down on, with the second finger that came down
+    /// for it.
+    StandsIn(StandIn, Target, Option<Name>),
     /// The left button is down, but something else has the pointer: nothing, until it goes up.
     Spent,
 }
 
 const WHERE_IT_IS: Does = Does::Pointer { off: [0.0; 2] };
 
+/// The surface and the output at a place.
+#[derive(PartialEq)]
+struct Target {
+    surface: WlSurface,
+    output: Option<OutputId>,
+}
+
+impl Target {
+    fn at(state: &State, at: At) -> Option<Self> {
+        let hit = state.hit(at)?;
+        let (surface, _) = hit.pointer_focus()?;
+        Some(Self {
+            surface: surface.clone(),
+            output: state.output_at(at),
+        })
+    }
+}
+
 impl Hand {
+    pub(super) fn finger(&self) -> Name {
+        self.finger
+    }
+
     /// Whether the finger may yet press something as it moves.
     pub(super) fn waits(&self) -> bool {
-        matches!(&self.does, Does::StandsIn(fingers, _) if !fingers.holds())
+        matches!(&self.does, Does::StandsIn(fingers, ..) if !fingers.holds())
     }
 
     fn holds(&self) -> bool {
         match &self.does {
-            Does::StandsIn(fingers, _) => fingers.holds(),
+            Does::StandsIn(fingers, ..) => fingers.holds(),
             Does::Client { .. } | Does::Pointer { .. } | Does::Spent => true,
         }
     }
@@ -104,6 +128,12 @@ pub(super) fn another_holds(state: &State) -> bool {
         || state.drag.is_some()
 }
 
+/// Whether the finger that leads drags something in a mouse's stead.
+pub(super) fn drags(state: &State) -> bool {
+    let hand = state.input.touches.hand.as_ref();
+    hand.is_some_and(|hand| matches!(&hand.does, Does::StandsIn(fingers, ..) if fingers.drags()))
+}
+
 /// Whether a finger that comes down now is to lead the pointer.
 pub(super) fn is_free(state: &State) -> bool {
     !state.input.touches.touches() && !another_holds(state)
@@ -133,11 +163,16 @@ pub(super) fn leads(state: &mut State, name: Name, at: At, stage: Stage, time_us
     }
     let does = match surface {
         Some((surface, _)) if !client::takes_fingers(state, surface) => {
-            let fingers = StandIn::new(at, time_us);
+            let on = Target {
+                surface: surface.clone(),
+                output: state.output_at(at),
+            };
             state.input.touches.hand = Some(Hand {
                 finger: name,
-                does: Does::StandsIn(fingers, None),
+                does: Does::StandsIn(StandIn::new(at, time_us), on, None),
             });
+            // Whatever it becomes, no mouse has the pointer any more.
+            rests_at(state, at, time_us);
             return false;
         }
         Some((surface, _)) if state.pointer_free_for(surface) => {
@@ -237,7 +272,7 @@ pub(super) fn moved(state: &mut State, name: Name, at: At, time_us: u64) {
             let to = Point::new(at.x() + *x, at.y() + *y);
             goes(state, to, time_us);
         }
-        Does::StandsIn(fingers, second) => {
+        Does::StandsIn(fingers, _, second) => {
             let which = match second {
                 _ if leads => Which::First,
                 Some(second) if *second == name => Which::Second,
@@ -254,11 +289,12 @@ pub(super) fn moved(state: &mut State, name: Name, at: At, time_us: u64) {
 }
 
 /// Another finger came down at `at` where nobody takes it: the one that leads may take it
-/// along.
+/// along, if it is on the same screen.
 pub(super) fn joined(state: &mut State, name: Name, at: At) {
     let Touches { hand, fingers, .. } = &mut state.input.touches;
     if let Some(hand) = hand
-        && let Does::StandsIn(stand_in, second) = &mut hand.does
+        && hand.finger.screen == name.screen
+        && let Does::StandsIn(stand_in, _, second) = &mut hand.does
         && let Some(first) = fingers.iter().find(|finger| finger.name == hand.finger)
         && stand_in.second(first.at, at)
     {
@@ -273,7 +309,7 @@ pub(super) fn lifted(state: &mut State, name: Name, stage: Stage, time_us: u64) 
         return;
     };
     let leads = hand.finger == name;
-    if let Does::StandsIn(fingers, second) = &mut hand.does {
+    if let Does::StandsIn(fingers, _, second) = &mut hand.does {
         let which = if leads {
             Which::First
         } else if *second == Some(name) {
@@ -302,7 +338,7 @@ pub(super) fn stays_until_us(state: &State) -> Option<u64> {
         return None;
     }
     match &state.input.touches.hand.as_ref()?.does {
-        Does::StandsIn(fingers, _) => fingers.stays_until_us(),
+        Does::StandsIn(fingers, ..) => fingers.stays_until_us(),
         Does::Client { .. } | Does::Pointer { .. } | Does::Spent => None,
     }
 }
@@ -313,7 +349,7 @@ pub(super) fn passes(state: &mut State, now_us: u64) -> bool {
         return false;
     }
     if let Some(hand) = &mut state.input.touches.hand
-        && let Does::StandsIn(fingers, _) = &mut hand.does
+        && let Does::StandsIn(fingers, ..) = &mut hand.does
         && let Some(deed) = fingers.passes(now_us)
     {
         carry_out(state, deed, now_us);
@@ -321,14 +357,12 @@ pub(super) fn passes(state: &mut State, now_us: u64) -> bool {
     true
 }
 
-/// Does what the fingers stand in for, unless something else has the pointer by now: they do
-/// nothing more then. Returns whether it did.
+/// Does what the fingers stand in for, unless something else has the pointer by now, or what
+/// they came down on is no longer there: they do nothing more then. Returns whether it did.
 fn carry_out(state: &mut State, deed: Deed, time_us: u64) -> bool {
-    let begins = matches!(
-        deed,
-        Deed::Press(_) | Deed::Click(_) | Deed::RightClick(_) | Deed::Aim(_)
-    );
-    if begins && another_holds(state) {
+    if let Deed::Press(at) | Deed::Click(at) | Deed::RightClick(at) | Deed::Aim(at) = deed
+        && (another_holds(state) || !is_still_there(state, at))
+    {
         state.input.touches.hand = None;
         return false;
     }
@@ -351,6 +385,16 @@ fn carry_out(state: &mut State, deed: Deed, time_us: u64) -> bool {
         }
     }
     true
+}
+
+/// Whether what the finger that stands in for a mouse came down on is at `at` still: what is
+/// there instead was not meant.
+fn is_still_there(state: &State, at: At) -> bool {
+    let does = state.input.touches.hand.as_ref().map(|hand| &hand.does);
+    let Some(Does::StandsIn(_, on, _)) = does else {
+        return true;
+    };
+    Target::at(state, at).as_ref() == Some(on)
 }
 
 fn clicks(state: &mut State, at: At, button: u32, time_us: u64) {
@@ -437,8 +481,8 @@ pub(in crate::app::input) fn gives_lead(state: &mut State) -> bool {
 pub(super) fn mouse_presses(state: &mut State) {
     let time_us = micros(state.clock.now());
     let hand = state.input.touches.hand.as_ref();
-    if let Some(Does::StandsIn(fingers, _)) = hand.map(|hand| &hand.does)
-        && fingers.clone().cancelled() != Some(Deed::TakeBack)
+    if let Some(Does::StandsIn(fingers, ..)) = hand.map(|hand| &hand.does)
+        && !fingers.drags()
     {
         taken_back(state, time_us);
     }
@@ -494,7 +538,7 @@ pub(super) fn spent(state: &mut State) {
         return;
     };
     let undone = match &hand.does {
-        Does::StandsIn(fingers, _) => fingers.clone().cancelled(),
+        Does::StandsIn(fingers, ..) => fingers.clone().cancelled(),
         Does::Client { .. } | Does::Pointer { .. } | Does::Spent => Some(Deed::TakeBack),
     };
     if undone == Some(Deed::TakeBack) {
@@ -515,20 +559,11 @@ pub(super) fn taken_back(state: &mut State, time_us: u64) {
         return;
     };
     let undone = match hand.does {
-        Does::StandsIn(fingers, _) => fingers.cancelled(),
+        Does::StandsIn(fingers, ..) => fingers.cancelled(),
         Does::Client { .. } | Does::Pointer { .. } | Does::Spent => Some(Deed::TakeBack),
     };
     if let Some(deed) = undone {
         carry_out(state, deed, time_us);
-    }
-}
-
-/// Forgets the finger that leads: the pointer's buttons go up by themselves (a reset).
-pub(super) fn forgotten(state: &mut State) {
-    spent(state);
-    if state.input.touches.hand.take().is_some() {
-        state.input.touches.rests = true;
-        state.mark_pointer_stale();
     }
 }
 

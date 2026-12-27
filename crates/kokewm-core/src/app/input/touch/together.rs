@@ -8,8 +8,9 @@
 
 use koke_geom::{GlobalLogical, Point};
 
-use super::{Name, Touches, hand};
+use super::{Landing, Touches, hand};
 use crate::app::State;
+use crate::app::input::TOUCH;
 use crate::app::input::gestures::{self, Kind, Motion};
 use crate::config::gestures::{Binding, Gesture};
 use crate::input::DeviceId;
@@ -43,7 +44,8 @@ impl Together {
 /// Fingers on one screen since the last of them came down.
 pub(super) struct Fingers {
     screen: DeviceId,
-    names: Vec<Name>,
+    /// Another finger in the slot of one that went up is none of them.
+    landings: Vec<Landing>,
     began: Shape,
     began_us: u64,
 }
@@ -103,21 +105,21 @@ impl Touches {
         matches!(self.together, Some(Together::Desktop(_)))
     }
 
-    /// Where the fingers `names` are, if all are down still.
-    fn places(&self, names: &[Name]) -> Option<Vec<At>> {
-        let place = |name: &Name| {
+    /// Where the fingers of `landings` are, if all are down still.
+    fn places(&self, landings: &[Landing]) -> Option<Vec<At>> {
+        let place = |landing: &Landing| {
             let mut fingers = self.fingers.iter();
-            fingers.find(|f| f.name == *name).map(|f| f.at)
+            fingers.find(|f| f.landing == *landing).map(|f| f.at)
         };
-        names.iter().map(place).collect()
+        landings.iter().map(place).collect()
     }
 
     /// The fingers on `screen` that were not taken back.
-    fn on(&self, screen: DeviceId) -> Vec<Name> {
+    fn on(&self, screen: DeviceId) -> Vec<Landing> {
         let fingers = self.fingers.iter();
         fingers
             .filter(|finger| finger.name.screen == screen && !finger.over)
-            .map(|finger| finger.name)
+            .map(|finger| finger.landing)
             .collect()
     }
 }
@@ -143,7 +145,7 @@ pub(super) fn follow(state: &mut State, screen: DeviceId, time_us: u64) {
         return;
     }
     let now = state.input.touches.on(screen);
-    let same = before.filter(|before| before.fingers().names == now);
+    let same = before.filter(|before| before.fingers().landings == now);
     state.input.touches.together = match same {
         None => watch(state, screen, now, time_us),
         Some(Together::Watched(fingers)) => Some(tell(state, fingers, time_us)),
@@ -151,28 +153,33 @@ pub(super) fn follow(state: &mut State, screen: DeviceId, time_us: u64) {
     };
 }
 
-/// Watches the fingers `names` from now on, if a gesture of so many is bound.
-fn watch(state: &State, screen: DeviceId, names: Vec<Name>, time_us: u64) -> Option<Together> {
+/// Watches the fingers of `landings` from now on, if a gesture of so many is bound.
+fn watch(
+    state: &State,
+    screen: DeviceId,
+    landings: Vec<Landing>,
+    time_us: u64,
+) -> Option<Together> {
     let bindings = &state.input.touches.gestures.bindings;
-    if !(bindings.iter()).any(|binding| counts(&names) == binding.fingers) {
+    if !(bindings.iter()).any(|binding| counts(&landings) == binding.fingers) {
         return None;
     }
-    let began = Shape::of(&state.input.touches.places(&names)?);
+    let began = Shape::of(&state.input.touches.places(&landings)?);
     Some(Together::Watched(Fingers {
         screen,
-        names,
+        landings,
         began,
         began_us: time_us,
     }))
 }
 
-fn counts(names: &[Name]) -> u32 {
-    u32::try_from(names.len()).unwrap_or(u32::MAX)
+fn counts(landings: &[Landing]) -> u32 {
+    u32::try_from(landings.len()).unwrap_or(u32::MAX)
 }
 
 /// How far `fingers` went since they began, while all are down.
 fn went(state: &State, fingers: &Fingers) -> Option<Motion> {
-    let now = Shape::of(&state.input.touches.places(&fingers.names)?);
+    let now = Shape::of(&state.input.touches.places(&fingers.landings)?);
     let distance = f64::from(state.input.touches.gestures.distance);
     Some(fingers.began.to(now, distance))
 }
@@ -190,17 +197,22 @@ fn tell(state: &mut State, fingers: Fingers, time_us: u64) -> Together {
     let inertia_ms = config.inertia_ms;
     let is_it = |binding: &&Binding| {
         binding.gesture == gesture
-            && binding.fingers == counts(&fingers.names)
+            && binding.fingers == counts(&fingers.landings)
             && gestures::is_allowed(state, binding)
     };
     let Some(binding) = config.bindings.iter().find(is_it).cloned() else {
         return Together::Clients(fingers);
     };
-    let places = state.input.touches.places(&fingers.names);
+    let places = state.input.touches.places(&fingers.landings);
     let first = places.and_then(|places| places.first().copied());
     let Some(first) = first.filter(|_| desktop_may(state)) else {
         return Together::Clients(fingers);
     };
+    let output = state.output_at(first);
+    if !output.is_some_and(|on| gestures::could_begin_on_screen(state, &binding, on)) {
+        // The fingers go on with what they do.
+        return Together::Clients(fingers);
+    }
     hand::taken_back(state, time_us);
     // What the gesture does is for the output it is made on.
     hand::rests_at(state, first, time_us);
@@ -213,10 +225,13 @@ fn tell(state: &mut State, fingers: Fingers, time_us: u64) -> Together {
     Together::Desktop(fingers)
 }
 
-/// Whether the desktop may take the fingers: they move no window and drag nothing, and nothing
-/// but the clients has the screen.
+/// Whether the desktop may take the fingers: they move no window and drag nothing, no other
+/// button is down, and nothing but the clients has the screen.
 fn desktop_may(state: &State) -> bool {
-    !hand::another_holds(state)
+    let mut buttons = state.input.button_sources.iter();
+    buttons.all(|&(source, _)| source == TOUCH)
+        && !hand::another_holds(state)
+        && !hand::drags(state)
         && !state.session_locked()
         && !state.mode_owns_pointer()
         && !state.pointer_constrained()

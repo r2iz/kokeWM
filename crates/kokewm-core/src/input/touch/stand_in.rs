@@ -83,6 +83,11 @@ impl StandIn {
         )
     }
 
+    /// Whether the left button is down for the first finger.
+    pub(crate) fn drags(&self) -> bool {
+        self.doing == Doing::Drags
+    }
+
     /// When the finger has stayed long enough, if it may still.
     pub(crate) fn stays_until_us(&self) -> Option<u64> {
         (self.doing == Doing::Waits).then(|| self.began_us.saturating_add(STAYS_US))

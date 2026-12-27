@@ -149,6 +149,9 @@ pub(super) struct InputState {
     /// Button holds by virtual pointer ID (`None` for the backend, [`TOOLS`] for a tablet's
     /// tools, [`TOUCH`] for the fingers) and button code.
     button_sources: HashSet<(Option<u64>, u32)>,
+    /// The press that was the first of those down now: what a press begins of a mode or a pick
+    /// is of this one.
+    first_press: Option<(Option<u64>, u32)>,
     virtual_pointers: virtual_pointer::Pointers,
     senders: remote::Senders,
     user_down: capture::UserDown,
@@ -193,6 +196,7 @@ impl Default for InputState {
             actions: Vec::new(),
             buttons: Vec::new(),
             button_sources: Default::default(),
+            first_press: None,
             virtual_pointers: Default::default(),
             senders: Default::default(),
             user_down: Default::default(),
@@ -304,6 +308,8 @@ fn hold_or_dispatch(state: &mut State, event: InputEvent, origin: Origin) {
         InputEvent::Touch(frame) => frame.only_moves() && !touch::may_begin(state),
         _ => false,
     };
+    // What fingers that may yet begin something do shows only from their whole way.
+    let whole = matches!(&event, InputEvent::Touch(_)) && touch::may_begin(state);
     let direct = match &event {
         InputEvent::Tablet(event) => tablet::touches_panel(state, event),
         InputEvent::Touch(frame) => touch::touches_panel(state, frame),
@@ -354,7 +360,13 @@ fn hold_or_dispatch(state: &mut State, event: InputEvent, origin: Origin) {
     {
         state.activation_input_went_down();
     }
-    if let Err(event) = state.input.held.push_from(event, origin) {
+    let held = &mut state.input.held;
+    let full = if whole {
+        held.push_apart(event, origin)
+    } else {
+        held.push_from(event, origin)
+    };
+    if let Err(event) = full {
         tracing::warn!("too much input waits for the policy's answer; letting it go");
         let held: Vec<_> = state.input.held.drain().collect();
         for (event, origin) in held.into_iter().chain([(event, origin)]) {
@@ -588,8 +600,8 @@ fn dispatch(state: &mut State, event: InputEvent, origin: Origin) {
     }
     if matches!(event, InputEvent::PointerReset | InputEvent::PointerLeft) {
         gestures::cancel(state);
-        tablet::reset(state);
-        touch::reset(state);
+        tablet::forget(state);
+        touch::forget(state);
     }
     if matches!(
         event,

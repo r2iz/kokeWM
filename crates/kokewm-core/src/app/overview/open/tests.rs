@@ -255,11 +255,8 @@ fn the_choice_s_motion_follows_its_item_s_cell_when_the_grid_s_items_change() {
     );
 }
 
-/// J-6818: paging pages from the item chosen at the open for every source: a group grid opened
-/// on its third group, pressed and let go without a move, keeps the third (it jumped to the
-/// first before).
-#[test]
-fn a_release_that_did_not_move_keeps_the_choice_at_the_open() {
+/// A mode whose drag pages through four groups, opened by its key on the third.
+fn on_the_third_page() -> Side {
     let world = world(&[(1, 0, 0), (2, 1, 0), (3, 2, 0), (4, 3, 0)], 3);
     let mut paged = mode(OverviewSource::GroupGrid, expo_entry());
     paged.body.as_mut().expect("a body").drag = Some(OverviewDrag {
@@ -279,6 +276,39 @@ fn a_release_that_did_not_move_keeps_the_choice_at_the_open() {
     });
     let mut side = side(&world, vec![paged]);
     super_e(&mut side);
+    side
+}
+
+/// The press that turned the mode is taken back: it stays open where it was, and the next one
+/// pages on from there.
+#[test]
+fn a_drag_whose_press_is_taken_back_keeps_the_choice() {
+    let mut side = on_the_third_page();
+    let output = side.fixture.output_id();
+    let at = |side: &Side| {
+        let open = side.fixture.state().open_declared(output).expect("open");
+        (open.choice(), open.state_at(MonotonicClock.now()).drag_x)
+    };
+    let before = at(&side);
+    assert_eq!(before.0, 2);
+    side.step(&Step::Button(BTN_LEFT, true));
+    side.step(&Step::Pointer(740.0, 400.0));
+    side.fixture.state_mut().overview_press_forgotten();
+    assert_eq!(at(&side), before);
+    side.step(&Step::Button(BTN_LEFT, false));
+    assert_eq!(at(&side), before, "the button up is nobody's");
+    side.step(&Step::Button(BTN_LEFT, true));
+    side.step(&Step::Pointer(840.0, 400.0));
+    side.step(&Step::Button(BTN_LEFT, false));
+    assert_eq!(at(&side).0, 3, "a page on");
+}
+
+/// J-6818: paging pages from the item chosen at the open for every source: a group grid opened
+/// on its third group, pressed and let go without a move, keeps the third (it jumped to the
+/// first before).
+#[test]
+fn a_release_that_did_not_move_keeps_the_choice_at_the_open() {
+    let mut side = on_the_third_page();
     let output = side.fixture.output_id();
     let choice = |side: &Side| {
         (side.fixture.state().open_declared(output))

@@ -367,3 +367,124 @@ fn a_gesture_that_cannot_begin_leaves_the_clients_their_fingers() {
         assert_at_rest(&f);
     }
 }
+
+/// A client that takes no fingers, with a window of 600 x 400 at the origin.
+fn unaware(f: &mut Fixture) -> TestClient {
+    let mut client = f.connect().expect("a client");
+    let contents = crate::testkit::client::ShmContents::White {
+        width: 600,
+        height: 400,
+    };
+    f.map_toplevel_with(&mut client, contents, |_, _| Ok(()))
+        .expect("a window");
+    let id = f.state().windows.focus().expect("a window");
+    place_window(f, id, 0.0, 0.0);
+    told(f, &mut client);
+    client
+}
+
+/// What a finger drags in a mouse's stead is not let go for a gesture.
+#[test]
+fn a_finger_that_drags_a_clients_goes_on_with_it() {
+    let (mut f, _client, _) = with_panel();
+    let mut client = unaware(&mut f);
+    bind(&mut f, "swipe-up", SPAWN);
+    let mut three = Three {
+        hand: Hand::new(PANEL),
+        x: 200.0,
+        y: 350.0,
+    };
+    three.hand.down(&mut f, 0, 200.0, 310.0);
+    three.hand.moves(&mut f, 0, 200.0, 350.0);
+    three.hand.down(&mut f, 1, 240.0, 350.0);
+    three.hand.down(&mut f, 2, 280.0, 350.0);
+    told(&mut f, &mut client);
+    three.go(&mut f, 0.0, -200.0);
+    let (_, said) = told(&mut f, &mut client);
+    assert_eq!(said.last(), Some(&SeatEvent::Motion { x: 200.0, y: 150.0 }));
+    three.hand.up(&mut f, 0);
+    let (_, said) = told(&mut f, &mut client);
+    let up = SeatEvent::Button {
+        button: BTN_LEFT,
+        pressed: false,
+    };
+    assert_eq!(said.first(), Some(&up), "{said:?}");
+    three.hand.up(&mut f, 1);
+    three.hand.up(&mut f, 2);
+    assert_eq!(started(&f), 0);
+    assert_at_rest(&f);
+}
+
+/// Two fingers scroll, and a third makes a gesture that has nothing to open: they go on.
+#[test]
+fn a_gesture_that_cannot_begin_leaves_two_fingers_their_scroll() {
+    let (mut f, _client, _) = with_panel();
+    let mut client = unaware(&mut f);
+    bind(&mut f, "swipe-up", "action = 'cube'");
+    let mut three = Three::down(&mut f, 200.0, 350.0);
+    three.go(&mut f, 0.0, -200.0);
+    assert!(!f.state().mode_owns_pointer(), "one workspace");
+    three.hand.up(&mut f, 2);
+    let (_, said) = told(&mut f, &mut client);
+    let scrolls = |said: &[SeatEvent]| {
+        let steps = said.iter().filter_map(|event| match event {
+            SeatEvent::Axis { value, .. } => Some(*value),
+            _ => None,
+        });
+        steps.sum::<f64>()
+    };
+    let ends = |said: &[SeatEvent]| said.iter().any(|e| matches!(e, SeatEvent::AxisStop(_)));
+    assert_eq!((scrolls(&said), ends(&said)), (200.0, false), "{said:?}");
+    let on = [
+        (0, FingerAction::Motion(at(200.0, 120.0))),
+        (1, FingerAction::Motion(at(240.0, 120.0))),
+    ];
+    three.hand.does(&mut f, &on);
+    let (_, said) = told(&mut f, &mut client);
+    assert_eq!((scrolls(&said), ends(&said)), (30.0, false), "{said:?}");
+    three.hand.up(&mut f, 1);
+    three.hand.up(&mut f, 0);
+    let (_, said) = told(&mut f, &mut client);
+    assert!(ends(&said), "{said:?}");
+    assert_at_rest(&f);
+}
+
+/// The application that has the keyboard takes the shortcuts between the last move and the
+/// lift.
+#[test]
+fn a_gesture_whose_shortcuts_are_inhibited_before_the_lift_does_nothing() {
+    for (says, starts) in [("", 0), ("\nwhen_inhibited = true", 1)] {
+        let (mut f, mut client, window) = with_panel();
+        bind(&mut f, "swipe-up", &format!("{SPAWN}{says}"));
+        let mut three = Three::down(&mut f, 600.0, 600.0);
+        three.go(&mut f, 0.0, -200.0);
+        client.inhibit_shortcuts(window).expect("an inhibitor");
+        f.roundtrip(&mut client).expect("a roundtrip");
+        assert!(f.state().shortcuts_inhibited());
+        three.lift(&mut f);
+        assert_eq!(started(&f), starts, "{says:?}");
+        assert_at_rest(&f);
+    }
+}
+
+/// Another finger comes down in the slot of one of the gesture's in the frame that lifts it:
+/// the gesture ended there.
+#[test]
+fn a_finger_in_the_slot_of_one_that_lifted_is_none_of_the_gestures() {
+    for (goes, starts) in [(-200.0, 1), (-60.0, 0)] {
+        let (mut f, _client, _) = with_panel();
+        bind(&mut f, "swipe-up", SPAWN);
+        let mut three = Three::down(&mut f, 600.0, 600.0);
+        three.go(&mut f, 0.0, goes);
+        let far = if starts == 1 { 790.0 } else { 10.0 };
+        let changes = [
+            (2, FingerAction::Up),
+            (2, FingerAction::Down(at(680.0, far))),
+        ];
+        three.hand.does(&mut f, &changes);
+        assert_eq!(started(&f), starts, "it ended as the finger lifted");
+        three.lift(&mut f);
+        assert_eq!(started(&f), starts);
+        assert_at_rest(&f);
+    }
+}

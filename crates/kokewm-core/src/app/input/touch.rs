@@ -9,7 +9,7 @@
 //!   screen lay when the finger came down.
 //! - The first finger leads the pointer, and stands in for a mouse where nobody takes the
 //!   fingers ([`hand`]).
-//! - What ends a touch early ([`cancel`], [`leave_clients`], [`reset`]) takes the fingers back
+//! - What ends a touch early ([`cancel`], [`leave_clients`], [`forget`]) takes the fingers back
 //!   from every client at once. A finger that is still there does nothing more: only one that
 //!   comes down is anybody's.
 //! - A finger beside a pen on the same screen is the palm of its hand: nobody's.
@@ -57,6 +57,8 @@ pub(super) struct Touches {
     /// The pointer is where a finger left it, on nothing.
     rests: bool,
     together: Option<Together>,
+    /// The latest finger's.
+    landing: Landing,
     /// What the configuration says of the gestures on every screen.
     gestures: ScreenGestures,
 }
@@ -76,9 +78,14 @@ struct Name {
     slot: i32,
 }
 
+/// One coming down of a finger, on whichever screen: no other has its number.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+struct Landing(u64);
+
 /// A finger that is down.
 struct Finger {
     name: Name,
+    landing: Landing,
     /// Its number for the clients: no other finger's.
     id: u32,
     /// Where its screen lay on the desktop as it came down.
@@ -94,6 +101,10 @@ impl Touches {
     /// Whether a finger is down.
     pub(super) fn touches(&self) -> bool {
         !self.fingers.is_empty()
+    }
+
+    fn is_down(&self, name: Name) -> bool {
+        self.fingers.iter().any(|finger| finger.name == name)
     }
 
     fn finger_mut(&mut self, name: Name) -> Option<&mut Finger> {
@@ -233,50 +244,75 @@ pub(super) fn handle(state: &mut State, frame: &TouchFrame, stage: Stage) {
     if !uses(state, screen) {
         return;
     }
-    // A finger that goes up as another comes down is no longer there for that one.
-    let first = |at: usize| {
-        let mut before = frame.changes[..at].iter();
-        before.all(|change| change.slot != frame.changes[at].slot)
-    };
-    for (at, change) in frame.changes.iter().enumerate() {
-        if change.action == FingerAction::Up && first(at) {
-            let slot = change.slot;
-            lifted(state, Name { screen, slot }, stage, time_us);
-        }
-    }
-    for &FingerChange { slot, action } in &frame.changes {
+    for (nth, &FingerChange { slot, action }) in frame.changes.iter().enumerate() {
         let name = Name { screen, slot };
         match action {
             FingerAction::Down(at) => {
-                // The screen lost that the one before it went up.
-                lifted(state, name, stage, time_us);
-                down(state, name, at, stage, time_us);
+                // The screen lost what became of the one before it.
+                taken_back(state, name, stage, time_us);
+                let leads = may_lead(state, screen, &frame.changes[nth..], stage, time_us);
+                down(state, name, at, leads, stage, time_us);
             }
             FingerAction::Motion(at) => moved(state, name, at, time_us),
             FingerAction::Up => lifted(state, name, stage, time_us),
-            FingerAction::Cancel => {
-                if state.input.touches.finger_mut(name).is_some() {
-                    cancel(state);
-                    lifted(state, name, stage, time_us);
-                }
-            }
+            FingerAction::Cancel => taken_back(state, name, stage, time_us),
         }
     }
     client::frame(state);
+    follow_lead(state, stage, time_us);
     together::follow(state, screen, time_us);
 }
 
-fn down(state: &mut State, name: Name, at: [f64; 2], stage: Stage, time_us: u64) {
+/// The screen takes finger `name` back, if it is down: all of them are, and it is gone.
+fn taken_back(state: &mut State, name: Name, stage: Stage, time_us: u64) {
+    if state.input.touches.is_down(name) {
+        follow_lead(state, stage, time_us);
+        cancel(state);
+        lifted(state, name, stage, time_us);
+    }
+}
+
+/// Whether the finger that comes down now, the first of the `rest` of a frame of `screen`, may
+/// lead the pointer. One that goes up in that rest leads no more, though its client is told
+/// only in its turn: two thumbs that type.
+fn may_lead(
+    state: &mut State,
+    screen: DeviceId,
+    rest: &[FingerChange],
+    stage: Stage,
+    time_us: u64,
+) -> bool {
+    follow_lead(state, stage, time_us);
+    let touches = &state.input.touches;
+    // One taken back has all of them taken back.
+    let mut before = rest.split(|change| change.action == FingerAction::Cancel);
+    let sure = before.next().unwrap_or_default();
+    let goes = |finger: &Finger| {
+        let mut its = sure.iter().filter(|c| c.slot == finger.name.slot);
+        finger.name.screen == screen && its.next().is_some_and(|c| c.action == FingerAction::Up)
+    };
+    if !touches.fingers.iter().all(goes) {
+        return false;
+    }
+    if let Some(name) = touches.hand.as_ref().map(Hand::finger) {
+        hand::lifted(state, name, stage, time_us);
+    }
+    !hand::another_holds(state)
+}
+
+fn down(state: &mut State, name: Name, at: [f64; 2], leads: bool, stage: Stage, time_us: u64) {
     let Some((laid, at)) = lands(state, name.screen, at) else {
         return;
     };
     if tablet::pen_is_near(state, laid.connector.as_deref()) {
         return;
     }
-    let leads = hand::is_free(state);
-    let id = state.input.touches.free_id();
-    state.input.touches.fingers.push(Finger {
+    let touches = &mut state.input.touches;
+    let id = touches.free_id();
+    touches.landing = Landing(touches.landing.0 + 1);
+    touches.fingers.push(Finger {
         name,
+        landing: touches.landing,
         id,
         laid,
         at,
@@ -380,10 +416,21 @@ fn lifted(state: &mut State, name: Name, stage: Stage, time_us: u64) {
     // Of a surface that went as well: its client still counts the finger.
     if finger.held.is_some() {
         client::up(state, finger.id, time_us);
-        // The client has the whole of it before what it does to the pointer.
-        client::frame(state);
+        if hand::is_led_by(state, name) {
+            // The client has the whole frame before what this does to the pointer.
+            return;
+        }
     }
     hand::lifted(state, name, stage, time_us);
+}
+
+/// The pointer follows the finger that led it, if that went up.
+fn follow_lead(state: &mut State, stage: Stage, time_us: u64) {
+    let touches = &state.input.touches;
+    let lead = touches.hand.as_ref().map(Hand::finger);
+    if let Some(name) = lead.filter(|name| !touches.is_down(*name)) {
+        hand::lifted(state, name, stage, time_us);
+    }
 }
 
 /// Takes the fingers back: what they do until they go up is nobody's, and what they pressed
@@ -418,21 +465,14 @@ fn take_from_clients(state: &mut State) {
     client::cancel(state, &held, time_us);
 }
 
-/// Takes the fingers back, and forgets them: nobody may tell when they go up.
+/// Takes the fingers back, and forgets them: nobody may tell when they go up (the session
+/// pauses, the machine sleeps, the input goes elsewhere).
 pub(super) fn forget(state: &mut State) {
     if state.input.touches.touches() {
         cancel(state);
         state.input.touches.fingers.clear();
         state.settle_pointer();
     }
-}
-
-/// Forgets the fingers: nobody will tell when they go up (the session pauses, the input goes
-/// elsewhere). The pointer's buttons are about to go up by themselves.
-pub(super) fn reset(state: &mut State) {
-    are_over(state);
-    hand::forgotten(state);
-    state.input.touches.fingers.clear();
 }
 
 /// A pen came near the display that shows output `connector`, or that may show any: the

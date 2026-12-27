@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use koke_time::MonoTime;
+use smithay::input::pointer::CursorImageStatus;
 
 use super::*;
 use crate::app::agent::Scope;
@@ -303,4 +304,196 @@ fn a_tap_that_begins_as_another_ends_is_one() {
     let presses = said.iter().filter(|s| **s == button(BTN_LEFT, true));
     assert_eq!(presses.count(), 2, "{said:?}");
     assert_at_rest(&f);
+}
+
+/// What a finger does in a mouse's stead is for what it came down on: if that closes, moves
+/// away, or gets a window over it before the finger did anything, nobody has it.
+#[test]
+fn what_comes_under_a_finger_that_waits_gets_nothing_of_it() {
+    type Goes = (
+        &'static str,
+        fn(&mut Fixture, &mut TestClient, ClientToplevel),
+    );
+    let goes: [Goes; 3] = [
+        ("it closes", |f, client, window| {
+            client.destroy_toplevel(window).expect("gone");
+            f.roundtrip(client).expect("a roundtrip");
+        }),
+        ("it moves away", |f, _, _| {
+            let id = f.state().windows.focus().expect("a window");
+            place_window(f, id, 700.0, 400.0);
+        }),
+        ("a window opens over it", |f, client, _| {
+            f.map_toplevel(client).expect("a window");
+            let id = f.state().windows.focus().expect("a window");
+            place_window(f, id, 0.0, 0.0);
+        }),
+    ];
+    type Then = (&'static str, fn(&mut Fixture, &mut Hand));
+    let thens: [Then; 4] = [
+        ("a tap", |_, _| {}),
+        ("a long one", |f, hand| {
+            let due = Duration::from_micros(hand.time_us + 500_000);
+            repeat(f.state_mut(), MonoTime::from_since_origin(due));
+        }),
+        ("a drag", |f, hand| hand.moves(f, 0, 60.0, 20.0)),
+        ("a scroll", |f, hand| {
+            hand.down(f, 1, 20.0, 20.0);
+            hand.moves(f, 1, 20.0, 40.0);
+        }),
+    ];
+    for takes in [false, true] {
+        for ((went, go), (what, then)) in
+            goes.iter().flat_map(|g| thens.iter().map(move |t| (g, t)))
+        {
+            let mut f = Fixture::new().expect("a fixture");
+            plug(&mut f, touch_screen(PANEL, "a panel"));
+            let mut below = f.connect().expect("a client");
+            f.roundtrip(&mut below).expect("a roundtrip");
+            if takes {
+                below.take_touch().expect("the fingers");
+            }
+            f.map_toplevel(&mut below).expect("a window");
+            let mut above = f.connect().expect("a client");
+            let window = f.map_toplevel(&mut above).expect("a window");
+            for id in window_ids(&f) {
+                place_window(&mut f, id, 0.0, 0.0);
+            }
+            told(&mut f, &mut below);
+            told(&mut f, &mut above);
+            let mut hand = Hand::new(PANEL);
+            hand.down(&mut f, 0, 10.0, 20.0);
+            go(&mut f, &mut above, window);
+            told(&mut f, &mut below);
+            told(&mut f, &mut above);
+            then(&mut f, &mut hand);
+            hand.up(&mut f, 0);
+            hand.up(&mut f, 1);
+            let of_mouse = |f: &mut Fixture, client: &mut TestClient| {
+                let (_, pointer) = told(f, client);
+                pointer
+                    .into_iter()
+                    .any(|event| matches!(event, SeatEvent::Button { .. } | SeatEvent::Axis { .. }))
+            };
+            assert!(!of_mouse(&mut f, &mut below), "{went}, {what}, {takes}");
+            assert!(!of_mouse(&mut f, &mut above), "{went}, {what}, {takes}");
+            assert_at_rest(&f);
+            assert_eq!(f.state().input_deadline(), None, "{went}, {what}");
+        }
+    }
+}
+
+/// The output that the finger is on goes, and another window is where it was.
+#[test]
+fn a_finger_whose_output_went_clicks_nothing() {
+    let mut f = Fixture::two_outputs().expect("two outputs");
+    plug(&mut f, touch_screen(PANEL, "a panel"));
+    let mut client = f.connect().expect("a client");
+    f.map_toplevel(&mut client).expect("a window");
+    let id = window_ids(&f)[0];
+    place_window(&mut f, id, 1900.0, 380.0);
+    told(&mut f, &mut client);
+    let mut hand = Hand::new(PANEL);
+    // The panel spans both: neither is known to be its own.
+    hand.does(&mut f, &[(0, FingerAction::Down([0.75, 0.5]))]);
+    let second = f.output_ids()[1];
+    f.remove_output(second);
+    hand.up(&mut f, 0);
+    let (_, pointer) = told(&mut f, &mut client);
+    let pressed = |event: &SeatEvent| matches!(event, SeatEvent::Button { .. });
+    assert!(!pointer.iter().any(pressed), "{pointer:?}");
+    assert_at_rest(&f);
+}
+
+/// It went far enough to drag while the policy was awaited, and came back.
+#[test]
+fn a_finger_that_goes_and_comes_back_as_it_waits_for_the_policy_drags() {
+    // Whether the finger comes down before the wait, or in it.
+    for lands_first in [true, false] {
+        let (mut f, mut client, window) = unaware();
+        let mut hand = Hand::new(PANEL);
+        if lands_first {
+            hand.down(&mut f, 0, 100.0, 20.0);
+        }
+        let awaited = f.state_mut().policy.pretend_awaiting();
+        if !lands_first {
+            hand.down(&mut f, 0, 100.0, 20.0);
+        }
+        hand.moves(&mut f, 0, 125.0, 20.0);
+        hand.moves(&mut f, 0, 100.0, 20.0);
+        hand.up(&mut f, 0);
+        told(&mut f, &mut client);
+        f.state_mut().policy.pretend_answered(awaited);
+        crate::app::input::release_held(f.state_mut());
+        let motion = |x, y| SeatEvent::Motion { x, y };
+        let dragged = [
+            enter(window, 100.0, 20.0),
+            button(BTN_LEFT, true),
+            motion(125.0, 20.0),
+            motion(100.0, 20.0),
+            button(BTN_LEFT, false),
+            leave(window),
+        ];
+        assert_eq!(mouse_told(&mut f, &mut client), dragged, "{lands_first}");
+        assert_at_rest(&f);
+    }
+}
+
+/// Two scroll on one screen only: one on another leaves the tap a tap.
+#[test]
+fn a_finger_on_another_screen_scrolls_nothing() {
+    let (mut f, mut client, window) = unaware();
+    let other = DeviceId(6);
+    plug(&mut f, touch_screen(other, "another"));
+    let (mut hand, mut second) = (Hand::new(PANEL), Hand::new(other));
+    hand.down(&mut f, 0, 10.0, 20.0);
+    second.down(&mut f, 0, 800.0, 400.0);
+    second.moves(&mut f, 0, 800.0, 440.0);
+    assert_eq!(mouse_told(&mut f, &mut client), []);
+    hand.up(&mut f, 0);
+    second.up(&mut f, 0);
+    let clicked = [
+        enter(window, 10.0, 20.0),
+        button(BTN_LEFT, true),
+        button(BTN_LEFT, false),
+        leave(window),
+    ];
+    assert_eq!(mouse_told(&mut f, &mut client), clicked);
+    assert_at_rest(&f);
+}
+
+/// The mouse is on another output's window: that has the pointer no more from the first finger
+/// on, even if the fingers do nothing.
+#[test]
+fn two_fingers_that_do_nothing_leave_no_cursor_and_no_hover_behind() {
+    let mut f = Fixture::two_outputs().expect("two outputs");
+    plug(&mut f, touch_screen(PANEL, "a panel"));
+    let mut client = f.connect().expect("a client");
+    let hovered = f.map_toplevel(&mut client).expect("a window");
+    f.map_toplevel(&mut client).expect("a window");
+    let ids = window_ids(&f);
+    place_window(&mut f, ids[0], 0.0, 0.0);
+    place_window(&mut f, ids[1], 1900.0, 380.0);
+    f.pointer_at(10.0, 10.0);
+    told(&mut f, &mut client);
+    let mut hand = Hand::new(PANEL);
+    hand.does(&mut f, &[(0, FingerAction::Down([0.75, 0.5]))]);
+    let second = f.output_ids()[1];
+    let is_the_fingers = |f: &Fixture| {
+        assert_eq!(f.state().cursor_shown(), CursorImageStatus::Hidden);
+        assert_eq!(f.state().pointer_output(), Some(second));
+        assert!(f.state().seat.pointer.current_focus().is_none());
+    };
+    is_the_fingers(&f);
+    assert_eq!(mouse_told(&mut f, &mut client), [leave(hovered)]);
+    hand.does(&mut f, &[(1, FingerAction::Down([0.76, 0.5]))]);
+    hand.up(&mut f, 1);
+    hand.up(&mut f, 0);
+    is_the_fingers(&f);
+    assert_eq!(mouse_told(&mut f, &mut client), []);
+    assert_at_rest(&f);
+    f.pointer_at(20.0, 20.0);
+    assert_ne!(f.state().cursor_shown(), CursorImageStatus::Hidden);
+    let told = mouse_told(&mut f, &mut client);
+    assert_eq!(told.last(), Some(&enter(hovered, 20.0, 20.0)));
 }

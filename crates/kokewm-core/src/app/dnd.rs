@@ -199,14 +199,21 @@ impl State {
         }
     }
 
-    /// Cancels the drag in progress if its client may attach windows to it: the user gave it
-    /// up (Escape), or its client did, or the buttons go up without the user. The rest of its
-    /// click reaches no client. Outside the pointer.
-    pub(super) fn cancel_toplevel_drag(&mut self) {
-        if self.drags_toplevels() {
+    /// Cancels the drag in progress, if one is: the buttons go up without the user, say. The
+    /// rest of its click reaches no client. Outside the pointer.
+    pub(super) fn cancel_drag(&mut self) {
+        if self.drag.is_some() {
             // Replacing the drag's grab ends it (`cancelled` above).
             self.swallow_click();
             self.finish_interactive();
+        }
+    }
+
+    /// Cancels the drag in progress if its client may attach windows to it: the user gave it
+    /// up (Escape), or its client did.
+    pub(super) fn cancel_toplevel_drag(&mut self) {
+        if self.drags_toplevels() {
+            self.cancel_drag();
         }
     }
 

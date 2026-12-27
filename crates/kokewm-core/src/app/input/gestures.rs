@@ -230,6 +230,22 @@ pub(super) fn begin_on_screen(
     true
 }
 
+/// Whether [`begin_on_screen`] can begin the gesture of `binding` for fingers on `output`, once
+/// they are taken from what they do and nothing else has the pointer.
+pub(super) fn could_begin_on_screen(
+    state: &mut State,
+    binding: &Binding,
+    output: OutputId,
+) -> bool {
+    match &binding.action {
+        Action::Follow(Follow::Expo) => state.pad_expo_could_open(output),
+        Action::Follow(Follow::Cube | Follow::PreviousGroup | Follow::NextGroup) => {
+            state.pad_cube_could_open(output)
+        }
+        Action::Once(_) => true,
+    }
+}
+
 /// Ends the gesture that the desktop has of `screen`'s fingers without what it does.
 pub(super) fn cancel_on_screen(state: &mut State, screen: DeviceId) {
     let stream = state.input.gesture.as_ref();
@@ -265,8 +281,9 @@ pub(super) fn go_on_on_screen(
             state.input.gesture = Some(stream);
         }
         motion => {
+            let cancelled = motion.is_some() || interrupted(state, drive);
             if let Owner::Desktop(drive, _) = stream.owner {
-                drive.finish(state, motion.is_some(), time_us);
+                drive.finish(state, cancelled, time_us);
             }
         }
     }

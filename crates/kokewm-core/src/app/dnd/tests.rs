@@ -8,6 +8,7 @@ use koke_geom::Point;
 
 use crate::app::census_keys::DRAGS;
 use crate::assert_census_eq;
+use crate::input::InputEvent;
 use crate::testkit::client::{
     ClientSurface, ClientToplevel, DragEvent, PointerFrame, PopupParent, PopupSpec, SeatEvent,
     ShmContents, SourceEvent, TestClient,
@@ -751,4 +752,29 @@ fn the_pointer_comes_back_in_a_frame_after_the_source_went() {
         events.any(|e| matches!(e, SeatEvent::PointerEnter { .. }))
     };
     assert!(frames.iter().any(entered), "{frames:?}");
+}
+
+/// The buttons go up by themselves (the session pauses, the pointer leaves the nested
+/// window): the user dropped nothing.
+#[test]
+fn a_drag_whose_button_went_up_without_the_user_is_cancelled() {
+    for reset in [InputEvent::PointerReset, InputEvent::PointerLeft] {
+        let mut c = TwoClients::new();
+        c.start_drag(true);
+        c.move_to((80.0, 70.0));
+        assert!(matches!(
+            c.target.drag_events()[..],
+            [DragEvent::Enter { .. }, ..]
+        ));
+        c.fixture.inject(reset.clone());
+        c.both();
+        let events = c.target.drag_events();
+        assert!(!events.contains(&DragEvent::Drop), "{reset:?}: {events:?}");
+        assert_eq!(events.last(), Some(&DragEvent::Leave), "{reset:?}");
+        let told = c.source.source_events();
+        assert_eq!(told.last(), Some(&SourceEvent::Cancelled), "{told:?}");
+        assert!(c.fixture.state().drag.is_none());
+        assert!(!c.fixture.state().seat.pointer.is_grabbed());
+        assert_eq!(c.fixture.census().count(DRAGS), 0);
+    }
 }

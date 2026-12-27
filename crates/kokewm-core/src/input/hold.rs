@@ -23,7 +23,7 @@ pub(crate) enum Origin {
 /// held motion of the same kind (a device's, a relative one that does not move the pointer,
 /// an absolute one on the same output) joins it instead of taking a place, and so does a
 /// tablet's tool or the fingers on a touch screen that only move on (`ToolEvent::absorb`,
-/// `TouchFrame::absorb`).
+/// `TouchFrame::absorb`), unless one of the held events has a finger come down.
 #[derive(Debug, Default)]
 pub(crate) struct HoldQueue {
     events: VecDeque<(InputEvent, Origin)>,
@@ -38,12 +38,33 @@ impl HoldQueue {
     }
 
     pub(crate) fn push_from(&mut self, ev: InputEvent, origin: Origin) -> Result<(), InputEvent> {
+        match self.join(ev, origin) {
+            Some(ev) => self.push_apart(ev, origin),
+            None => Ok(()),
+        }
+    }
+
+    /// Holds `ev` as [`Self::push_from`] does, but joins it to nothing: whoever gets it needs
+    /// the whole way.
+    pub(crate) fn push_apart(&mut self, ev: InputEvent, origin: Origin) -> Result<(), InputEvent> {
+        if self.events.len() == HOLD_CAPACITY {
+            return Err(ev);
+        }
+        self.events.push_back((ev, origin));
+        Ok(())
+    }
+
+    /// Joins `ev` to the last held event, if both are one motion: else gives it back.
+    fn join(&mut self, ev: InputEvent, origin: Origin) -> Option<InputEvent> {
+        // How far a finger went decides what it does, and one that came down did not begin yet.
+        let lands = |(ev, _): &(InputEvent, Origin)| matches!(ev, InputEvent::Touch(frame) if frame.presses());
+        let may_begin = matches!(ev, InputEvent::Touch(_)) && self.events.iter().any(lands);
         let last = self
             .events
             .back_mut()
-            .filter(|(_, from)| *from == origin)
+            .filter(|(_, from)| *from == origin && !may_begin)
             .map(|(ev, _)| ev);
-        let ev = match (last, ev) {
+        match (last, ev) {
             (
                 Some(InputEvent::PointerMotion {
                     delta,
@@ -74,34 +95,23 @@ impl HoldQueue {
                     unaccel.y() + more_unaccel.y(),
                 );
                 *time_us = later;
-                return Ok(());
+                None
             }
             (
                 Some(last @ InputEvent::PointerMotionAbsolute { .. }),
                 ev @ InputEvent::PointerMotionAbsolute { .. },
             ) if same_output(last, &ev) => {
                 *last = ev;
-                return Ok(());
+                None
             }
             (Some(InputEvent::Tablet(last)), InputEvent::Tablet(next)) => {
-                if last.absorb(&next) {
-                    return Ok(());
-                }
-                InputEvent::Tablet(next)
+                (!last.absorb(&next)).then_some(InputEvent::Tablet(next))
             }
             (Some(InputEvent::Touch(last)), InputEvent::Touch(next)) => {
-                if last.absorb(&next) {
-                    return Ok(());
-                }
-                InputEvent::Touch(next)
+                (!last.absorb(&next)).then_some(InputEvent::Touch(next))
             }
-            (_, ev) => ev,
-        };
-        if self.events.len() == HOLD_CAPACITY {
-            return Err(ev);
+            (_, ev) => Some(ev),
         }
-        self.events.push_back((ev, origin));
-        Ok(())
     }
 
     /// Lets the held events go, in order.
@@ -187,7 +197,7 @@ mod tests {
     use smithay::backend::input::{TabletToolCapabilities, TabletToolDescriptor, TabletToolType};
     use smithay::input::keyboard::Keycode;
 
-    use super::{HOLD_CAPACITY, HoldQueue};
+    use super::{HOLD_CAPACITY, HoldQueue, Origin};
     use crate::input::tablet::{ToolAction, ToolAxes, ToolEvent};
     use crate::input::touch::{FingerAction, FingerChange, TouchFrame};
     use crate::input::{DeviceId, InputEvent, KeySource, OutputId};
@@ -290,15 +300,6 @@ mod tests {
     fn fingers_that_move_on_take_one_place() {
         let at = |x: f64| [x, 0.5];
         let mut queue = HoldQueue::default();
-        let down = fingers(
-            1,
-            &[
-                (0, FingerAction::Down(at(0.1))),
-                (1, FingerAction::Down(at(0.2))),
-            ],
-            0,
-        );
-        queue.push(down.clone()).expect("room");
         for (slot, x, time_us) in [(0, 0.3, 1), (1, 0.4, 2), (0, 0.5, 3)] {
             let moves = fingers(1, &[(slot, FingerAction::Motion(at(x)))], time_us);
             queue.push(moves).expect("room");
@@ -323,7 +324,30 @@ mod tests {
             ],
             3,
         );
-        assert_eq!(held, [down, moved, elsewhere, up]);
+        assert_eq!(held, [moved, elsewhere, up]);
+    }
+
+    /// Whether they drag, scroll or tap shows only from their whole way.
+    #[test]
+    fn fingers_that_come_down_are_told_of_wherever_they_go() {
+        let at = |x: f64| [x, 0.5];
+        let there = |x: f64, time_us| fingers(1, &[(0, FingerAction::Motion(at(x)))], time_us);
+        let told = |queue: &mut HoldQueue| Vec::from_iter(queue.drain().map(|(event, _)| event));
+        let mut queue = HoldQueue::default();
+        let down = fingers(1, &[(0, FingerAction::Down(at(0.1)))], 0);
+        let all = [down, there(0.3, 1), there(0.1, 2)];
+        for event in &all {
+            queue.push(event.clone()).expect("room");
+        }
+        assert_eq!(told(&mut queue), all);
+
+        // One that came down before the wait, as whoever has it says.
+        for event in &all[1..] {
+            queue
+                .push_apart(event.clone(), Origin::Backend)
+                .expect("room");
+        }
+        assert_eq!(told(&mut queue), all[1..]);
     }
 
     #[test]

@@ -396,6 +396,23 @@ impl State {
             .is_some_and(|(items, _)| !items.is_empty())
     }
 
+    /// Whether [`Self::open_declared_mode`] would open mode `id` on `output`, were nothing else
+    /// shown and the session not locked.
+    pub(super) fn declared_mode_could_open(
+        &mut self,
+        id: OverviewModeId,
+        output: OutputId,
+    ) -> bool {
+        self.follow_declared_overviews();
+        let Some(mode) = self.declared_overviews.held(id).map(Rc::clone) else {
+            return false;
+        };
+        let paths = draw_paths(mode.properties.source, &mode.templates);
+        self.declared_overviews.may_open(&mode)
+            && self.overview_paths_may_run(&paths)
+            && self.declared_mode_has_items(id, output)
+    }
+
     /// The order `mode`'s items are gathered in when it opens on `output`: a group row from the
     /// group shown there (J-6710), the other sources' own.
     fn declared_opening_order(&self, mode: &DeclaredMode, output: OutputId) -> ItemOrder {
@@ -545,7 +562,7 @@ impl State {
     /// on the round's step), not a slide to it.
     fn declared_opening_goes_on(&mut self, opening: &Opening, now: MonoTime) {
         if opening.pointer {
-            self.declared_drag_starts();
+            self.declared_drag_starts(true);
         }
         self.declared_step(now);
         if let Some(key) = &opening.key {

@@ -9,10 +9,12 @@ use smithay::input::pointer::CursorImageStatus;
 use super::TouchSaid::{Cancel, Down, Frame, Motion, Up};
 use super::*;
 use crate::app::agent::{Decision, Scope};
+use crate::app::declared_copy::source::BuiltIns;
 use crate::testkit::client::{
     ClientPopup, DecorationMode, DragEvent, PopupParent, PopupSpec, ResizeEdge, ShmContents,
+    SourceEvent,
 };
-use crate::testkit::input_codes::{BTN_LEFT, KEY_LEFTMETA};
+use crate::testkit::input_codes::{BTN_LEFT, BTN_MIDDLE, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA};
 
 const MIME: &str = "text/plain;charset=utf-8";
 
@@ -167,8 +169,71 @@ fn a_finger_presses_a_button_of_the_frame_and_taken_back_does_not() {
     f.roundtrip(&mut client).expect("a roundtrip");
     assert!(!client.close_requested(window), "taken back");
     assert_at_rest(&f);
+    // The mouse's button is down as well.
+    hand.down(&mut f, 0, 56.0, 16.0);
+    f.button(BTN_LEFT, true);
+    hand.does(&mut f, &[(0, FingerAction::Cancel)]);
+    f.button(BTN_LEFT, false);
+    f.roundtrip(&mut client).expect("a roundtrip");
+    assert!(!client.close_requested(window), "taken back");
+    assert_at_rest(&f);
     hand.down(&mut f, 0, 56.0, 16.0);
     hand.up(&mut f, 0);
+    f.roundtrip(&mut client).expect("a roundtrip");
+    assert!(client.close_requested(window));
+    assert_at_rest(&f);
+}
+
+/// The screen takes one finger back, which takes all of them back: what goes up after it in
+/// the same frame, or without a word, presses nothing.
+#[test]
+fn no_finger_presses_after_one_is_taken_back() {
+    let (mut f, mut client, window, _) = with_frame();
+    let mut hand = Hand::new(PANEL);
+    let on_the_button = (0, FingerAction::Down(at(56.0, 16.0)));
+    let elsewhere = |slot| (slot, FingerAction::Down(at(600.0, 400.0)));
+    let frames: [&[&[(i32, FingerAction)]]; 4] = [
+        &[
+            &[on_the_button],
+            &[elsewhere(1)],
+            &[(1, FingerAction::Cancel), (0, FingerAction::Up)],
+            &[(1, FingerAction::Up)],
+        ],
+        // It went up, and the screen lost that.
+        &[&[on_the_button], &[elsewhere(0)], &[(0, FingerAction::Up)]],
+        &[
+            &[on_the_button, elsewhere(1)],
+            &[
+                elsewhere(2),
+                (1, FingerAction::Cancel),
+                (0, FingerAction::Up),
+            ],
+            &[(2, FingerAction::Up)],
+        ],
+        // The one that is taken back came down in that frame.
+        &[
+            &[on_the_button],
+            &[
+                elsewhere(1),
+                elsewhere(2),
+                (2, FingerAction::Cancel),
+                (0, FingerAction::Up),
+            ],
+            &[(1, FingerAction::Up)],
+        ],
+    ];
+    for frames in frames {
+        for changes in frames {
+            hand.does(&mut f, changes);
+        }
+        f.roundtrip(&mut client).expect("a roundtrip");
+        assert!(!client.close_requested(window), "{frames:?}");
+        assert_at_rest(&f);
+    }
+    // One that goes up before the other is taken back did press.
+    hand.does(&mut f, &[on_the_button]);
+    hand.does(&mut f, &[elsewhere(1)]);
+    hand.does(&mut f, &[(0, FingerAction::Up), (1, FingerAction::Cancel)]);
     f.roundtrip(&mut client).expect("a roundtrip");
     assert!(client.close_requested(window));
     assert_at_rest(&f);
@@ -310,6 +375,76 @@ fn a_drag_goes_on_with_the_finger_and_drops_where_it_goes_up() {
     }
 }
 
+/// Nobody dropped it: the session pauses, or the screen takes the finger back.
+#[test]
+fn a_drag_whose_finger_did_not_go_up_is_cancelled() {
+    type Takes = (&'static str, fn(&mut Fixture, &mut Hand));
+    let ends: [Takes; 4] = [
+        ("a pause", |f, _| {
+            f.state_mut().session_pausing();
+            f.inject(InputEvent::PointerReset);
+        }),
+        ("the screen", |f, hand| {
+            hand.does(f, &[(0, FingerAction::Cancel)]);
+        }),
+        ("the screen, the mouse's button down", |f, hand| {
+            f.button(BTN_LEFT, true);
+            hand.does(f, &[(0, FingerAction::Cancel)]);
+            f.button(BTN_LEFT, false);
+        }),
+        ("the screen goes", |f, _| unplug(f, PANEL)),
+    ];
+    for (takes, (what, end)) in [true, false].into_iter().flat_map(|t| ends.map(|e| (t, e))) {
+        let mut f = Fixture::new().expect("a fixture");
+        plug(&mut f, touch_screen(PANEL, "a panel"));
+        let mut source = f.connect().expect("a client");
+        f.roundtrip(&mut source).expect("a roundtrip");
+        if takes {
+            source.take_touch().expect("the fingers");
+        }
+        let window = f.map_toplevel(&mut source).expect("a window");
+        source.create_data_device().expect("a data device");
+        let mut target = f.connect().expect("a client");
+        target.create_data_device().expect("a data device");
+        target.accept_drags(MIME);
+        f.map_toplevel(&mut target).expect("a window");
+        let ids = window_ids(&f);
+        place_window(&mut f, ids[0], 0.0, 0.0);
+        place_window(&mut f, ids[1], 200.0, 0.0);
+        f.settle(&mut [&mut source, &mut target]).expect("settled");
+        let mut hand = Hand::new(PANEL);
+        hand.down(&mut f, 0, 10.0, 10.0);
+        if !takes {
+            hand.moves(&mut f, 0, 30.0, 10.0);
+        }
+        f.settle(&mut [&mut source, &mut target]).expect("settled");
+        source
+            .start_drag(window, MIME, b"by finger", false)
+            .expect("a drag");
+        f.settle(&mut [&mut source, &mut target]).expect("settled");
+        hand.moves(&mut f, 0, 210.0, 10.0);
+        f.settle(&mut [&mut source, &mut target]).expect("settled");
+        assert!(matches!(
+            target.drag_events()[..],
+            [DragEvent::Enter { .. }, ..]
+        ));
+
+        end(&mut f, &mut hand);
+        f.settle(&mut [&mut source, &mut target]).expect("settled");
+        let events = target.drag_events();
+        assert_eq!(events.last(), Some(&DragEvent::Leave), "{what}: {events:?}");
+        assert!(!events.contains(&DragEvent::Drop), "{what}: {events:?}");
+        let told = source.source_events();
+        assert_eq!(
+            told.last(),
+            Some(&SourceEvent::Cancelled),
+            "{what}: {told:?}"
+        );
+        assert!(f.state().drag.is_none(), "{what}");
+        assert_at_rest(&f);
+    }
+}
+
 #[test]
 fn a_mode_that_opens_ends_the_touch_and_has_the_next_one() {
     let (mut f, mut client, _) = with_panel();
@@ -335,6 +470,39 @@ fn a_mode_that_opens_ends_the_touch_and_has_the_next_one() {
     assert_eq!(shown.map(|group| group.0), Some(2));
     assert_eq!(told(&mut f, &mut client), (vec![], vec![]));
     assert_at_rest(&f);
+}
+
+/// Ctrl+Alt and a finger turn the cube, kokeWM's own or a declared one: it shows the workspace
+/// it is let go on, and the one before if nobody let go.
+#[test]
+fn a_cube_whose_finger_was_taken_back_shows_the_workspace_it_did() {
+    let own = [BuiltIns::StandIn, BuiltIns::Retired];
+    for (own, let_go) in own.into_iter().flat_map(|own| [(own, true), (own, false)]) {
+        let (mut f, _client, _) = with_panel();
+        workspaces(&mut f);
+        if own == BuiltIns::Retired {
+            f.state_mut().set_built_ins(own);
+            f.state_mut().hold_the_default_package();
+        }
+        for key in [KEY_LEFTALT, KEY_LEFTCTRL] {
+            f.key(key, true);
+        }
+        let mut hand = Hand::new(PANEL);
+        hand.down(&mut f, 0, 400.0, 300.0);
+        assert!(f.state().mode_owns_pointer(), "the cube is open");
+        hand.moves(&mut f, 0, 250.0, 300.0);
+        if let_go {
+            hand.up(&mut f, 0);
+        } else {
+            hand.does(&mut f, &[(0, FingerAction::Cancel)]);
+        }
+        let shown = f.state().windows.shown_group(f.output_id());
+        let expected = if let_go { 2 } else { 1 };
+        assert_eq!(shown.map(|group| group.0), Some(expected), "{own:?}");
+        settles(&mut f);
+        assert_eq!(f.state().overview_shown(), None, "{own:?}: it closed");
+        assert_at_rest(&f);
+    }
 }
 
 /// Asks for a pick of `kind`: its caller's reply.
@@ -370,6 +538,35 @@ fn a_finger_selects_the_area_of_a_pick_and_taken_back_selects_none() {
     };
     assert_eq!(picked(reply), Ok(Ok(Picked::Area(area))));
     assert_at_rest(&f);
+}
+
+/// Another button of the mouse, or the same one, is down as the finger is taken back.
+#[test]
+fn an_area_whose_finger_was_taken_back_is_not_chosen_by_a_mouse() {
+    for button in [BTN_MIDDLE, BTN_LEFT] {
+        let (mut f, _client, _) = with_panel();
+        let reply = pick(&mut f, PickKind::Area);
+        let mut hand = Hand::new(PANEL);
+        hand.down(&mut f, 0, 600.0, 400.0);
+        hand.moves(&mut f, 0, 700.0, 500.0);
+        f.button(button, true);
+        hand.does(&mut f, &[(0, FingerAction::Cancel)]);
+        let still: Vec<u32> = (button != BTN_LEFT).then_some(button).into_iter().collect();
+        assert_eq!(f.state().input.buttons(), still, "its own button is down");
+        f.button(button, false);
+        assert!(f.state().screenshot_owns_input(), "it goes on: {button}");
+        assert_at_rest(&f);
+        hand.down(&mut f, 0, 100.0, 50.0);
+        hand.moves(&mut f, 0, 300.0, 200.0);
+        hand.up(&mut f, 0);
+        let area = ShotArea {
+            x: 100,
+            y: 50,
+            width: 200,
+            height: 150,
+        };
+        assert_eq!(picked(reply), Ok(Ok(Picked::Area(area))));
+    }
 }
 
 fn show_controls(f: &mut Fixture) {

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Fingers, a mouse, a lock and a waiting policy in every order: nothing is left pressed, and
-//! what comes next works.
+//! Fingers, a mouse, a lock and a waiting policy in every order: nothing is left pressed, for
+//! kokeWM or for the client, and what comes next works.
+
+use std::collections::BTreeSet;
 
 use super::*;
 use crate::app::input::release_held;
@@ -42,6 +44,50 @@ fn orders(hands: &[&[Step]]) -> Vec<Vec<Step>> {
         }
     }
     all
+}
+
+/// What a client has to take for down, from what it was told.
+#[derive(Debug, Default, PartialEq)]
+struct Pressed {
+    fingers: BTreeSet<i32>,
+    buttons: BTreeSet<u32>,
+}
+
+impl Pressed {
+    fn hears(&mut self, (touch, pointer): &(Vec<TouchSaid>, Vec<SeatEvent>), what: &[Step]) {
+        for said in touch {
+            let sound = match said {
+                TouchSaid::Down(id, ..) => self.fingers.insert(*id),
+                TouchSaid::Up(id) => self.fingers.remove(id),
+                TouchSaid::Motion(id, ..) => self.fingers.contains(id),
+                TouchSaid::Cancel => {
+                    self.fingers.clear();
+                    true
+                }
+                TouchSaid::Frame => true,
+            };
+            assert!(sound, "{what:?}: {said:?} of {touch:?}");
+        }
+        for event in pointer {
+            let sound = match event {
+                SeatEvent::Button {
+                    button,
+                    pressed: true,
+                } => self.buttons.insert(*button),
+                SeatEvent::Button {
+                    button,
+                    pressed: false,
+                } => self.buttons.remove(button),
+                // A press that is taken back is let go by a leave.
+                SeatEvent::PointerLeave { .. } => {
+                    self.buttons.clear();
+                    true
+                }
+                _ => true,
+            };
+            assert!(sound, "{what:?}: {event:?} of {pointer:?}");
+        }
+    }
 }
 
 struct Desk {
@@ -120,19 +166,20 @@ impl Desk {
         }
         assert_at_rest(&self.f);
         assert_eq!(self.f.state().input_deadline(), None, "{steps:?}");
-        let (touch, pointer) = told(&mut self.f, &mut self.client);
-        let count = |pressed: bool| {
-            let is = |event: &&SeatEvent| matches!(event, SeatEvent::Button { pressed: p, .. } if *p == pressed);
-            pointer.iter().filter(is).count()
-        };
-        assert!(count(true) >= count(false), "{steps:?}: {pointer:?}");
+        let said = told(&mut self.f, &mut self.client);
+        let mut down = Pressed::default();
+        down.hears(&said, steps);
+        assert_eq!(down, Pressed::default(), "{steps:?}: {said:?}");
         if !self.takes {
-            assert_eq!(touch, [], "{steps:?}");
+            assert_eq!(said.0, [], "{steps:?}");
         }
 
         self.hand.down(&mut self.f, 0, 50.0, 50.0);
         self.hand.up(&mut self.f, 0);
-        let (touch, pointer) = told(&mut self.f, &mut self.client);
+        let said = told(&mut self.f, &mut self.client);
+        down.hears(&said, steps);
+        assert_eq!(down, Pressed::default(), "{steps:?}: {said:?}");
+        let (touch, pointer) = said;
         let press = SeatEvent::Button {
             button: BTN_LEFT,
             pressed: true,
@@ -148,8 +195,10 @@ impl Desk {
         self.f.pointer_at(60.0, 60.0);
         self.f.button(BTN_LEFT, true);
         self.f.button(BTN_LEFT, false);
-        let (_, pointer) = told(&mut self.f, &mut self.client);
-        assert!(pointer.contains(&press), "{steps:?}: {pointer:?}");
+        let said = told(&mut self.f, &mut self.client);
+        down.hears(&said, steps);
+        assert_eq!(down, Pressed::default(), "{steps:?}: {said:?}");
+        assert!(said.1.contains(&press), "{steps:?}: {said:?}");
         assert_at_rest(&self.f);
     }
 }
@@ -169,6 +218,7 @@ fn no_order_of_two_fingers_and_a_mouse_leaves_anything_held() {
     plays_all(&[&first, &[Down(1), Drags(1), Up(1)]]);
     plays_all(&[&first, &[Mouse(true), Mouse(false)]]);
     plays_all(&[&[Down(0), Up(0)], &[Mouse(true), MouseMoves, Mouse(false)]]);
+    plays_all(&[&first, &[Down(1), Up(1)], &[Mouse(true), Mouse(false)]]);
 }
 
 #[test]
@@ -176,6 +226,11 @@ fn nor_does_one_in_which_the_screen_takes_a_finger_back() {
     plays_all(&[&[Down(0), Drags(0), TakenBack(0)], &[Down(1), Up(1)]]);
     plays_all(&[
         &[Down(0), Drags(0), TakenBack(0)],
+        &[Mouse(true), Mouse(false)],
+    ]);
+    plays_all(&[
+        &[Down(0), Drags(0), TakenBack(0)],
+        &[Down(1), Up(1)],
         &[Mouse(true), Mouse(false)],
     ]);
 }

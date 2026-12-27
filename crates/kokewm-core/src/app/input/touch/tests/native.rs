@@ -183,3 +183,46 @@ fn a_client_that_asks_during_a_touch_is_told_of_it() {
     hand.up(&mut f, 0);
     assert_at_rest(&f);
 }
+
+/// All that one frame of the screen told is one of the client's, in the order it was told.
+#[test]
+fn what_the_screen_tells_at_once_is_one_frame_in_its_order() {
+    let (mut f, mut client, window) = with_panel();
+    let mut hand = Hand::new(PANEL);
+    let both = [
+        (0, FingerAction::Down(at(10.0, 10.0))),
+        (1, FingerAction::Down(at(20.0, 20.0))),
+    ];
+    hand.does(&mut f, &both);
+    fingers(&mut f, &mut client);
+    hand.does(&mut f, &[(0, FingerAction::Up), (1, FingerAction::Up)]);
+    assert_eq!(fingers(&mut f, &mut client), [Up(0), Up(1), Frame]);
+    assert_at_rest(&f);
+
+    hand.does(&mut f, &both);
+    fingers(&mut f, &mut client);
+    let moves = (0, FingerAction::Motion(at(12.0, 10.0)));
+    hand.does(&mut f, &[moves, (1, FingerAction::Up)]);
+    let said = fingers(&mut f, &mut client);
+    assert_eq!(said, [Motion(0, 12.0, 10.0), Up(1), Frame]);
+    // The finger that leads gives way to one in its own slot, which has another number.
+    let again = [
+        (0, FingerAction::Up),
+        (0, FingerAction::Down(at(30.0, 30.0))),
+    ];
+    hand.does(&mut f, &again);
+    let said = fingers(&mut f, &mut client);
+    assert_eq!(said, [Up(0), Down(1, on(window), 30.0, 30.0), Frame]);
+    // And to one that comes down before it goes up.
+    let before = [
+        (3, FingerAction::Down(at(40.0, 40.0))),
+        (0, FingerAction::Up),
+    ];
+    hand.does(&mut f, &before);
+    let said = fingers(&mut f, &mut client);
+    assert_eq!(said, [Down(0, on(window), 40.0, 40.0), Up(1), Frame]);
+    assert!(f.state().input.touches.hold_pointer(), "it leads");
+    hand.up(&mut f, 3);
+    assert_eq!(fingers(&mut f, &mut client), [Up(0), Frame]);
+    assert_at_rest(&f);
+}

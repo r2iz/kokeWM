@@ -360,6 +360,9 @@ pub(super) fn button(
     let mut mode_press = false;
     if pressed {
         let first = !moving && state.input.buttons.is_empty();
+        if state.input.buttons.is_empty() {
+            state.input.first_press = Some((source, button));
+        }
         state.input.buttons.push(button);
         if first {
             state.layers_pressed(hit.as_ref());
@@ -387,6 +390,7 @@ pub(super) fn button(
     } else {
         state.input.buttons.retain(|&b| b != button);
         if state.input.buttons.is_empty() {
+            state.input.first_press = None;
             state.overview_released();
             state.drag_released();
             pick_release = true;
@@ -526,13 +530,23 @@ pub(super) fn reset(state: &mut State) {
 }
 
 /// Takes the press of `button` by `source` back: the pointer goes off what it is on, and the
-/// button up on nothing, so that nobody has a click or a drop of it. A client's own popups'
-/// grab stays.
+/// button up on nothing, so that nobody has a click or a drop of it. What the press began of a
+/// mode or a pick ends with it, whatever else is still down. A client's own popups' grab stays.
+/// Where another source has the same button down, what the press does is that source's; if
+/// `source` pressed first, all it does is its own, and the other's press ends with it.
 pub(super) fn take_back(state: &mut State, source: Option<u64>, button: u32, time_us: u64) {
-    let sources = &mut state.input.button_sources;
-    if !sources.remove(&(source, button)) || sources.iter().any(|&(_, held)| held == button) {
+    if !state.input.button_sources.remove(&(source, button)) {
         return;
     }
+    let first = state.input.first_press == Some((source, button));
+    if first {
+        state.input.first_press = None;
+    }
+    let mut sources = state.input.button_sources.iter();
+    if !first && sources.any(|&(_, held)| held == button) {
+        return;
+    }
+    (state.input.button_sources).retain(|&(_, held)| held != button);
     state.cancel_toplevel_drag();
     state.input.control.moving = None;
     state.input.pointer_given = None;
@@ -564,12 +578,20 @@ pub(super) fn take_back(state: &mut State, source: Option<u64>, button: u32, tim
     state.decorations_cancelled();
     state.live_cursors_cancelled();
     if state.input.buttons.is_empty() {
-        state.overview_press_forgotten();
-        state.screenshot_press_forgotten();
+        state.input.first_press = None;
+    }
+    if first || state.input.buttons.is_empty() {
+        forget_first_press(state);
     }
     state.interactive.forget_snap();
     state.finish_interactive();
     state.finish_effect_drag();
+}
+
+/// The press that began something of a mode or a pick is taken back.
+fn forget_first_press(state: &mut State) {
+    state.overview_press_forgotten();
+    state.screenshot_press_forgotten();
 }
 
 /// The pointer left every output: the buttons down go up, then it leaves its surface.
@@ -597,12 +619,15 @@ pub(super) fn left(state: &mut State) {
 }
 
 /// Lets the buttons down go up, in the order they went down, without their own releases:
-/// the surface that has the pointer sees them go up, and a decoration's button they pressed
-/// does nothing (as when it is released off the button), nor does a move's snap.
+/// the surface that has the pointer sees them go up, a drag is cancelled, not dropped, and a
+/// decoration's button they pressed does nothing (as when it is released off the button), nor
+/// does a move's snap, the area of a pick or what turned a mode.
 fn release_buttons(state: &mut State) {
-    state.cancel_toplevel_drag();
+    state.cancel_drag();
+    forget_first_press(state);
     state.input.control.moving = None;
     state.input.button_sources.clear();
+    state.input.first_press = None;
     let pointer = state.seat.pointer.clone();
     let time = InputTime::from_micros(micros(state.clock.now()));
     for button in std::mem::take(&mut state.input.buttons) {
@@ -615,8 +640,6 @@ fn release_buttons(state: &mut State) {
         pointer.button(state, &event);
         state.decoration_button(None, button, false);
     }
-    // A drop these releases make is not the user's: no focus follows it.
-    state.take_drop();
     state.interactive.forget_snap();
 }
 

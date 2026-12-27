@@ -891,25 +891,14 @@ pub(super) fn leave_clients(state: &mut State) {
     }
 }
 
-/// Takes back what every tool touches, and forgets where it is: nobody may tell when it goes.
+/// Takes back what every tool touches, and forgets where it is: nobody may tell when it goes
+/// (the session pauses, the machine sleeps).
 pub(super) fn forget(state: &mut State) {
     let time_us = micros(state.clock.now());
     for tool in tools(state) {
         goes(state, &tool, Presses::TakenBack, time_us);
     }
     state.settle_pointer();
-}
-
-/// Forgets where every tool is and what it touches: the pointer's buttons are about to go up
-/// by themselves (a reset).
-pub(super) fn reset(state: &mut State) {
-    leave_clients(state);
-    let tablets = &mut state.input.tablets;
-    tablets.leading = None;
-    for tool in tablets.tools.values_mut() {
-        tool.near = None;
-    }
-    state.mark_pointer_stale();
 }
 
 /// Whether `event`, before which no motion waits, is a touch of an agent's panel or its end:

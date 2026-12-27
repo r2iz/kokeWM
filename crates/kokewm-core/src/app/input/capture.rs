@@ -110,7 +110,7 @@ pub(super) fn start(state: &mut State, crossing: Crossing) {
         && let Some(over) = state.barrier_crossed(crossing.from, crossing.to, landed)
     {
         // The capture takes the pens' events and tells its client none of them.
-        tablet::reset(state);
+        tablet::forget(state);
         state.start_capture(over, crossing.to);
     }
 }

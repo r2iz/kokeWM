@@ -119,6 +119,8 @@ pub(crate) struct Dragging {
     when: MonoTime,
     /// The first axis's value per second at the last move.
     velocity: f64,
+    /// Its press opened the mode.
+    opened: bool,
 }
 
 impl State {
@@ -147,8 +149,9 @@ impl State {
         self.declared_snap(spin, 0.0);
     }
 
-    /// The drag of the open mode holds from where the pointer is.
-    pub(super) fn declared_drag_starts(&mut self) {
+    /// The drag of the open mode holds from where the pointer is. Its press `opened` the mode,
+    /// or came on the open one.
+    pub(super) fn declared_drag_starts(&mut self, opened: bool) {
         let at = self.pointer_location();
         let now = self.clock.now();
         let Some(open) = &mut self.overview.declared else {
@@ -165,6 +168,7 @@ impl State {
             at,
             when: now,
             velocity: 0.0,
+            opened,
         });
     }
 
@@ -267,7 +271,7 @@ impl State {
             return;
         }
         let Some((hit, action, under)) = self.declared_clicked(at) else {
-            self.declared_drag_starts();
+            self.declared_drag_starts(false);
             return;
         };
         if let Some(index) = hit.item.and_then(|(_, item)| self.declared_item_now(item)) {
@@ -380,10 +384,28 @@ impl State {
     }
 
     /// The press on the open mode's own is taken back: its release is no click, and drops nothing.
+    /// A lifted window flies back to its tile, a drag goes back to the page of the choice there
+    /// was, and the mode closes if the press opened it.
     pub(in crate::app::overview) fn declared_press_forgotten(&mut self) {
-        if let Some(open) = &mut self.overview.declared {
-            open.press = None;
+        let now = self.clock.now();
+        let Some(open) = &mut self.overview.declared else {
+            return;
+        };
+        match (open.press.take(), open.dragging.take()) {
+            (Some(Press::Lifted(lift)), _) => {
+                let velocity = self.declared_lift_velocity();
+                if let Some(from) = self.declared_lift_corners(&lift) {
+                    self.declared_flies(lift.window, lift.template, from, velocity);
+                }
+            }
+            (_, Some(drag)) if drag.opened => self.cancel_declared(),
+            (_, Some(_)) => {
+                let choice = open.choice;
+                open.page_to(choice, now);
+            }
+            (_, None) => return,
         }
+        self.redraw_moved();
     }
 
     /// Every button went up while the open declared mode owns the pointer: a drag that held
