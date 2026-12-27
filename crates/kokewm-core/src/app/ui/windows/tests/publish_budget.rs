@@ -91,6 +91,7 @@ fn prepared(
         decoration.built,
         decoration.motion,
         &facts.facts(),
+        &[],
     );
     (revision, prepared)
 }
@@ -161,6 +162,7 @@ fn switches(tree: &Arc<Tree>, loops: usize, cpu: &Rc<dyn CpuTime>) -> Vec<Durati
             built.built,
             built.motion,
             &facts.facts(),
+            &[],
         );
         let (took, _) = on_the_clock(cpu, || {
             play.published_prepared(window(1), Some(&small), None, at(2 * i - 1), ROOM)

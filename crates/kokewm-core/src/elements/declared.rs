@@ -22,6 +22,7 @@
 
 use std::any::Any;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use koke_color::SurfaceDecode;
 use koke_geom::{GlobalLogical, Homography, OutputFrame, OutputPhysical, Point, Rect};
@@ -147,7 +148,7 @@ impl NodePicture {
     }
 
     /// The names of what it shows.
-    pub(crate) fn names(&self) -> &[Rc<Names>] {
+    pub(crate) fn names(&self) -> &[Arc<Names>] {
         match self {
             Self::Thumbnail(thumbnail) => &thumbnail.names,
             Self::Layer(layer) => &layer.names,
@@ -174,7 +175,7 @@ pub(crate) struct SceneCardLayer {
     /// The decodes of the surfaces it shows: what its adaptation is made from.
     pub(crate) decodes: Vec<SurfaceDecode>,
     /// The names of what it shows ([`SceneThumbnail::names`]).
-    pub(crate) names: Vec<Rc<Names>>,
+    pub(crate) names: Vec<Arc<Names>>,
 }
 
 /// The elements of `declared` on `out` (whose namespace is `effects`), front to back: see

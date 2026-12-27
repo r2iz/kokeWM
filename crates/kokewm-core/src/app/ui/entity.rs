@@ -34,6 +34,7 @@ use super::layouts::{Lane, LayoutToken};
 use super::playback::Prepared;
 use super::pointer::Declared;
 use super::revision::{HeldTree, UiRevisionId, UiSceneRevision};
+use crate::capture::Names;
 
 /// The insets of kokeWM's emergency frame (m6-plan 4.5, ADR-031 decision 43: top 28, the
 /// other sides 3): `app::ui::emergency`'s.
@@ -90,6 +91,9 @@ pub(crate) struct OwnedFacts {
     pub(crate) title: String,
     /// The app id.
     pub(crate) app_id: String,
+    /// The names its tree may have been made under, if the policy made it for the window
+    /// (`rebuild`).
+    pub(crate) told: Vec<Arc<Names>>,
 }
 
 impl OwnedFacts {
@@ -99,6 +103,7 @@ impl OwnedFacts {
             states: facts.states,
             title: facts.title.to_owned(),
             app_id: facts.app_id.to_owned(),
+            told: Vec::new(),
         }
     }
 
@@ -569,7 +574,13 @@ impl<S: PartialOrd + Copy> UiEntity<S> {
                 declared,
                 ..
             } => Shown::Decorated {
-                revision: UiSceneRevision::built(tree.into_arc(), built, motion, &facts.facts()),
+                revision: UiSceneRevision::built(
+                    tree.into_arc(),
+                    built,
+                    motion,
+                    &facts.facts(),
+                    &facts.told,
+                ),
                 declared,
             },
             Proposal::Bare => Shown::Bare,

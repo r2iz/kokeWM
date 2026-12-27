@@ -53,7 +53,8 @@ pub(crate) struct Exchanged {
     /// (`koke_text::Accounts::shadow_work`; m8-plan 3.1).
     pub(crate) shadow_work: usize,
     /// A holder no longer draws what it drew ([`TextCache::take_results`]: a mask past one
-    /// raster's bounds let go of the mask before it): the outputs are to draw again.
+    /// raster's bounds let go of the mask before it; an earlier text, once nothing comes in its
+    /// place): the outputs are to draw again.
     pub(crate) unshown: bool,
 }
 
@@ -68,6 +69,8 @@ pub(crate) struct TextService {
     gone: bool,
     feed: MeasureFeed,
     notes: Vec<MeasureNote>,
+    #[cfg(all(test, feature = "gpu-tests"))]
+    answers_held: bool,
 }
 
 impl std::fmt::Debug for TextService {
@@ -165,6 +168,8 @@ impl TextService {
             gone: false,
             feed: MeasureFeed::default(),
             notes: Vec::new(),
+            #[cfg(all(test, feature = "gpu-tests"))]
+            answers_held: false,
         }
     }
 
@@ -203,7 +208,10 @@ impl TextService {
         self.start();
         let Some(worker) = &mut self.worker else {
             drop(self.estimated.drain());
-            return Exchanged::default();
+            return Exchanged {
+                unshown: cache.unanswered(),
+                ..Exchanged::default()
+            };
         };
         let asked = requests.len() + self.estimated.len();
         for (slot, request) in requests {
@@ -217,6 +225,13 @@ impl TextService {
             self.next_run = self.next_run.wrapping_add(1);
             worker.request(slot, request);
         }
+        #[cfg(all(test, feature = "gpu-tests"))]
+        if self.answers_held {
+            return Exchanged {
+                asked,
+                ..Exchanged::default()
+            };
+        }
         let polled: Polled = worker.poll();
         self.notes.extend(self.feed.note(worker.last_learned()));
         if !self.gone && !worker.is_alive() {
@@ -227,12 +242,16 @@ impl TextService {
         let remeasure =
             polled.fonts.is_some() || polled.results.iter().any(|r| r.slot.owner == LAYOUTS);
         let shadow_work = worker.accounts().shadow_work.bytes;
+        let mut unshown = cache.take_results(polled);
+        if self.gone {
+            unshown |= cache.unanswered();
+        }
         Exchanged {
             asked,
             results,
             remeasure,
             shadow_work,
-            unshown: cache.take_results(polled),
+            unshown,
         }
     }
 
@@ -299,6 +318,27 @@ impl TextService {
         if let Some(worker) = &mut self.worker {
             worker.cancel_owner(slot_owner(window));
         }
+    }
+
+    /// Whether the worker's answers wait for a later exchange, as if it were slow, for tests.
+    #[cfg(all(test, feature = "gpu-tests"))]
+    pub(crate) fn hold_answers(&mut self, held: bool) {
+        self.answers_held = held;
+    }
+
+    /// Whether every request was answered, and every answer taken that is not held.
+    #[cfg(all(test, feature = "gpu-tests"))]
+    pub(crate) fn idle(&self) -> bool {
+        self.worker.as_ref().is_none_or(|worker| {
+            // A request counts until its answer is taken.
+            let accounts = worker.accounts();
+            let held = if self.answers_held {
+                accounts.results.count
+            } else {
+                0
+            };
+            accounts.requests.count == held
+        })
     }
 
     /// Whether the worker runs.

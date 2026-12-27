@@ -6,7 +6,7 @@ mod ghost_look;
 
 use std::any::Any;
 use std::rc::Rc;
-use std::sync::Once;
+use std::sync::{Arc, Once};
 
 use koke_color::{AdaptStage, OutputAdapt, ScanoutEligibility, SurfaceDecode};
 use koke_geom::{
@@ -68,7 +68,7 @@ use super::plane::{
 use super::scanout::{ScanoutElement, ScanoutShapeElement};
 use super::sky::{SceneSky, SkyElement};
 use super::ui::aero::{BentGlassElement, BentPicture, GlassDrawn, GlassMap, MaskDraw, MaskReach};
-use super::ui::{UiElement, UiPiece, UiUnder, ui_elements};
+use super::ui::{UiElement, UiPiece, UiUnder, text_names, ui_elements};
 use super::withheld::{blacked_out, frame_box};
 use crate::capture::Names;
 use crate::fx::{GhostLook, ShaderSecond, Squeeze, VisualState, before_placement};
@@ -830,7 +830,7 @@ pub(crate) struct SceneThumbnail {
     pub(crate) decodes: Vec<SurfaceDecode>,
     /// The names of what it shows, kept as the decodes are: the captures it is hidden from
     /// follow them (ADR-045 decision 5).
-    pub(crate) names: Vec<Rc<Names>>,
+    pub(crate) names: Vec<Arc<Names>>,
 }
 
 /// A black cover over a whole output, at `alpha` (m4-plan E4: the start's fade). Its element
@@ -1496,6 +1496,9 @@ pub(crate) struct SceneUi {
     /// Its pieces: a `Vec<UiPiece<T>>` of the texture `T` of the renderer that draws the
     /// scene (the pieces of another renderer are not drawn); `None`: nothing to draw yet.
     pub(crate) pieces: Option<Rc<dyn Any>>,
+    /// On a face of the cube or of a declared mode, the pieces of the layer it is drawn from
+    /// (as [`Self::pieces`], which such a window has none of).
+    pub(crate) on_face: Option<Rc<dyn Any>>,
     /// While fx bends the window on a mesh (m6-plan U9; ADR-031 decision 45): its surfaces
     /// and these pieces drawn into one layer (`app::window_layers::bent`), which the mesh
     /// bends instead of both, the layer's rectangle grown by the decoration's reach; `None`:
@@ -1515,9 +1518,18 @@ impl SceneUi {
             client_radii: Radii::SQUARE,
             client_composite: None,
             pieces: None,
+            on_face: None,
             bent: None,
             bent_glasses: Vec::new(),
         }
+    }
+
+    /// The names that count for the texts it draws with textures `T` ([`text_names`]).
+    pub(crate) fn text_names<T: 'static>(&self) -> Vec<Arc<Names>> {
+        let drawn = self.pieces.as_ref().or(self.on_face.as_ref());
+        drawn
+            .and_then(|pieces| pieces.downcast_ref::<Vec<UiPiece<T>>>())
+            .map_or_else(Vec::new, |pieces| text_names(pieces))
     }
 }
 

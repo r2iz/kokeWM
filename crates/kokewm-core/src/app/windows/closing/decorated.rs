@@ -33,6 +33,7 @@
 //! last (judgment-log 145; the live mix is appendix A's).
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use koke_geom::{GlobalLogical, Homography, OutputFrame, Rect, Scale120};
 use koke_render::ops::TextureColor;
@@ -44,12 +45,13 @@ use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Size, Transfor
 
 use super::WaitingSeed;
 use crate::app::ui::paint::decorations::LatestPieces;
+use crate::capture::Names;
 use crate::elements::effect::{EffectRenderer, PlaneEffect, Radii, RoundedArea};
 use crate::elements::ghost::{GhostElement, GhostGlass, GhostMask};
 use crate::elements::layer::{ClientClip, bounding_rect, client_geometry};
 use crate::elements::plane::PlaneElement;
 use crate::elements::ui::aero::LyingImage;
-use crate::elements::ui::{UiElement, UiPiece, bent_elements};
+use crate::elements::ui::{UiElement, UiPiece, bent_elements, text_names};
 use crate::geom_bridge::{rect_from_smithay, render_scale_to_smithay};
 use crate::vk_smithay::renderer::layers::{LayerRenderer, LayerTarget};
 use crate::vk_smithay::renderer::snapshots::{Snapshot, SnapshotSeed};
@@ -228,6 +230,11 @@ impl<T: Clone> GhostDecoration<T> {
             glasses,
             client,
         })
+    }
+
+    /// The names that count for the texts it draws.
+    pub(crate) fn text_names(&self) -> Vec<Arc<Names>> {
+        text_names(&self.pieces)
     }
 
     /// The image's box: physical px from the window's surface tree's origin, at its scale.

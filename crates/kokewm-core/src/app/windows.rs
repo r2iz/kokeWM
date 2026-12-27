@@ -532,13 +532,24 @@ impl State {
 
     /// Updates the bounds of window `id` after a commit of one of its desynchronized
     /// subsurfaces, and tells its surfaces (the subsurface's new buffer, say) which outputs
-    /// they are on.
+    /// they are on. A client may draw in it alone and never commit its toplevel again: what it
+    /// says of the window since then is taken with this commit.
     fn subsurface_committed(&mut self, id: WindowId) {
         let Some(record) = self.windows.get(id) else {
             return;
         };
         record.window.on_commit();
+        let toplevel = record.window.toplevel().cloned();
         self.show_on_outputs(id);
+        if self.windows.is_mapped(id)
+            && let Some(toplevel) = toplevel
+            && let Some(facts) = self.new_client_facts(id, &toplevel)
+        {
+            let _known = self.windows.set_facts(id, facts);
+            self.decoration_follows_names(id);
+            self.refresh_window_icon_from_facts(id, &toplevel);
+            self.poll_policy();
+        }
     }
 
     /// Where window `id`, if it is fullscreen (its pending state), goes to cover the output

@@ -29,6 +29,8 @@
 //! adaptation (the callers' rule: one image cannot be adapted for its surfaces and not for its
 //! decoration).
 
+use std::sync::Arc;
+
 use koke_geom::{Homography, Scale120};
 use koke_render::ops::TextureColor;
 use smithay::backend::renderer::ImportAll;
@@ -46,6 +48,7 @@ use super::{
 use crate::app::capture::names_shown;
 use crate::app::color::planned_colors;
 use crate::app::color::revision::WindowColors;
+use crate::capture::Names;
 use crate::elements::commit::{DrawnBits, commit_of};
 use crate::elements::effect::{EffectRenderer, PlaneEffect, Radii, RoundedArea};
 use crate::elements::layer::{
@@ -53,7 +56,7 @@ use crate::elements::layer::{
     popup_layer_elements, sample_client, window_layer_elements,
 };
 use crate::elements::plane::PlaneElement;
-use crate::elements::ui::{UiElement, UiPiece, bent_elements};
+use crate::elements::ui::{UiElement, UiPiece, bent_elements, text_names};
 use crate::geom_bridge::{rect_from_smithay, render_scale_to_smithay};
 use crate::vk_smithay::layer_store::LayerRevision;
 use crate::vk_smithay::renderer::layers::{LayerRenderer, LayerTarget};
@@ -118,6 +121,14 @@ impl<T> LayerDecoration<'_, T> {
             UiPiece::Glass(glass) => glass.whole(),
             _ => None,
         })
+    }
+
+    /// The names that count for the layer of `window` it draws: those of the window's contents,
+    /// and those of the decoration's texts, which follow them later.
+    pub(crate) fn names(self, window: &Window) -> Vec<Arc<Names>> {
+        let mut names = names_shown(window);
+        names.extend(text_names(self.pieces));
+        names
     }
 
     /// The layer of `window` it draws: one key for a window's cut shares whatever their
@@ -408,7 +419,7 @@ impl WindowLayers {
             return Ok(None);
         };
         let decodes: Vec<_> = planned_colors().window(window).decodes().copied().collect();
-        let names = names_shown(window);
+        let names = frame.names(window);
         let layer = |stored: Stored| WindowLayer {
             image: stored.image,
             rect,
@@ -583,7 +594,7 @@ impl WindowLayers {
         self.kept_as(
             &key,
             &revision,
-            (decodes, names_shown(window)),
+            (decodes, frame.names(window)),
             keeping,
             |stored, revision| WindowLayer {
                 image: stored.image,

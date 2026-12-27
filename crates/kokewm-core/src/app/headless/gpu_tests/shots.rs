@@ -70,14 +70,14 @@ const GEOMETRY: [i32; 4] = [88, 66, 80, 60];
 const SHORT: &str = "the renderer is short of offscreen memory";
 
 /// A written shot: its picture read back from its file, and what its state told.
-struct Shot {
+pub(super) struct Shot {
     width: i32,
     height: i32,
     /// Its straight RGBA rows.
     rgba: Vec<u8>,
-    dressed: bool,
+    pub(super) dressed: bool,
     undressed: Option<String>,
-    ready: bool,
+    pub(super) ready: bool,
     scale: f64,
 }
 
@@ -92,7 +92,7 @@ impl Shot {
 /// the session ended (the headless mode's start listens on no socket here, so it has none). In
 /// memory, as beside a session's socket: on a disk others keep busy, a shot's file takes
 /// seconds to be synced.
-fn spool(s: &mut Session) -> tempfile::TempDir {
+pub(super) fn spool(s: &mut Session) -> tempfile::TempDir {
     let base = tempfile::tempdir_in("/dev/shm").expect("a directory");
     (s.app.runtime.state_mut()).open_window_shot_spool(&base.path().join("kokewm-t-shots"));
     base
@@ -107,7 +107,7 @@ fn identifier(s: &mut Session, id: WindowId) -> String {
 }
 
 /// Asks for a shot of window `id` by its identifier, with its shadow if `shadow`: its ticket.
-fn shoot(s: &mut Session, id: WindowId, shadow: bool) -> String {
+pub(super) fn shoot(s: &mut Session, id: WindowId, shadow: bool) -> String {
     let target = identifier(s, id);
     let ticket = s
         .app
@@ -119,7 +119,7 @@ fn shoot(s: &mut Session, id: WindowId, shadow: bool) -> String {
 
 /// Iterates until `ticket`'s shot is no longer pending, calling `each` after every iteration:
 /// its state (told once).
-fn outcome(
+pub(super) fn outcome(
     s: &mut Session,
     client: &mut TestClient,
     ticket: &str,
@@ -171,7 +171,7 @@ fn outcome_beside(
 }
 
 /// The shot `status` tells written, its file read back (an RGBA PNG of the size told).
-fn written(status: ShotStatus) -> Shot {
+pub(super) fn written(status: ShotStatus) -> Shot {
     let shot = match status {
         ShotStatus::Written(shot) => shot,
         other => panic!("written: {other:?}"),
@@ -202,7 +202,7 @@ fn written(status: ShotStatus) -> Shot {
 }
 
 /// Why the shot `status` tells failed.
-fn failed(status: ShotStatus) -> String {
+pub(super) fn failed(status: ShotStatus) -> String {
     match status {
         ShotStatus::Failed(why) => why,
         other => panic!("failed: {other:?}"),

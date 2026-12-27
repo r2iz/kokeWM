@@ -24,7 +24,7 @@ pub(crate) mod bent;
 pub(crate) mod decorated;
 
 use std::rc::Rc;
-use std::sync::Once;
+use std::sync::{Arc, Once};
 
 use koke_color::{AdaptKind, AdaptStage, SurfaceDecode};
 use koke_geom::Scale120;
@@ -152,7 +152,7 @@ struct LayerKey {
 struct Stored<I = OffscreenImage> {
     image: I,
     decodes: Vec<SurfaceDecode>,
-    names: Vec<Rc<Names>>,
+    names: Vec<Arc<Names>>,
 }
 
 /// The windows' raw layers, kept by what they show.
@@ -194,7 +194,7 @@ pub(crate) struct WindowLayer {
     /// from them).
     pub(crate) decodes: Vec<SurfaceDecode>,
     /// The names of its window's contents, as it shows them ([`names_shown`]).
-    pub(crate) names: Vec<Rc<Names>>,
+    pub(crate) names: Vec<Arc<Names>>,
 }
 
 /// Whether asking for a layer as it is kept keeps it from the maintenance's forgetting
@@ -238,7 +238,7 @@ struct Seen<E> {
     revision: LayerRevision,
     change: LayerChange,
     decodes: Vec<SurfaceDecode>,
-    names: Vec<Rc<Names>>,
+    names: Vec<Arc<Names>>,
 }
 
 impl WindowLayers {
@@ -330,7 +330,7 @@ impl WindowLayers {
         &mut self,
         key: &LayerKey,
         revision: &LayerRevision,
-        now: (Vec<SurfaceDecode>, Vec<Rc<Names>>),
+        now: (Vec<SurfaceDecode>, Vec<Arc<Names>>),
         keeping: Keeping,
         layer: impl FnOnce(Stored, LayerRevision) -> WindowLayer,
     ) -> Option<KeptLayer> {
@@ -799,7 +799,7 @@ fn kept_image<K: PartialEq, I: Clone, D: PartialEq>(
     store: &mut LayerStore<K, Stored<I>, D>,
     key: &K,
     revision: &LayerRevision,
-    (decodes, names): (Vec<SurfaceDecode>, Vec<Rc<Names>>),
+    (decodes, names): (Vec<SurfaceDecode>, Vec<Arc<Names>>),
     keeping: Keeping,
 ) -> Option<(Stored<I>, LayerRevision)> {
     let (stored, shows) = match keeping {

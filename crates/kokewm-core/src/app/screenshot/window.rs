@@ -70,6 +70,9 @@ const DRAWS: usize = 4;
 
 /// Why a window's shot is refused, or fails before it is drawn.
 const HIDDEN: &str = "a [[capture.hide]] rule hides the window from every capture";
+/// Why a dressed shot fails whose title bar does not follow the window's title in time.
+const OLD_TITLE: &str =
+    "the window's title bar still shows a title that a [[capture.hide]] rule hides";
 
 /// Why a window shot was not taken at its request.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,6 +124,8 @@ pub(crate) enum ShotLook {
     Undressed(Undressed),
     /// Its surfaces alone, as asked.
     Raw,
+    /// Its decoration still shows a former title, which a rule hides from the screenshots.
+    Withheld,
 }
 
 impl ShotLook {
@@ -652,6 +657,13 @@ impl State {
             return Due::Failed;
         }
         let bound = shot.asked.checked_add(READY_WAIT).unwrap_or(shot.asked);
+        if look == ShotLook::Withheld {
+            if now < bound {
+                return Due::Wait;
+            }
+            self.window_shot_failed(job.n, OLD_TITLE);
+            return Due::Failed;
+        }
         let ready = match look {
             ShotLook::Dressed { unready } | ShotLook::Bare { unready } if unready > 0 => {
                 if now < bound {
@@ -670,7 +682,7 @@ impl State {
         let shot = &mut shots.shots[at];
         shot.drawn = Some(Look {
             undressed: match look {
-                ShotLook::Dressed { .. } | ShotLook::Raw => None,
+                ShotLook::Dressed { .. } | ShotLook::Raw | ShotLook::Withheld => None,
                 ShotLook::Bare { .. } => Some(Undressed::NothingDrawn),
                 ShotLook::Undressed(reason) => Some(reason),
             },

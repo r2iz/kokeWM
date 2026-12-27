@@ -2,14 +2,16 @@
 //! L0: `app::ui::rebuild` (m6-plan 3.59, 4.3a the rebuild, 4.11): one notice in flight a
 //! window and slot, the latest values once after its answer, 64 a loop, the end by its
 //! answer, a second's silence, a new declaration or the host's going, and every window told
-//! again by the next host.
+//! again by the next host; and the names a window's diff goes by, from the notice it answers.
 
 use std::time::Duration;
 
 use koke_policy::contract::UiSlotId;
 use koke_time::MonoTime;
 
-use super::{ANSWER_WAIT, MAX_NOTICES_PER_LOOP, NoticeCause, Notices, RebuildValues, Rebuilds};
+use super::{
+    ANSWER_WAIT, MAX_NAMES, MAX_NOTICES_PER_LOOP, NoticeCause, Notices, RebuildValues, Rebuilds,
+};
 use crate::app::ui::test_support::window;
 use crate::wm::WindowId;
 
@@ -247,4 +249,188 @@ fn a_notice_names_what_it_tells_anew() {
     );
     assert_eq!(host.causes[3].to_string(), "atoms+title");
     assert_eq!(host.causes[0].to_string(), "first");
+}
+
+/// What a slot that reads its windows' titles is told: `rebuilds`' window says `title`.
+fn says(rebuilds: &mut Rebuilds, title: &str) {
+    let values = RebuildValues {
+        title: Some(title.into()),
+        ..RebuildValues::default()
+    };
+    rebuilds.want(SLOT, window(1), 1, values);
+    rebuilds.reads(SLOT, window(1), None, Some(title));
+}
+
+/// The names the window's diff may show, as `APP_ID/TITLE`, while the window says `bank/now`.
+fn made_under(rebuilds: &Rebuilds) -> Vec<String> {
+    let names = rebuilds.made_under(SLOT, window(1), ("bank", "now"));
+    (names.iter())
+        .map(|names| match names.are_lost() {
+            true => "lost".to_owned(),
+            false => format!("{}/{}", names.app_id, names.title),
+        })
+        .collect()
+}
+
+/// The host gives the window a diff, its answer to notice `id`.
+fn answers(rebuilds: &mut Rebuilds, id: u32) -> bool {
+    rebuilds.patched(SLOT, window(1));
+    let changed = rebuilds.remade(SLOT, window(1), id, true);
+    rebuilds.answered(SLOT, window(1), id);
+    changed
+}
+
+#[test]
+fn a_diff_goes_by_what_the_window_said_from_its_notice_to_its_answer() {
+    let mut rebuilds = Rebuilds::default();
+    let mut host = speaking();
+    says(&mut rebuilds, "first");
+    rebuilds.flush(t(0), &mut host);
+    assert_eq!(made_under(&rebuilds), ["lost"], "one from before");
+    says(&mut rebuilds, "second");
+    answers(&mut rebuilds, 1);
+    assert_eq!(made_under(&rebuilds), ["bank/first", "bank/second"]);
+
+    rebuilds.flush(t(1), &mut host);
+    says(&mut rebuilds, "third");
+    assert_eq!(
+        made_under(&rebuilds),
+        ["bank/first", "bank/second"],
+        "drawn still"
+    );
+    assert!(answers(&mut rebuilds, 2));
+    assert_eq!(made_under(&rebuilds), ["bank/second", "bank/third"]);
+}
+
+/// A window would stay hidden for a title nothing draws any more, had the answer to be in time.
+#[test]
+fn an_answer_past_the_wait_still_tells_what_the_diff_goes_by() {
+    let mut rebuilds = Rebuilds::default();
+    let mut host = speaking();
+    says(&mut rebuilds, "old");
+    rebuilds.flush(t(0), &mut host);
+    answers(&mut rebuilds, 1);
+    says(&mut rebuilds, "new");
+    rebuilds.flush(t(1), &mut host);
+    rebuilds.due(t(2000));
+    assert_eq!(rebuilds.in_flight(SLOT, window(1)), None, "timed out");
+    assert_eq!(made_under(&rebuilds), ["bank/old"]);
+    assert!(answers(&mut rebuilds, 2));
+    assert_eq!(made_under(&rebuilds), ["bank/new"]);
+}
+
+#[test]
+fn a_refused_answer_leaves_the_names_of_the_diff_still_drawn() {
+    let mut rebuilds = Rebuilds::default();
+    let mut host = speaking();
+    says(&mut rebuilds, "old");
+    rebuilds.flush(t(0), &mut host);
+    answers(&mut rebuilds, 1);
+    says(&mut rebuilds, "new");
+    rebuilds.flush(t(1), &mut host);
+    assert!(!rebuilds.remade(SLOT, window(1), 2, false));
+    assert_eq!(made_under(&rebuilds), ["bank/old"]);
+}
+
+/// The answer to a notice that timed out may come after the next notice was told: the diff is of
+/// what was said since the first one, until the next answer.
+#[test]
+fn a_diff_between_two_notices_goes_by_the_names_since_the_first() {
+    let mut rebuilds = Rebuilds::default();
+    let mut host = speaking();
+    says(&mut rebuilds, "old");
+    rebuilds.flush(t(0), &mut host);
+    rebuilds.due(t(1000));
+    says(&mut rebuilds, "new");
+    rebuilds.flush(t(2000), &mut host);
+    answers(&mut rebuilds, 2);
+    assert_eq!(made_under(&rebuilds), ["bank/new"]);
+
+    says(&mut rebuilds, "newer");
+    rebuilds.flush(t(3000), &mut host);
+    rebuilds.due(t(4000));
+    says(&mut rebuilds, "newest");
+    rebuilds.flush(t(5000), &mut host);
+    assert!(!answers(&mut rebuilds, 3), "not the last notice's");
+    assert_eq!(
+        made_under(&rebuilds),
+        ["bank/new", "bank/newer", "bank/newest"]
+    );
+    assert!(answers(&mut rebuilds, 4));
+    assert_eq!(made_under(&rebuilds), ["bank/newest"]);
+}
+
+/// The host reads the title in the world, which may have shown another between its notice and
+/// its answer: what it made of that is asked for again, once.
+#[test]
+fn a_title_said_and_taken_back_while_a_notice_is_in_flight_is_asked_for_again() {
+    let mut rebuilds = Rebuilds::default();
+    let mut host = speaking();
+    says(&mut rebuilds, "news");
+    rebuilds.flush(t(0), &mut host);
+    says(&mut rebuilds, "bank");
+    says(&mut rebuilds, "news");
+    answers(&mut rebuilds, 1);
+    assert_eq!(made_under(&rebuilds), ["bank/news", "bank/bank"]);
+    assert_eq!(rebuilds.flush(t(1), &mut host), 1);
+    assert_eq!(host.causes[1].to_string(), "again");
+    assert!(answers(&mut rebuilds, 2));
+    assert_eq!(made_under(&rebuilds), ["bank/news"]);
+    assert_eq!(rebuilds.flush(t(2), &mut host), 0, "once");
+}
+
+/// Names that ask for no notice would hide a window until one of its inputs changes.
+#[test]
+fn a_name_the_slot_does_not_read_is_the_windows_own_now() {
+    let mut rebuilds = Rebuilds::default();
+    let mut host = speaking();
+    let values = RebuildValues {
+        app_id: Some("bank".into()),
+        ..RebuildValues::default()
+    };
+    rebuilds.want(SLOT, window(1), 1, values);
+    rebuilds.reads(SLOT, window(1), Some("browser"), None);
+    rebuilds.flush(t(0), &mut host);
+    answers(&mut rebuilds, 1);
+    assert_eq!(made_under(&rebuilds), ["browser/now"]);
+
+    rebuilds.want(SLOT, window(2), 1, values_of_atoms());
+    rebuilds.reads(SLOT, window(2), None, None);
+    rebuilds.flush(t(1), &mut host);
+    rebuilds.patched(SLOT, window(2));
+    let none = rebuilds.made_under(SLOT, window(2), ("bank", "now"));
+    assert!(none.is_empty(), "it reads neither");
+}
+
+fn values_of_atoms() -> RebuildValues {
+    RebuildValues {
+        atoms: vec![true],
+        ..RebuildValues::default()
+    }
+}
+
+#[test]
+fn a_diff_of_more_names_than_are_kept_may_be_of_any() {
+    let mut rebuilds = Rebuilds::default();
+    let mut host = speaking();
+    says(&mut rebuilds, "first");
+    rebuilds.flush(t(0), &mut host);
+    for n in 1..MAX_NAMES {
+        says(&mut rebuilds, &format!("title {n}"));
+    }
+    answers(&mut rebuilds, 1);
+    assert_eq!(made_under(&rebuilds).len(), MAX_NAMES);
+    rebuilds.flush(t(1), &mut host);
+    for n in 0..=MAX_NAMES {
+        says(&mut rebuilds, &format!("another {n}"));
+    }
+    answers(&mut rebuilds, 2);
+    let names = made_under(&rebuilds);
+    assert_eq!(names.len(), MAX_NAMES + 1);
+    assert_eq!(names.last().map(String::as_str), Some("lost"));
+
+    rebuilds.flush(t(2), &mut host);
+    answers(&mut rebuilds, 3);
+    let last = format!("bank/another {MAX_NAMES}");
+    assert_eq!(made_under(&rebuilds), [last], "known again");
 }

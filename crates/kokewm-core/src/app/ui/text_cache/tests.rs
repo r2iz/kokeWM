@@ -8,14 +8,16 @@
 //! each of 4.9's injection points, and a hundred losses.
 
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use koke_text::{FontFamily, Overflow, RasterCacheLimits, TextStyle};
 
-use super::testing::{FakeGeneration, Rig, holder, output, want, window};
+use super::testing::{FakeGeneration, FakeTexture, Rig, holder, output, want, window};
 use super::{
-    TextCacheLimits, TextHolder, TextWant, UI_TEXT_RASTER_BYTES, UI_TEXT_TEXTURES, UiTextureStore,
-    UploadBudget, slot_owner,
+    TextAsk, TextCacheLimits, TextDraw, TextHolder, TextWant, UI_TEXT_RASTER_BYTES,
+    UI_TEXT_TEXTURES, UiTextureStore, UploadBudget, slot_owner,
 };
+use crate::capture::{Names, SharedNames};
 
 #[test]
 fn a_run_is_asked_once_and_drawn_once_all_of_it_is_up() {
@@ -186,6 +188,184 @@ fn a_changed_title_keeps_the_previous_raster_until_the_new_one_is_up() {
     let usage = rig.cache.usage();
     assert_eq!(usage.cpu.in_use.count, 1, "the previous one is released");
     assert_eq!(usage.gpu_in_use.count, 1);
+}
+
+/// A want of a window's decoration, which goes by `names`.
+struct Titled {
+    want: TextWant,
+    names: SharedNames,
+}
+
+/// Window `title`'s own title, in the test's font size at scale 1.
+fn titled(title: &str) -> Titled {
+    Titled {
+        want: want(title, 120),
+        names: [Arc::new(Names::new("bank", title))].into(),
+    }
+}
+
+impl TextAsk for Titled {
+    fn is(&self, want: &TextWant) -> bool {
+        self.want == *want
+    }
+
+    fn want(&self) -> TextWant {
+        self.want.clone()
+    }
+
+    fn under(&self) -> Option<&SharedNames> {
+        Some(&self.names)
+    }
+}
+
+/// The titles that count for what `drawn` shows of an earlier text; none: it is the want's.
+fn former(drawn: Option<TextDraw<FakeTexture>>) -> Option<Vec<String>> {
+    let former = drawn.expect("drawn").former?;
+    Some(former.iter().map(|names| names.title.clone()).collect())
+}
+
+/// ADR-045: a title a rule hides stays in the title bar until the next one's raster is up.
+#[test]
+fn an_earlier_text_goes_by_the_names_it_was_asked_under_until_the_next_is_up() {
+    let mut rig = Rig::new(TextCacheLimits::default());
+    let mut generation = FakeGeneration::default();
+    let h = holder(1, 3, 120);
+    let old = rig.draw(h, &titled("secret"), &mut generation);
+    assert!(old.former.is_none(), "the want's own text");
+    let secret = Some(vec!["secret".to_owned()]);
+    // One title after another, before the raster of either: the text drawn is the first's.
+    for title in ["on the way", "public"] {
+        let drawn = rig.cache.text(h, &titled(title), &generation);
+        assert_eq!(former(drawn), secret, "{title}");
+    }
+    rig.pump();
+    let drawn = rig.cache.text(h, &titled("public"), &generation);
+    assert_eq!(former(drawn), secret, "until it is up");
+    rig.upload_all(&mut generation);
+    let drawn = rig.cache.text(h, &titled("public"), &generation);
+    assert_eq!(former(drawn), None, "the title's own raster");
+
+    // Back to a title before its next one is up: what is drawn is the want's again.
+    assert!(former(rig.cache.text(h, &titled("the next"), &generation)).is_some());
+    let drawn = rig.cache.text(h, &titled("public"), &generation);
+    assert_eq!(former(drawn), None);
+}
+
+/// A text that does not change goes by the window's names as they are now: its own raster holds
+/// nothing of the former ones.
+#[test]
+fn the_same_text_under_other_names_is_no_earlier_text() {
+    let mut rig = Rig::new(TextCacheLimits::default());
+    let mut generation = FakeGeneration::default();
+    let h = holder(1, 3, 120);
+    rig.draw(h, &titled("bank"), &mut generation);
+    let same = Titled {
+        names: titled("another").names,
+        ..titled("bank")
+    };
+    assert_eq!(former(rig.cache.text(h, &same, &generation)), None);
+    // The earlier text goes by the names it was last asked under.
+    let drawn = rig.cache.text(h, &titled("public"), &generation);
+    assert_eq!(former(drawn), Some(vec!["another".to_owned()]));
+}
+
+/// An earlier text whose next raster does not come would stay for good, and its window be hidden
+/// from every capture for it: it is let go of, and the outputs draw again.
+#[test]
+fn an_earlier_text_is_let_go_of_once_the_worker_stops() {
+    let mut rig = Rig::new(TextCacheLimits::default());
+    let mut generation = FakeGeneration::default();
+    let (h, other) = (holder(1, 3, 120), holder(2, 3, 120));
+    rig.draw(h, &titled("secret"), &mut generation);
+    rig.draw(other, &titled("settled"), &mut generation);
+    assert!(!rig.cache.unanswered(), "every holder draws its want");
+    rig.cache.text(h, &titled("public"), &generation);
+    assert!(rig.cache.unanswered(), "the outputs draw again");
+    assert!(rig.cache.text(h, &titled("public"), &generation).is_none());
+    let settled = rig.cache.text(other, &titled("settled"), &generation);
+    assert_eq!(former(settled), None, "a text of its own stays");
+}
+
+#[test]
+fn an_earlier_text_is_let_go_of_when_the_next_has_no_room() {
+    // Room for one title's raster, not for two at once.
+    let size = {
+        let mut rig = Rig::new(TextCacheLimits::default());
+        let drawn = rig.draw(
+            holder(9, 3, 120),
+            &titled("secret"),
+            &mut FakeGeneration::default(),
+        );
+        drawn.size.0 as usize * drawn.size.1 as usize * 4
+    };
+    let on_the_cpu = TextCacheLimits {
+        cpu: RasterCacheLimits {
+            lru_bytes: 16 << 20,
+            in_use_bytes: size,
+        },
+        ..TextCacheLimits::default()
+    };
+    let on_the_gpu = TextCacheLimits {
+        gpu_in_use_bytes: size,
+        ..TextCacheLimits::default()
+    };
+    for limits in [on_the_cpu, on_the_gpu] {
+        let mut rig = Rig::new(limits);
+        let mut generation = FakeGeneration::default();
+        let h = holder(1, 3, 120);
+        rig.draw(h, &titled("secret"), &mut generation);
+        for _ in 0..4 {
+            if let Some(drawn) = rig.cache.text(h, &titled("public"), &generation)
+                && drawn.former.is_none()
+            {
+                break;
+            }
+            rig.pump();
+            rig.cache
+                .upload(&mut generation, &mut UploadBudget::per_loop());
+        }
+        let drawn = rig.cache.text(h, &titled("public"), &generation);
+        assert_eq!(former(drawn), None, "{limits:?}: the new title is up");
+    }
+}
+
+#[test]
+fn an_earlier_text_is_let_go_of_when_the_next_does_not_go_up() {
+    let mut rig = Rig::new(TextCacheLimits::default());
+    let mut generation = FakeGeneration::default();
+    let h = holder(1, 3, 120);
+    rig.draw(h, &titled("secret"), &mut generation);
+    rig.cache.text(h, &titled("public"), &generation);
+    rig.pump();
+    rig.cache.text(h, &titled("public"), &generation);
+    generation.fail.set(true);
+    let mut budget = UploadBudget::per_loop();
+    let done = rig.cache.upload(&mut generation, &mut budget);
+    assert!(done.unshown, "the outputs draw again");
+    assert!(rig.cache.text(h, &titled("public"), &generation).is_none());
+    generation.fail.set(false);
+    rig.upload_all(&mut generation);
+    let drawn = rig.cache.text(h, &titled("public"), &generation);
+    assert_eq!(former(drawn), None, "up once the uploads go on");
+}
+
+/// A request the worker let go of is asked again as its holder is next drawn: the outputs draw,
+/// or the earlier text would stay.
+#[test]
+fn an_earlier_text_whose_request_was_dropped_is_drawn_again() {
+    let mut rig = Rig::new(TextCacheLimits::default());
+    let mut generation = FakeGeneration::default();
+    let h = holder(1, 3, 120);
+    rig.draw(h, &titled("secret"), &mut generation);
+    rig.cache.text(h, &titled("public"), &generation);
+    let dropped = |asked: Vec<(koke_text::SlotKey, koke_text::TextRequest)>| koke_text::Polled {
+        dropped: asked.into_iter().map(|(slot, _)| slot).collect(),
+        ..koke_text::Polled::default()
+    };
+    let asked = rig.cache.take_requests();
+    assert!(rig.cache.take_results(dropped(asked)), "the outputs draw");
+    rig.cache.text(h, &titled("public"), &generation);
+    assert_eq!(rig.cache.take_requests().len(), 1, "asked again");
 }
 
 /// C3-6 and 4.11: a 16 MiB raster goes up in bands of at most a loop's budget, one band a

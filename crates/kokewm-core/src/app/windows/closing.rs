@@ -297,9 +297,10 @@ impl State {
             TransitionChoice::AtOnce | TransitionChoice::Animate(_) => None,
         };
         if let Some(ghost) = self.fx.close(id, start.frame, start.area, &choice, now) {
+            let texts = (start.decoration.as_ref()).map_or_else(Vec::new, |d| d.text_names());
             let what = SeedFor {
                 image: ImageFor::Ghost(ghost),
-                of: self.picture_of_seed(id),
+                of: self.picture_of_seed(id, texts),
             };
             self.closing.seeds.push(WaitingSeed {
                 what,

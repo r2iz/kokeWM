@@ -122,7 +122,8 @@ impl State {
         if let Some(crossfade) = crossfade {
             let what = SeedFor {
                 image: ImageFor::Crossfade(crossfade, src),
-                of: self.picture_of_seed(id),
+                // Its surfaces alone: the decoration is drawn live.
+                of: self.picture_of_seed(id, Vec::new()),
             };
             self.queue_seed(what, start.seed, clip);
         }

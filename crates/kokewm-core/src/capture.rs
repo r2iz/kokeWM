@@ -19,4 +19,4 @@ pub(crate) use history::{CaptureHistory, ScenePoint, bounding_box};
 pub(crate) use ring::{BufferRing, Lease};
 pub(crate) use schedule::{CaptureScheduler, Due, Pacing, SinkId};
 pub(crate) use sink::{CapturedFrame, CursorMode, FrameSink, SinkError, SinkRequest};
-pub(crate) use subject::{Names, PictureOf, Subject};
+pub(crate) use subject::{Names, PictureOf, SharedNames, Subject, TextUnder};

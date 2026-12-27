@@ -4,7 +4,7 @@
 //! window shows around it (judgment-log 144), and what the captures are not to show
 //! (`[[capture.hide]]`; ADR-045).
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use garde::Validate;
 use serde::Deserialize;
@@ -73,9 +73,12 @@ impl CaptureConfig {
 
     /// What a window's contents are hidden from, if a rule matches any of the `names` that count
     /// for them.
-    pub(crate) fn hides_contents(&self, names: &[Rc<Names>]) -> Option<HideFrom> {
+    pub(crate) fn hides_contents(&self, names: &[Arc<Names>]) -> Option<HideFrom> {
         (names.iter())
-            .filter_map(|names| self.hides_window(&names.app_id, &names.title))
+            .filter_map(|names| match names.are_lost() {
+                true => self.widest(|what| matches!(what, Hidden::Window { .. })),
+                false => self.hides_window(&names.app_id, &names.title),
+            })
             .max()
     }
 
@@ -303,17 +306,15 @@ mod tests {
             namespace = "notifications"
             "#,
         );
-        let called = |title: &str| {
-            Rc::new(Names {
-                app_id: "browser".to_owned(),
-                title: title.to_owned(),
-            })
-        };
+        let called = |title: &str| Arc::new(Names::new("browser", title));
         let window = |titles: &[&str]| Subject::Window(titles.iter().map(|t| called(t)).collect());
         let (shares, captures) = (Some(HideFrom::Shares), Some(HideFrom::Captures));
         assert_eq!(config.hides(&window(&["News"])), shares);
         assert_eq!(config.hides(&window(&["News", "My Bank"])), captures);
         assert_eq!(config.hides(&window(&[])), None);
+        let lost = [called("News"), Arc::new(Names::lost())];
+        assert_eq!(config.hides_contents(&lost), captures, "it may be any");
+        assert_eq!(CaptureConfig::default().hides_contents(&lost), None);
         let panel = |namespace: &str| Subject::Panel(namespace.to_owned());
         assert_eq!(config.hides(&panel("notifications")), shares);
         assert_eq!(config.hides(&panel("My Bank")), None);

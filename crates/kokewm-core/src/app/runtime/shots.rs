@@ -23,7 +23,7 @@ use crate::app::screenshot::{Due, ShotJob, ShotLook};
 use crate::app::ui::paint::cards::CardPieces;
 use crate::app::window_layers::WindowLayer;
 use crate::app::window_layers::decorated::{LayerFailed, ShotLayer};
-use crate::capture::CaptureHistory;
+use crate::capture::{Audience, CaptureHistory};
 use crate::elements::effect::Radii;
 use crate::vk_smithay::texture::VkTexture;
 
@@ -60,6 +60,9 @@ impl Runtime {
             .shot_dress(job.id, job.scale)
             .and_then(|spot| self.state.shot_pieces(job.id, job.viewer, &spot, &self.vk));
         match made {
+            Ok(made) if (self.state).texts_hidden_from(made.pieces.pieces(), Audience::Shot) => {
+                (ShotLook::Withheld, None)
+            }
             Ok(made) => {
                 let look = ShotLook::made(made.pieces.draw_in_an_image(), made.unready);
                 let pieces = matches!(look, ShotLook::Dressed { .. }).then_some(made.pieces);

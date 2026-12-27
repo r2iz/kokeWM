@@ -398,13 +398,18 @@ impl State {
         }
     }
 
-    /// Window `id` committed, and the window manager knows what its client says about it: its
-    /// title and app id, the configure it took, its size.
-    pub(crate) fn decoration_follows_commit(&mut self, id: WindowId, toplevel: &ToplevelSurface) {
+    /// The window manager knows what window `id`'s client calls it now: so does its decoration.
+    pub(crate) fn decoration_follows_names(&mut self, id: WindowId) {
         if let Some(facts) = self.windows.facts(id) {
             self.ui.windows.set_title(id, &facts.title);
             self.ui.windows.set_app_id(id, &facts.app_id);
         }
+    }
+
+    /// Window `id` committed, and the window manager knows what its client says about it: its
+    /// title and app id, the configure it took, its size.
+    pub(crate) fn decoration_follows_commit(&mut self, id: WindowId, toplevel: &ToplevelSurface) {
+        self.decoration_follows_names(id);
         self.follow_sent_configure(id, toplevel);
         let acked = toplevel.with_cached_state(|s| s.last_acked.as_ref().map(|c| c.serial));
         if let Some(acked) = acked {
@@ -698,10 +703,12 @@ impl State {
         let now = self.clock.now();
         for answer in answers {
             if let Some(window) = self.window_of_policy(answer.window) {
-                let taken =
-                    self.ui
-                        .windows
-                        .rebuild_answered(answer.slot, window, answer.rebuild_id);
+                let taken = self.ui.windows.rebuild_answered(
+                    answer.slot,
+                    window,
+                    answer.rebuild_id,
+                    answer.applied,
+                );
                 let line = self.ui.answer_lines.0.line(window, taken, now);
                 if let Some(held) = &line.held {
                     tell_answers_held(window, held);
@@ -976,6 +983,7 @@ impl State {
                 let maximized = toplevel.with_committed_state(|s| {
                     s.is_some_and(|s| s.states.contains(xdg_toplevel::State::Maximized))
                 });
+                let said = self.client_facts(toplevel);
                 Some((
                     id,
                     FrameFacts {
@@ -985,7 +993,8 @@ impl State {
                         },
                         focused: focus == Some(id),
                         maximized,
-                        title: self.client_facts(toplevel).title,
+                        title: said.title,
+                        app_id: said.app_id,
                     },
                 ))
             })

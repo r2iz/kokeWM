@@ -2,7 +2,7 @@
 //! A window layer's revision count follows its revision (judgment-log 146.1: by its `Hash`, no
 //! longer its Debug text).
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use smithay::backend::renderer::utils::CommitCounter;
 
@@ -278,12 +278,7 @@ fn a_layer_kept_at_an_earlier_revision_keeps_the_decodes_it_was_drawn_with() {
     use crate::elements::commit::oracle::decode;
     use crate::vk_smithay::layer_store::LayerStore;
 
-    let called = |title: &str| {
-        vec![Rc::new(Names {
-            app_id: "org.example.Browser".to_owned(),
-            title: title.to_owned(),
-        })]
-    };
+    let called = |title: &str| vec![Arc::new(Names::new("org.example.Browser", title))];
     let now = || (Vec::new(), called("News"));
     let pq = decode(Tf::St2084Pq, NamedPrimaries::Bt2020, None);
     let revision = |content| LayerRevision {

@@ -4,7 +4,7 @@
 //!
 //! | What a scene shows | Hidden with |
 //! |---|---|
-//! | a window (in place, small or on a face in an overview mode), its popups and subsurfaces | the window |
+//! | a window (in place, small or on a face in an overview mode), its popups and subsurfaces | the window, and the names its decoration's texts go by |
 //! | a layer-shell surface and its popups | its namespace |
 //! | the old contents of a crossfade, with their window | what it was called as they were taken |
 //! | the ghost of a closed window or panel | what it was called as it closed |
@@ -13,9 +13,10 @@
 //!
 //! A window is hidden while a rule matches what its client calls it now, or called it as its
 //! contents were drawn (`drawn_names`): a title that no longer matches uncovers the contents
-//! that come after it, not those it came before. Contents a rule hid stay hidden while a
-//! picture may still show them: an overview's cards are drawn anew in turns, and a crossfade
-//! starts from its window's old contents.
+//! that come after it, not those it came before. The title its decoration draws goes by its
+//! own names ([`text_names`]): it follows a layout, a policy's answer and a raster. Contents a
+//! rule hid stay hidden while a picture may still show them: an overview's cards are drawn anew
+//! in turns, and a crossfade starts from its window's old contents.
 //!
 //! A rule may be saved after a picture was taken: each picture (a ghost's, a drag's icon, a
 //! crossfade's old contents, a card's) carries the names it goes by ([`Subject`]), which are
@@ -24,7 +25,7 @@
 //! contents it hid as they were taken ([`PictureOf`]).
 
 use std::collections::HashSet;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use smithay::desktop::{LayerSurface, Window};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -35,7 +36,9 @@ use crate::app::windows::root_surface;
 use crate::capture::{Audience, HideFrom, Names, PictureOf, Subject};
 use crate::elements::declared::NodeContent;
 use crate::elements::scene::{SceneSnapshot, SceneWindow};
+use crate::elements::ui::{UiPiece, text_names};
 use crate::elements::withheld::Withheld;
+use crate::vk_smithay::texture::VkTexture;
 use crate::wm::WindowId;
 
 impl State {
@@ -56,6 +59,18 @@ impl State {
     pub(in crate::app) fn picture_hidden(&self, picture: &PictureOf) -> Option<HideFrom> {
         let rules = &self.config().capture;
         rules.hides(&picture.subject).max(picture.hidden)
+    }
+
+    /// Whether the rules hide a text of `pieces`, a window's decoration drawn for `audience`.
+    pub(in crate::app) fn texts_hidden_from<T>(
+        &self,
+        pieces: &[UiPiece<T>],
+        audience: Audience,
+    ) -> bool {
+        let rules = &self.config().capture;
+        !rules.hide.is_empty()
+            && (rules.hides_contents(&text_names(pieces)))
+                .is_some_and(|from| from.includes(audience))
     }
 
     /// What a picture taken now of what `surface` is a part of is of: its window, or its panel.
@@ -81,13 +96,18 @@ impl State {
         })
     }
 
-    /// What a snapshot's seed taken now of window `id` is of: it draws nothing, and may show
-    /// contents, or a title in the decoration, from before the latest commit.
-    pub(in crate::app) fn picture_of_seed(&self, id: WindowId) -> Option<PictureOf> {
+    /// What a snapshot's seed taken now of window `id`, with a decoration whose texts go by
+    /// `texts`, is of: it draws nothing, and may show contents from before the latest commit.
+    pub(in crate::app) fn picture_of_seed(
+        &self,
+        id: WindowId,
+        texts: Vec<Arc<Names>>,
+    ) -> Option<PictureOf> {
         let mut picture = self.picture_of_window(id)?;
         let toplevel = self.windows.get(id)?.window().toplevel()?;
         if let Subject::Window(names) = &mut picture.subject {
             names.extend(drawn_names::left_behind(toplevel.wl_surface()));
+            names.extend(texts);
         }
         picture.hidden = self.picture_hidden(&picture);
         Some(picture)
@@ -232,7 +252,7 @@ impl State {
             .chain(on_faces.flat_map(|face| &face.windows))
             .collect();
         let mut shown: Vec<&Window> = Vec::new();
-        let mut pictures: Vec<(&Window, &[Rc<Names>])> = Vec::new();
+        let mut pictures: Vec<(&Window, &[Arc<Names>])> = Vec::new();
         for card in overview.iter().flat_map(|overview| &overview.windows) {
             shown.push(&card.window);
             pictures.extend(card.thumbnail.iter().map(|t| (&card.window, &t.names[..])));
@@ -262,6 +282,17 @@ impl State {
         for (window, names) in pictures {
             if let Some(toplevel) = window.toplevel()
                 && hides(self.config().capture.hides_contents(names))
+            {
+                withheld.root(toplevel.wl_surface().clone());
+            }
+        }
+        // A decoration's title follows the client's later than its contents do: a layout and a
+        // raster come first.
+        for window in &live {
+            let ui = window.decoration.as_ref().map(|d| &d.ui);
+            let texts = ui.map_or_else(Vec::new, |ui| ui.text_names::<VkTexture>());
+            if let Some(toplevel) = window.window.toplevel()
+                && hides(self.config().capture.hides_contents(&texts))
             {
                 withheld.root(toplevel.wl_surface().clone());
             }

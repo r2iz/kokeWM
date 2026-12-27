@@ -244,21 +244,7 @@ where
         });
         made.push(pieces.map(|made| (window, made.pieces)));
     }
-    let cube_windows = scene
-        .cube
-        .iter_mut()
-        .flat_map(|cube| cube.faces.iter_mut().flat_map(|face| &mut face.windows));
-    let declared_windows = scene.declared.iter_mut().flat_map(|declared| {
-        declared
-            .nodes
-            .iter_mut()
-            .filter_map(|node| match &mut node.content {
-                NodeContent::Face { windows, .. } => Some(windows),
-                _ => None,
-            })
-            .flatten()
-    });
-    for w in cube_windows.chain(declared_windows) {
+    for w in face_windows(scene) {
         if let Some(ui) = w.decoration.as_mut().map(|d| &mut d.ui) {
             let sampled = paint
                 .shown_revision(ui.window)
@@ -387,8 +373,24 @@ where
         fills,
         &mut UiOps::per_frame(),
     );
+    for ui in face_windows(scene).filter_map(|w| Some(&mut w.decoration.as_mut()?.ui)) {
+        let card = cards.of(ui.window);
+        ui.on_face = card.map(|card| card.pieces().clone() as Rc<dyn Any>);
+    }
     paint.icons.finish_output();
     cards
+}
+
+/// The windows of `scene` on the faces of the cube and of a declared mode.
+fn face_windows(scene: &mut SceneSnapshot) -> impl Iterator<Item = &mut SceneWindow> {
+    let cube = scene.cube.iter_mut().flat_map(|cube| &mut cube.faces);
+    let nodes = scene.declared.iter_mut().flat_map(|d| &mut d.nodes);
+    let declared = nodes.filter_map(|node| match &mut node.content {
+        NodeContent::Face { windows, .. } => Some(windows),
+        NodeContent::Thumbnails { .. } => None,
+    });
+    cube.flat_map(|face| &mut face.windows)
+        .chain(declared.flatten())
 }
 
 /// The most that the bent layer of window `w`, whose decoration (`insets` around the window's

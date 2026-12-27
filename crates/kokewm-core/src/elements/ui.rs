@@ -45,6 +45,8 @@ pub(crate) mod ids;
 pub(crate) mod ops;
 pub(crate) mod place;
 
+use std::sync::Arc;
+
 use koke_geom::{Affine2, Homography, OutputPhysical, Point, Rect, Scale120, Size};
 use koke_render::ops::TextureColor;
 use koke_ui::{Color, Fill, Item, NodeId, Paint, Part, TextPaint, TextShadow, UiScene};
@@ -60,6 +62,7 @@ use super::commit::commit_of;
 use super::effect::{EffectRenderer, PlaneEffect, Radii, RoundedArea, SdfShape, ShapePlace};
 use super::plane::{PlaneElement, ShapeElement};
 use super::scene::EffectNamespace;
+use crate::capture::{Names, TextUnder};
 use crate::geom_bridge::rect_to_smithay;
 use crate::wm::WindowId;
 
@@ -150,6 +153,8 @@ pub(crate) struct UiTextBands<T> {
     /// What multiplies the raster with the item's opacity: the α of the run's color, whose
     /// raster is of the color opaque (J-4798).
     pub(crate) alpha: f32,
+    /// The names that count for it, if it is of a window's decoration.
+    pub(crate) under: Option<TextUnder>,
 }
 
 /// A text shadow's mask to draw (m8-plan 3.1), by row band: white, premultiplied, the run's
@@ -165,6 +170,8 @@ pub(crate) struct UiShadowMask<T> {
     pub(crate) pad: u32,
     /// Each band's texture, first row and rows, top to bottom.
     pub(crate) bands: Vec<(T, u32, u32)>,
+    /// The names that count for it, if it is of a window's decoration.
+    pub(crate) under: Option<TextUnder>,
 }
 
 /// A node's shader fill as a frame paints it (G6): what the app looks its cache up by.
@@ -206,10 +213,6 @@ pub(crate) struct UiImage<T> {
 /// One element of a decoration before a renderer draws it (`T`: the renderer's texture):
 /// what it draws, where on the output, and under which id.
 #[derive(Clone, Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a shape, the most of a frame's pieces, stays inline; Aero's few are boxed"
-)]
 pub(crate) enum UiPiece<T> {
     /// A shape: a fill, a border, a shadow, an icon's stroke.
     Shape {
@@ -239,6 +242,9 @@ pub(crate) enum UiPiece<T> {
         src: Rectangle<f64, Buffer>,
         /// Its plane, map, tint and color.
         effect: Box<PlaneEffect>,
+        /// The names that count for the text it shows (ADR-045: whom the captures hide it
+        /// from); `None`: it shows no text of a window's decoration.
+        under: Option<TextUnder>,
     },
     /// Aero's: a backdrop's glass (where it lies, or under the map of fx's it was made mapped
     /// for: judgment-log 136; under another effect it is left out).
@@ -290,6 +296,15 @@ impl<T> UiPiece<T> {
         }
     }
 
+    /// The names that count for the text it shows, if it shows one, mixed or not.
+    fn under(&self) -> Option<&TextUnder> {
+        match self {
+            Self::Plane { under, .. } => under.as_ref(),
+            Self::Blended { inner, .. } => inner.under(),
+            Self::Shape { .. } | Self::Glass(_) | Self::Fill(_) => None,
+        }
+    }
+
     /// Whether it is a shadow's shape ([`SdfShape::Shadow`]), mixed or not.
     pub(crate) fn is_shadow(&self) -> bool {
         match self {
@@ -298,6 +313,21 @@ impl<T> UiPiece<T> {
             Self::Plane { .. } | Self::Glass(_) | Self::Fill(_) => false,
         }
     }
+}
+
+/// The names that count for the texts of `pieces`, each once.
+pub(crate) fn text_names<T>(pieces: &[UiPiece<T>]) -> Vec<Arc<Names>> {
+    let mut names: Vec<Arc<Names>> = Vec::new();
+    for name in pieces
+        .iter()
+        .filter_map(UiPiece::under)
+        .flat_map(TextUnder::names)
+    {
+        if !names.contains(name) {
+            names.push(Arc::clone(name));
+        }
+    }
+    names
 }
 
 /// How an effect draws a decoration's window (m4-plan E6, E7; as `elements::decoration`'s
@@ -547,6 +577,7 @@ where
             texture,
             src,
             effect,
+            under: _,
         } => {
             let (id, effect) = match drawn {
                 Drawn::Lying => (id.clone(), **effect),
@@ -835,6 +866,7 @@ pub(super) fn item_pieces_of<T>(
                     tint,
                     color: TextureColor::BLEND_SPACE,
                 }),
+                under: None,
             });
         }
         // Aero's (aero::draws).
@@ -939,6 +971,7 @@ fn text_shadow_pieces<T>(
                 tint,
                 color: TextureColor::BLEND_SPACE,
             }),
+            under: mask.under.clone(),
         });
     }
 }
@@ -1003,6 +1036,7 @@ fn text_pieces<T>(
                 tint,
                 color: TextureColor::BLEND_SPACE,
             }),
+            under: raster.under.clone(),
         });
     }
 }

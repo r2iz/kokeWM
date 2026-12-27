@@ -437,7 +437,11 @@ impl<S: PartialOrd + Copy> UiWindows<S> {
                         });
                     }
                 }
-                touched |= synced.patched.contains(&slot) || synced.diffs.contains(&(slot, window));
+                let patched = synced.diffs.contains(&(slot, window));
+                if patched {
+                    self.rebuilds.patched(slot, id);
+                }
+                touched |= synced.patched.contains(&slot) || patched;
             }
             if touched {
                 self.touch(id);
@@ -736,14 +740,19 @@ impl<S: PartialOrd + Copy> UiWindows<S> {
         action
     }
 
-    /// The host answered `window`'s notice `rebuild_id` of `slot`; whether that ended the
-    /// notice in flight (else the answer is stale: of another notice, or of one that ended).
+    /// The host answered `window`'s notice `rebuild_id` of `slot`, its diff `applied` or
+    /// refused; whether that ended the notice in flight (else the answer is stale: of another
+    /// notice, or of one that ended).
     pub(crate) fn rebuild_answered(
         &mut self,
         slot: UiSlotId,
         window: WindowId,
         rebuild_id: u32,
+        applied: bool,
     ) -> bool {
+        if self.rebuilds.remade(slot, window, rebuild_id, applied) {
+            self.touch(window);
+        }
         if !self.rebuilds.answered(slot, window, rebuild_id) {
             return false;
         }
@@ -1413,6 +1422,9 @@ impl<S: PartialOrd + Copy> UiWindows<S> {
             app_id: place.rebuild.app_id.then(|| facts.app_id.to_owned()),
         };
         self.rebuilds.want(place.id, window, place.revision, values);
+        let app_id = place.rebuild.app_id.then_some(facts.app_id);
+        let title = place.rebuild.title.then_some(facts.title);
+        self.rebuilds.reads(place.id, window, app_id, title);
     }
 
     /// What laying `id` out again does, in order, on the lanes its change is for (the second
@@ -1422,6 +1434,7 @@ impl<S: PartialOrd + Copy> UiWindows<S> {
         let now_states = w.atoms.now();
         let now_target = target(
             &self.places,
+            &self.rebuilds,
             self.own.as_deref(),
             id,
             w,
@@ -1453,7 +1466,15 @@ impl<S: PartialOrd + Copy> UiWindows<S> {
             (false, Some(states), Some((decorated, size))) => (states, decorated, size),
             _ => (now_states, w.decorated, w.size),
         };
-        let configured = target(&self.places, self.own.as_deref(), id, w, states, decorated);
+        let configured = target(
+            &self.places,
+            &self.rebuilds,
+            self.own.as_deref(),
+            id,
+            w,
+            states,
+            decorated,
+        );
         // The now lane draws its tree until the configure ends: its selection is let go only
         // when neither lane draws one.
         if !now_laid && !configured.is_laid() {
@@ -1928,9 +1949,11 @@ fn aim<S>(
 
 /// What `w` would show with `states`, decorated or not ([`aim`]): its tree in the combination,
 /// counted from its `present` markers alone (not selected: a large tree is selected by the
-/// worker; a kept count of the same tree and combination: `precount`).
+/// worker; a kept count of the same tree and combination: `precount`). A tree the policy made
+/// for the window goes by the names it may have been made under too (`rebuilds`).
 fn target<S>(
     places: &Places,
+    rebuilds: &Rebuilds,
     own: Option<&Arc<Tree>>,
     id: WindowId,
     w: &mut UiWindow<S>,
@@ -1946,15 +1969,23 @@ fn target<S>(
         Aim::Tree {
             tree,
             declared,
-            facts,
+            mut facts,
             combination,
-        } => Proposal::Laid {
-            presence: w.precount.of(&tree, combination),
-            tree: HeldTree::new(tree),
-            combination,
-            facts,
-            declared,
-        },
+        } => {
+            if let Some(Declared { slot, .. }) = declared
+                && (w.hold.is_some() || places.has_diff(slot, bridge::policy_window(id)))
+            {
+                let now = (facts.app_id.as_str(), facts.title.as_str());
+                facts.told = rebuilds.made_under(slot, id, now);
+            }
+            Proposal::Laid {
+                presence: w.precount.of(&tree, combination),
+                tree: HeldTree::new(tree),
+                combination,
+                facts,
+                declared,
+            }
+        }
     }
 }
 

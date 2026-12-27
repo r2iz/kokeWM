@@ -885,13 +885,13 @@ fn a_rebuild_is_asked_for_its_inputs_once_in_flight() {
     app.ui.focus(window(1), true);
     app.ui.set_title(window(1), "new title");
     assert_eq!(app.flush(), 0, "one in flight");
-    app.ui.rebuild_answered(UiSlotId(1), window(1), 1);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 1, true);
     assert_eq!(app.flush(), 1);
     assert_eq!(app.host.told[1], (UiSlotId(1), window(1), vec![true]));
     app.ui.set_title(window(1), "newer title");
-    app.ui.rebuild_answered(UiSlotId(1), window(1), 2);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 2, true);
     assert_eq!(app.flush(), 1, "the title is an input too");
-    app.ui.rebuild_answered(UiSlotId(1), window(1), 3);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 3, true);
     app.ui.set_moving(window(1), true);
     assert_eq!(app.flush(), 0, "moving is not an input of this slot");
 }
@@ -940,8 +940,8 @@ fn a_redeclared_slot_s_windows_with_a_diff_keep_it_until_their_answer() {
     app.run();
     app.flush();
     app.batch(&[patch(1, 1, Some(1), Some(1), vec![opaque_bar()])]);
-    app.ui.rebuild_answered(UiSlotId(1), window(1), 1);
-    app.ui.rebuild_answered(UiSlotId(1), window(2), 2);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 1, true);
+    app.ui.rebuild_answered(UiSlotId(1), window(2), 2, true);
     app.run();
     assert_eq!(bar_opacity(&app, 1), Some(1.0), "its diff");
     assert_eq!(bar_opacity(&app, 2), None);
@@ -976,7 +976,7 @@ fn a_redeclared_slot_s_windows_with_a_diff_keep_it_until_their_answer() {
         .rposition(|(_, w, _)| *w == window(1))
         .expect("told") as u32
         + 1;
-    app.ui.rebuild_answered(UiSlotId(1), window(1), id);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), id, true);
     app.run();
     assert_eq!(bar_opacity(&app, 1), Some(0.25), "the answer came");
 }
@@ -989,7 +989,7 @@ fn a_held_previous_tree_goes_after_a_second() {
     app.run();
     app.flush();
     app.batch(&[patch(1, 1, Some(1), Some(1), vec![opaque_bar()])]);
-    app.ui.rebuild_answered(UiSlotId(1), window(1), 1);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 1, true);
     app.run();
     app.batch(&[declare(1, 2, Some(rebuilt_bar(20)))]);
     app.run();
@@ -1000,6 +1000,103 @@ fn a_held_previous_tree_goes_after_a_second() {
     app.clock.advance(Duration::from_millis(1));
     app.run();
     assert_eq!(bar_opacity(&app, 1), None, "a second without an answer");
+}
+
+/// The titles that count for the texts window `n`'s decoration draws.
+fn goes_by(app: &App, n: u32) -> Vec<&str> {
+    let revision = app.ui.revision(window(n)).expect("decorated");
+    revision.names().iter().map(|names| &*names.title).collect()
+}
+
+/// ADR-045: a tree the policy made for the window may hold the title it had then.
+#[test]
+fn a_diff_goes_by_the_titles_from_its_notice_to_its_answer() {
+    let mut app = App::new();
+    app.batch(&[declare(1, 1, Some(rebuilt_bar(20)))]);
+    app.map(1);
+    app.run();
+    app.flush();
+    app.batch(&[patch(1, 1, Some(1), Some(1), vec![opaque_bar()])]);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 1, true);
+    app.run();
+    assert_eq!(goes_by(&app, 1), ["t", "t"], "made as it is now");
+
+    app.ui.set_title(window(1), "new title");
+    app.run();
+    assert_eq!(goes_by(&app, 1), ["new title", "t"], "not rebuilt yet");
+    assert_eq!(app.flush(), 1);
+    app.run();
+    assert_eq!(goes_by(&app, 1), ["new title", "t"], "nor answered");
+    app.batch(&[patch(1, 1, Some(1), Some(2), vec![opaque_bar()])]);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 2, true);
+    app.run();
+    assert_eq!(goes_by(&app, 1), ["new title", "new title"]);
+}
+
+/// The policy's diffs of a window outlive its mapping, and what kokeWM kept of their names.
+#[test]
+fn a_window_that_maps_again_draws_a_diff_that_may_be_of_any_title() {
+    let mut app = App::new();
+    app.batch(&[declare(1, 1, Some(rebuilt_bar(20)))]);
+    app.map(1);
+    app.run();
+    app.flush();
+    app.batch(&[patch(1, 1, Some(1), Some(1), vec![opaque_bar()])]);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 1, true);
+    app.run();
+    app.ui.unmap(window(1), &app.worker);
+    app.map(1);
+    app.run();
+    assert_eq!(bar_opacity(&app, 1), Some(1.0), "the diff of before");
+    let revision = app.ui.revision(window(1)).expect("shown");
+    let lost = revision.names().iter().any(|names| names.are_lost());
+    assert!(lost, "made under any title");
+
+    assert_eq!(app.flush(), 1);
+    app.batch(&[patch(1, 1, Some(1), Some(2), vec![opaque_bar()])]);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 2, true);
+    app.run();
+    assert_eq!(goes_by(&app, 1), ["t", "t"], "made as it is now");
+}
+
+/// The previous tree a window keeps for its answer is a diff of its own too.
+#[test]
+fn a_held_previous_tree_goes_by_the_title_it_was_made_under() {
+    let mut app = App::new();
+    app.batch(&[declare(1, 1, Some(rebuilt_bar(20)))]);
+    app.map(1);
+    app.run();
+    app.flush();
+    app.batch(&[patch(1, 1, Some(1), Some(1), vec![opaque_bar()])]);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 1, true);
+    app.run();
+    app.batch(&[declare(1, 2, Some(rebuilt_bar(20)))]);
+    app.ui.set_title(window(1), "new title");
+    app.run();
+    assert_eq!(bar_opacity(&app, 1), Some(1.0), "held");
+    assert_eq!(goes_by(&app, 1), ["new title", "t"]);
+    app.clock.advance(Duration::from_secs(1));
+    app.run();
+    assert_eq!(bar_opacity(&app, 1), None, "the tree of every window");
+    assert_eq!(goes_by(&app, 1), ["new title"]);
+}
+
+/// A tree laid out on the worker draws the title it was asked with until the next is in.
+#[test]
+fn a_decoration_goes_by_the_title_it_was_laid_out_with() {
+    let mut app = App::new();
+    app.batch(&[declare(1, 1, Some(wide(300, 20)))]);
+    app.map(1);
+    app.run();
+    app.worker.finish();
+    app.run();
+    app.ui.set_title(window(1), "new title");
+    app.run();
+    assert_eq!(app.worker.requests(), 1, "laid out on the worker");
+    assert_eq!(goes_by(&app, 1), ["t"]);
+    app.worker.finish();
+    app.run();
+    assert_eq!(goes_by(&app, 1), ["new title"]);
 }
 
 // --- The layout worker (m6-plan 4.12, the CP-M6-1 note (3); C3-5). ---

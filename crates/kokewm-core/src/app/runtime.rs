@@ -77,6 +77,7 @@ use super::windows::crossfade::sample_crossfade_layers;
 use super::xwayland::{self, X11Sockets, XSocketPlace};
 use super::{InsertClientError, State};
 use crate::app::effects::OutputGlasses;
+use crate::capture::Audience;
 use crate::config::{ModContext, PolicyConfig, PolicySource};
 use crate::elements::scene::SceneSnapshot;
 use crate::input::OutputId;
@@ -1136,6 +1137,13 @@ impl Runtime {
                 self.state
                     .share_dressing(&mut shares, frame.window, job.scale, &self.vk)
             });
+            // A former title in it may still match a rule (ADR-045).
+            let (job, dressing) = match dressing {
+                Some(Ok(made)) if self.state.texts_hidden_from(made.pieces(), Audience::Share) => {
+                    (job.withheld(), None)
+                }
+                dressing => (job, dressing),
+            };
             let fallback_radii = match (&dressing, &job.frame) {
                 (Some(Ok(pieces)), _) => pieces.client_radii(),
                 (Some(Err(_)), Some(frame)) => {

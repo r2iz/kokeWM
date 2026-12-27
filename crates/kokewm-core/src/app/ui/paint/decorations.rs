@@ -687,7 +687,7 @@ impl<T: Clone> UiPaint<T> {
             .then(|| self.icons.upload(store, &mut budget, &self.census));
         self.icons_first = !self.icons_first;
         let uploaded = self.texts.upload(store, &mut budget);
-        let mut drawn = uploaded.completed > 0 || exchanged.unshown;
+        let mut drawn = uploaded.completed > 0 || uploaded.unshown || exchanged.unshown;
         let mut left = uploaded.left;
         let census = &self.census;
         let mut failed = false;
@@ -871,11 +871,13 @@ impl<T: Clone> UiPaint<T> {
             viewer,
             aero,
             fills,
+            under: None,
             unready: 0,
         };
         let before = ops.cut();
         let mut pieces = Vec::new();
         for (revision, fades) in fading.iter().rev() {
+            painter.under = Some(revision.names().clone());
             if let Some(fills) = painter.fills.as_mut() {
                 fills.state = u32::from(revision.states().fill_bits());
             }
@@ -889,6 +891,7 @@ impl<T: Clone> UiPaint<T> {
                 emergency,
             ));
         }
+        painter.under = Some(shows.revision().names().clone());
         if let Some(fills) = painter.fills.as_mut() {
             fills.state = u32::from(shows.revision().states().fill_bits());
         }
@@ -997,6 +1000,12 @@ impl<T: Clone> UiPaint<T> {
     #[cfg(test)]
     pub(crate) fn service(&self) -> &TextService {
         &self.service
+    }
+
+    /// The text worker, for tests.
+    #[cfg(all(test, feature = "gpu-tests"))]
+    pub(crate) fn service_mut(&mut self) -> &mut TextService {
+        &mut self.service
     }
 }
 

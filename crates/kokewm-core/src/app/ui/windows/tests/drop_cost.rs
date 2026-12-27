@@ -56,7 +56,13 @@ fn revision(tree: &Arc<koke_ui::Tree>) -> UiSceneRevision {
         None,
     )
     .build(&FixedAdvance::default(), &mut KeptSelections::default());
-    UiSceneRevision::built(Arc::clone(tree), built.built, built.motion, &facts.facts())
+    UiSceneRevision::built(
+        Arc::clone(tree),
+        built.built,
+        built.motion,
+        &facts.facts(),
+        &[],
+    )
 }
 
 #[test]

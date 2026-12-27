@@ -4,6 +4,7 @@
 //! the output shows it; everything else is as on the output; and the scene drawn for the
 //! capture goes once nothing captures.
 
+mod titles;
 mod turned;
 
 use std::time::Duration;

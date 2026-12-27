@@ -7,7 +7,7 @@
 //! last drawn, before its latest buffer: each surface keeps the names of both.
 
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use smithay::desktop::Window;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -26,16 +26,13 @@ impl Names {
     }
 
     fn of((app_id, title): (&str, &str)) -> Self {
-        Self {
-            app_id: app_id.to_owned(),
-            title: title.to_owned(),
-        }
+        Self::new(app_id, title)
     }
 }
 
 /// The names toplevel `root`'s contents were drawn under, kept with its surface.
 #[derive(Debug, Default)]
-struct DrawnUnder(RefCell<Option<Rc<Names>>>);
+struct DrawnUnder(RefCell<Option<Arc<Names>>>);
 
 /// The names the buffers of one surface of a toplevel's tree came under, kept with it.
 #[derive(Debug, Default)]
@@ -43,9 +40,9 @@ struct CameUnder(RefCell<Buffers>);
 
 #[derive(Debug, Default)]
 struct Buffers {
-    latest: Option<Rc<Names>>,
+    latest: Option<Arc<Names>>,
     /// The one a frame last drew before the latest.
-    drawn: Option<Rc<Names>>,
+    drawn: Option<Arc<Names>>,
 }
 
 /// Whether the commit of `surface` that applied attached a new buffer. Its handler takes it.
@@ -62,7 +59,7 @@ pub(super) fn has_new_buffer(surface: &WlSurface) -> bool {
 
 /// The names that count for what toplevel `root` shows: what its client says now, and what it
 /// said as the contents were drawn. None for a surface that is no toplevel.
-pub(super) fn counting(root: &WlSurface) -> Vec<Rc<Names>> {
+pub(super) fn counting(root: &WlSurface) -> Vec<Arc<Names>> {
     with_states(root, |states| {
         let drawn_under = states
             .data_map
@@ -70,21 +67,21 @@ pub(super) fn counting(root: &WlSurface) -> Vec<Rc<Names>> {
             .and_then(|names| names.0.borrow().clone());
         let others = read_said(states, |said| {
             let known = drawn_under.as_ref().is_some_and(|names| names.are(said));
-            (!known).then(|| Rc::new(Names::of(said)))
+            (!known).then(|| Arc::new(Names::of(said)))
         });
         others.flatten().into_iter().chain(drawn_under).collect()
     })
 }
 
 /// The names that count for what `window` shows ([`counting`]): a picture of it keeps them.
-pub(in crate::app) fn names_shown(window: &Window) -> Vec<Rc<Names>> {
+pub(in crate::app) fn names_shown(window: &Window) -> Vec<Arc<Names>> {
     (window.toplevel()).map_or_else(Vec::new, |toplevel| counting(toplevel.wl_surface()))
 }
 
 /// The names under which what a renderer still holds of toplevel `root` was drawn, of the
 /// surfaces whose latest buffers no frame drew.
-pub(super) fn left_behind(root: &WlSurface) -> Vec<Rc<Names>> {
-    let mut names: Vec<Rc<Names>> = Vec::new();
+pub(super) fn left_behind(root: &WlSurface) -> Vec<Arc<Names>> {
+    let mut names: Vec<Arc<Names>> = Vec::new();
     with_surface_tree_downward(
         root,
         (),
@@ -106,7 +103,7 @@ pub(super) fn left_behind(root: &WlSurface) -> Vec<Rc<Names>> {
 /// A new buffer came to `surface`, of the tree of toplevel `root`: the window's contents go by
 /// what its client says now. Returns the names they went by until now, if those were others.
 /// To call before the buffer is taken.
-pub(super) fn drawn_anew(surface: &WlSurface, root: &WlSurface) -> Option<Rc<Names>> {
+pub(super) fn drawn_anew(surface: &WlSurface, root: &WlSurface) -> Option<Arc<Names>> {
     let former = named_anew(root);
     let now = with_states(root, |states| {
         (states.data_map.get::<DrawnUnder>()).and_then(|names| names.0.borrow().clone())
@@ -126,13 +123,13 @@ pub(super) fn drawn_anew(surface: &WlSurface, root: &WlSurface) -> Option<Rc<Nam
 
 /// Toplevel `root`'s contents go by what its client says now (most say nothing new: nothing is
 /// copied for them). Returns the names they went by until now, if those were others.
-fn named_anew(root: &WlSurface) -> Option<Rc<Names>> {
+fn named_anew(root: &WlSurface) -> Option<Arc<Names>> {
     with_states(root, |states| {
         states.data_map.insert_if_missing(DrawnUnder::default);
         let mut names = states.data_map.get::<DrawnUnder>()?.0.borrow_mut();
         let new = read_said(states, |said| {
             let known = names.as_ref().is_some_and(|names| names.are(said));
-            (!known).then(|| Rc::new(Names::of(said)))
+            (!known).then(|| Arc::new(Names::of(said)))
         });
         names.replace(new??)
     })

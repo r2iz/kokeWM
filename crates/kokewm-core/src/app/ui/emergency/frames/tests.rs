@@ -25,6 +25,7 @@ fn facts(title: &str) -> FrameFacts {
         focused: true,
         maximized: false,
         title: title.into(),
+        app_id: "foot".into(),
     }
 }
 
@@ -65,6 +66,23 @@ fn shadows(revision: &UiSceneRevision) -> usize {
         .iter()
         .filter(|item| matches!(item.paint, Paint::Shadow(_)))
         .count()
+}
+
+/// ADR-045: a rule for an app ID and a title together hides the title the frame draws.
+#[test]
+fn a_frame_goes_by_its_windows_title_and_app_id() {
+    let mut frames = EmergencyFrames::default();
+    follow(&mut frames, &[(1, facts("t"))]);
+    let other = FrameFacts {
+        app_id: "browser".into(),
+        ..facts("t")
+    };
+    for (facts, app_id) in [(facts("t"), "foot"), (other, "browser")] {
+        follow(&mut frames, &[(1, facts)]);
+        let names = frames.revision(window(1)).expect("laid out").names();
+        let said: Vec<_> = names.iter().map(|n| (&*n.app_id, &*n.title)).collect();
+        assert_eq!(said, [(app_id, "t")]);
+    }
 }
 
 #[test]

@@ -106,6 +106,7 @@ impl UiDraw<RecordingTexture> for TestDraw {
             size: (w, h),
             bands,
             alpha: 1.0,
+            under: None,
         })
     }
 
