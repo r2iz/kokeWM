@@ -416,6 +416,7 @@ mod tests {
         let offer = StreamOffer {
             width: 2,
             height: 1,
+            sizes: None,
             max_fps: 60,
             formats: Vec::new(),
             cursor: false,

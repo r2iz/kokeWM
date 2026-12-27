@@ -132,14 +132,14 @@ impl State {
         }
     }
 
-    /// What a ring of `window` flashes: the window while it is shown; without one, the output
+    /// What a ring of `window` flashes: the window while it is shown; without one, the monitor
     /// the pointer is on, else the first.
     fn marked_by(&self, window: Option<WindowId>) -> Option<Marked> {
         match window {
             Some(id) => self.windows.is_shown(id).then_some(Marked::Window(id)),
             None => self
-                .pointer_output()
-                .or_else(|| self.outputs.iter().next().map(|(id, _)| id))
+                .pointer_monitor()
+                .or_else(|| self.outputs.monitors().next().map(|(id, _)| id))
                 .map(Marked::Output),
         }
     }

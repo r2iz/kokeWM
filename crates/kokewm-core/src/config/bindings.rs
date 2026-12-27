@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use super::{Problem, validate_section};
 use crate::input::binding::{
-    Action, BindingFlags, BindingSpec, EmergencyAction, ModKey, Shared, Tier,
+    Action, BindingFlags, BindingSpec, Crossing, EmergencyAction, ModKey, Shared, Tier,
 };
 use crate::input::table::{BindingRefused, BindingTable};
 
@@ -90,6 +90,8 @@ pub(crate) enum BindingAction {
     ToggleFisheye,
     /// The switchable shares show this from now on (ADR-051).
     Share(Shared),
+    /// Over to the first virtual output, or back to the monitors (ADR-051).
+    Cross(Crossing),
 }
 
 impl BindingAction {
@@ -112,6 +114,7 @@ impl BindingAction {
             Self::ClearAnnotations => Action::ClearAnnotations,
             Self::ToggleFisheye => Action::ToggleFisheye,
             Self::Share(shared) => Action::Share(*shared),
+            Self::Cross(crossing) => Action::Cross(*crossing),
         }
     }
 }
@@ -368,6 +371,8 @@ enum NamedAction {
     ShareFocusedWindow,
     ShareFocusedOutput,
     ShareNothing,
+    SendToVirtualOutput,
+    PointerToVirtualOutput,
 }
 
 impl From<NamedAction> for BindingAction {
@@ -387,6 +392,8 @@ impl From<NamedAction> for BindingAction {
             NamedAction::ShareFocusedWindow => Self::Share(Shared::FocusedWindow),
             NamedAction::ShareFocusedOutput => Self::Share(Shared::FocusedOutput),
             NamedAction::ShareNothing => Self::Share(Shared::Nothing),
+            NamedAction::SendToVirtualOutput => Self::Cross(Crossing::Window),
+            NamedAction::PointerToVirtualOutput => Self::Cross(Crossing::Pointer),
         }
     }
 }

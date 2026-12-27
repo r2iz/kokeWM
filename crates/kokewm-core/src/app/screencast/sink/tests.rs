@@ -93,6 +93,7 @@ fn offer() -> StreamOffer {
     StreamOffer {
         width: SIZE.0,
         height: SIZE.1,
+        sizes: None,
         max_fps: 60,
         formats: [XRGB2101010, koke_pipewire::XRGB8888]
             .map(|fourcc| FormatOffer {
@@ -177,6 +178,7 @@ fn refused_hdr_dmabufs_leave_hdr_memfds_then_sdr() {
     assert_eq!(consumer.offered_hdr(), None, "SDR");
 
     let faster = StreamOffer {
+        sizes: None,
         max_fps: 120,
         ..offer()
     };

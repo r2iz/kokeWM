@@ -880,15 +880,16 @@ impl<P> Windows<P> {
         self.managed(id).ok().map(|managed| &managed.toplevel_tag)
     }
 
-    /// Moves window `id` to `at`, off a monitor that went away, and remembers `home` (where
-    /// it was) unless it keeps one from a monitor that went before. What it goes back to from
-    /// its mode moves as far, kept inside `within` (the output it goes to) if given.
+    /// Moves window `id` to `at`, off an output that went away, and remembers `home` (where it
+    /// was, if on a monitor) unless it keeps one from a monitor that went before. What it goes
+    /// back to from its mode moves as far, kept inside `within` (the output it goes to) if
+    /// given.
     pub(crate) fn rehome(
         &mut self,
         id: WindowId,
         at: Point<f64, GlobalLogical>,
         within: Option<Rect<f64, GlobalLogical>>,
-        home: Home,
+        home: Option<Home>,
     ) -> Result<(), WmError> {
         let managed = self.managed_mut(id)?;
         let (dx, dy) = managed
@@ -900,7 +901,7 @@ impl<P> Windows<P> {
             within.map_or(moved, |within| moved.kept_inside(&within))
         });
         managed.position = Some(at);
-        managed.home.get_or_insert(home);
+        managed.home = managed.home.take().or(home);
         self.bump();
         Ok(())
     }

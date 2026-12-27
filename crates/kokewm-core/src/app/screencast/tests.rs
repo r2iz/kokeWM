@@ -6,7 +6,8 @@
 //! offscreen of its own) and what paces a cast window no output shows; the policy's cursor
 //! drawn into a metadata cast's frames (`embed`), and its picture as their cursor's image
 //! (`image`); a window cast's share of its window's Captured look (`captured`); what a locked
-//! session keeps from the casts (`locked`); a share the user switches (`switchable`).
+//! session keeps from the casts (`locked`); a share the user switches (`switchable`); a virtual
+//! monitor made for its cast (`virtual_monitor`).
 
 mod captured;
 mod embed;
@@ -15,6 +16,7 @@ mod hidden;
 mod image;
 mod locked;
 mod switchable;
+mod virtual_monitor;
 
 use std::thread;
 use std::time::Duration;

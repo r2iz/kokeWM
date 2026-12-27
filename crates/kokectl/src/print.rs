@@ -1287,6 +1287,7 @@ mod tests {
             height: 1440,
             hdr: sdr_white.is_some(),
             sdr_white,
+            is_virtual: false,
         };
         let payload = value(Response::ok(&Outputs {
             outputs: vec![
@@ -1337,6 +1338,7 @@ mod tests {
             height: 2160,
             hdr: false,
             sdr_white: None,
+            is_virtual: false,
         };
         let payload = value(Response::ok(&Outputs {
             outputs: vec![shown],

@@ -505,11 +505,7 @@ impl State {
     /// pointer (else the focused window's), from the group it shows, unless the output's
     /// groups have no cells on a grid (no policy declared them so) or do not fit on it.
     pub(crate) fn open_expo(&mut self) {
-        let Some(output) = self.pointer_output().or_else(|| {
-            self.windows
-                .focus()
-                .and_then(|id| self.windows.output_of(id))
-        }) else {
+        let Some(output) = self.overview_monitor() else {
             return;
         };
         let Some(grid) = Grid::new(self.windows.group_cells(output)) else {

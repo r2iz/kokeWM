@@ -915,6 +915,7 @@ fn run_opening(state: &mut State, action: Action, key: Option<ModeKey>) {
         Action::ClearAnnotations => state.clear_annotations(),
         Action::ToggleFisheye => state.toggle_fisheye(),
         Action::Share(shared) => state.share_on_a_binding(shared),
+        Action::Cross(crossing) => state.cross_on_a_binding(crossing),
         Action::Emergency(EmergencyAction::TogglePolicyFallback) => {
             state.toggle_policy_fallback();
         }

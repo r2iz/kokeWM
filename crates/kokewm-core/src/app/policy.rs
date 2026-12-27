@@ -701,10 +701,13 @@ impl State {
     fn policy_world(&mut self) -> World {
         self.policy.serial += 1;
         let keyboard = self.keyboard_owner();
+        // Without a monitor there is no desktop to arrange, though virtual outputs go on.
+        let desktop = self.outputs.monitors().next().is_some();
+        let outputs = self.outputs.iter().filter(|_| desktop);
         bridge::world(
             self.policy.serial,
             &self.windows.world(),
-            self.outputs.iter(),
+            outputs,
             keyboard.as_ref(),
             self.pointer_location(),
         )

@@ -1185,7 +1185,7 @@ impl State {
                     })
                     .map(|(output, _)| output)
             })
-            .or_else(|| self.outputs.iter().next().map(|(output, _)| output))
+            .or_else(|| self.outputs.monitors().next().map(|(output, _)| output))
     }
 
     /// The persistent turn, independent of transient animation.

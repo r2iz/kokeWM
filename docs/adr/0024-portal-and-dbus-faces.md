@@ -143,13 +143,13 @@ KMS が点灯を拒否した出力については消灯理由を保持し、次�
 
 `org.gnome.Mutter.ScreenCast` の `Version` は 4。`CreateSession(a{sv}) → o` は決定 11 の照合後に `/org/gnome/Mutter/ScreenCast/Session/u<n>` を返す。所有者以外の操作は `AccessDenied` とする。`remote-desktop-session-id` は当初 `NotSupported` としていたが、2026-12-24 からは [ADR-042](0042-remote-desktop-and-input-capture.md) の決定 6 に従って RemoteDesktop のセッションに結び付ける。
 
-`RecordMonitor(s connector, a{sv})` と `RecordWindow(a{sv})` は `/org/gnome/Mutter/ScreenCast/Stream/u<n>` を返す。未知のコネクタや `window-id`、不正な `cursor-mode` は `InvalidArgs`。カーソルの指定は 0 が非表示（デフォルト）、1 が埋め込み、2 がメタデータで、ポータル側の 1、2、4 に対応する。
+`RecordMonitor(s connector, a{sv})`、`RecordWindow(a{sv})`、`RecordVirtual(a{sv})` は `/org/gnome/Mutter/ScreenCast/Stream/u<n>` を返す。未知のコネクタや `window-id`、不正な `cursor-mode` は `InvalidArgs`。カーソルの指定は 0 が非表示（デフォルト）、1 が埋め込み、2 がメタデータで、ポータル側の 1、2、4 に対応する。
 
-`Parameters` はモニタなら論理座標の `position` と `size`、および `output-name` `mapping-id`（ADR-042）を含む。ウィンドウなら記録要求時の `share_width` と `share_height` を `size` に使う。`[capture] window_decoration = "frame"` では装飾込み、`"none"` ではウィンドウのジオメトリに従う。後のバッファ交渉で値を更新しない。「切り替えられる対象」の `size` は `(1280, 720)` である。
+`Parameters` はモニタなら論理座標の `position` と `size`、および `output-name` `mapping-id`（ADR-042）を含む。ウィンドウなら記録要求時の `share_width` と `share_height` を `size` に使う。`[capture] window_decoration = "frame"` では装飾込み、`"none"` ではウィンドウのジオメトリに従う。後のバッファ交渉で値を更新しない。「切り替えられる対象」の `size` は `(1280, 720)` である。`RecordVirtual` のストリームでは空にする。大きさは PipeWire の相手が決めるので、この時点では値がない（[ADR-051](0051-switchable-shares-and-virtual-monitors.md) の決定 11、12）。
 
 `Start()` はストリーム登録後に 1 回だけ許可する。各 `start_cast` の応答を待ち、`PipeWireStreamAdded(u)` を送ってから戻る。1 件でも失敗した場合は、タイムアウト後に開始する可能性のあるものにも `stop_cast` を送り、セッションを閉じる。
 
-`Stop()` に応答したとき、`cast_closed(id)` を受け取ったとき、または所有者が切断したときに残りのキャストを停止し、`Closed()` を送ってオブジェクトを削除する。`RecordArea`、`RecordVirtual`、ストリーム単位の `Start` と `Stop` は公開しない。
+`Stop()` に応答したとき、`cast_closed(id)` を受け取ったとき、または所有者が切断したときに残りのキャストを停止し、`Closed()` を送ってオブジェクトを削除する。`RecordArea` と、ストリーム単位の `Start` と `Stop` は公開しない。`RecordVirtual` は 2026-12-27 から公開する。
 
 ### 14. PipeWire の接続先を限定する
 

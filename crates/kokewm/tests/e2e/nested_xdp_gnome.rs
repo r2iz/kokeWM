@@ -15,6 +15,9 @@
 //! - `nested_xdp_gnome_switchable_share` (ADR-051): the item of the switchable share, last in
 //!   the dialog's list of windows, casts black, then the window kokectl's request turns it to,
 //!   then black again, all in one stream.
+//! - `nested_xdp_gnome_virtual_monitor` (ADR-051): the dialog's virtual monitor is an output of
+//!   the size its consumer takes, there while it is shared; a window sent to it is in the
+//!   frames, and is back on the monitor at the end.
 //! - `nested_xdp_gnome_contract`: the calls of X5's record, with its outcomes: a ScreenCast
 //!   through the dialog, again with its restore token and no dialog, a screenshot the
 //!   permission store allows, and an interactive one the user cancels on kokewm's pick
@@ -292,9 +295,10 @@ fn toplevels(session: &GnomeSession, kokewm: &Kokewm, focused: bool) -> Vec<repl
     }
 }
 
-/// The user shares the only monitor in xdp-gnome's ScreenCast dialog: it shows in kokewm
-/// with the keyboard's focus; it opens with the monitor selected and the focus on "Remember
-/// this selection", and Shift+Tab reaches Share (X5's README, "ダイアログ").
+/// The user shares the only monitor in xdp-gnome's ScreenCast dialog, or its only virtual one:
+/// it shows in kokewm with the keyboard's focus; it opens with the monitor selected and the
+/// focus on "Remember this selection", and Shift+Tab reaches Share (X5's README,
+/// "ダイアログ", "仮想モニターと、ウィンドウでない項目").
 fn share_in_dialog(session: &mut GnomeSession, kokewm: &Kokewm) {
     let focused = poll(TIMEOUT, POLL, || {
         toplevels(session, kokewm, true)
@@ -465,7 +469,8 @@ impl App {
         self.screencast_of(label, MONITOR, restore, user)
     }
 
-    /// As [`Self::screencast`], of the source types `types` (1 monitors, 2 windows).
+    /// As [`Self::screencast`], of the source types `types` (1 monitors, 2 windows, 4 virtual
+    /// monitors).
     fn screencast_of(
         &mut self,
         label: &str,
@@ -814,6 +819,7 @@ fn nested_portal_restore_token() {
 /// The portal's source types.
 const MONITOR: u32 = 1;
 const WINDOW: u32 = 2;
+const VIRTUAL: u32 = 4;
 /// The window the tests share.
 const SHARED_WINDOW: (i32, i32) = (320, 240);
 /// The size a switchable share starts with.
@@ -1041,6 +1047,103 @@ fn nested_xdp_gnome_switchable_share() {
     assert!(frames[first..].iter().all(|f| f.size == of_window));
     assert_eq!(shares(&session), [reply::SwitchableShare::Nothing]);
     app.close("switchable-share", &cast);
+
+    drop(app);
+    drop(window);
+    kokewm.signal(Signal::SIGTERM);
+    kokewm.expect_exit(0, EXIT_TIMEOUT);
+    let failures = kokewm.exit_check_failures();
+    assert!(failures.is_empty(), "failed exit checks: {failures:#?}");
+}
+
+/// The size the consumer of the virtual monitor takes.
+const VIRTUAL_SIZE: (u32, u32) = (800, 600);
+
+#[test]
+fn nested_xdp_gnome_virtual_monitor() {
+    let artifacts = Artifacts::new("nested_xdp_gnome_virtual_monitor");
+    let mut session = GnomeSession::start(&artifacts);
+    let mut kokewm = session.start_kokewm(&artifacts);
+    let (mut window, toplevel) = shared_window(&kokewm);
+    let outputs = |session: &GnomeSession| {
+        let Response::Ok(payload) = ask(session, &kokewm, &Request::Outputs) else {
+            panic!("the outputs");
+        };
+        let outputs: reply::Outputs = reply::decode(payload).expect("the outputs");
+        outputs.outputs
+    };
+    let shared = |session: &GnomeSession| {
+        let Response::Ok(payload) = ask(session, &kokewm, &Request::ToplevelList) else {
+            panic!("the toplevels");
+        };
+        let list: reply::ToplevelList = reply::decode(payload).expect("the toplevels");
+        let mut windows = list.toplevels.into_iter().map(|t| t.info);
+        let window = windows.find(|t| t.app_id.is_empty());
+        window.expect("the shared window")
+    };
+    let monitors = outputs(&session);
+    let [monitor] = &monitors[..] else {
+        panic!("one monitor: {monitors:?}");
+    };
+
+    let mut app = App::connect(&session.address());
+    wait_for_name(&app.conn, MUTTER_SCREEN_CAST, true);
+    session.activate(&app.conn, &kokewm);
+    let cast = app.screencast_of("virtual-monitor", VIRTUAL, None, || {
+        share_in_dialog(&mut session, &kokewm);
+    });
+    let [(node, ref props)] = cast.streams[..] else {
+        panic!("one stream: {:?}", cast.streams);
+    };
+    assert_eq!(props.get("source_type").map(number), Some(VIRTUAL));
+    assert_eq!(outputs(&session), monitors, "no consumer took a size yet");
+
+    let reader = session.read(node, VIRTUAL_SIZE, STEP * 3);
+    let made = poll(TIMEOUT, POLL, || {
+        outputs(&session).into_iter().find(|o| o.is_virtual)
+    });
+    let made = made.expect("the virtual monitor");
+    let mode = (
+        made.mode.width.unsigned_abs(),
+        made.mode.height.unsigned_abs(),
+    );
+    assert_eq!(mode, VIRTUAL_SIZE);
+    assert_eq!(outputs(&session)[0], *monitor, "the monitor stays as it is");
+    let send = Request::ToplevelSend {
+        id: WindowSelector::Id(shared(&session).id),
+        workspace: None,
+        output: Some(made.name.clone()),
+    };
+    let answer = ask(&session, &kokewm, &send);
+    assert!(matches!(answer, Response::Ok(_)), "{answer:?}");
+    let mut drawn = 1u32;
+    while !reader.is_finished() {
+        window
+            .roundtrip_blocking()
+            .expect("the window's connection");
+        window.stamp(toplevel, stamp_of(drawn)).expect("a frame");
+        drawn += 1;
+        thread::sleep(Duration::from_millis(10));
+    }
+    let read = reader.join().expect("the reader");
+    assert!(read.ended.is_none(), "the reader ended: {:?}", read.ended);
+    let taken = read.format.map(|f| (f.width, f.height));
+    assert_eq!(taken, Some(VIRTUAL_SIZE));
+    let mut samples: Vec<u64> = read.frames.iter().filter_map(|f| f.sample).collect();
+    samples.dedup();
+    assert!(samples.len() >= 2, "the window comes into the frames");
+    assert!(read.frames.len() >= AT_LEAST, "{}", read.frames.len());
+    assert_eq!(shared(&session).output.as_ref(), Some(&made.name));
+
+    app.close("virtual-monitor", &cast);
+    let gone = poll(TIMEOUT, POLL, || {
+        (outputs(&session) == monitors).then_some(())
+    });
+    assert!(gone.is_some(), "it goes with its share");
+    let back = poll(TIMEOUT, POLL, || {
+        (shared(&session).output.as_ref() == Some(&monitor.name)).then_some(())
+    });
+    assert!(back.is_some(), "the window is on {:?}", shared(&session));
 
     drop(app);
     drop(window);

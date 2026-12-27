@@ -37,7 +37,7 @@ use crate::app::deferred::AppData;
 use crate::app::output_change::{
     ConfigurationCheck, HeadsBackend, HeadsChangeOutcome, HeadsSerial, check_configuration,
 };
-use crate::app::outputs::Outputs;
+use crate::app::outputs::{OutputEntry, Outputs};
 use crate::output::configure::Mode;
 use crate::protocols::output_management::{
     self, Answer, AskKind, ConfigurationAsk, ObjectKeys, OutputManagement, OutputManagementHandler,
@@ -233,53 +233,54 @@ where
 
 /// The heads of a backend whose heads are its outputs, each driven as the outputs' table
 /// shows it (the nested and the headless ones, which change none of them while running):
-/// its modes as its output offers them, its frame, no variable refresh.
+/// [`output_view`] of each. A virtual output is no head: nothing sets it up.
 pub(crate) fn outputs_snapshot(outputs: &Outputs) -> Snapshot {
-    let heads = outputs
-        .iter()
-        .map(|(_, entry)| {
-            let mode_of = |mode: smithay::output::Mode| {
-                Some(Mode {
-                    size: Size::new(mode.size.w, mode.size.h).ok()?,
-                    refresh_mhz: u32::try_from(mode.refresh).unwrap_or(0),
-                })
-            };
-            let mut modes: Vec<Mode> = entry
-                .output
-                .modes()
-                .into_iter()
-                .filter_map(mode_of)
-                .collect();
-            let preferred = entry.output.preferred_mode().and_then(mode_of);
-            let current = entry
-                .output
-                .current_mode()
-                .and_then(mode_of)
-                .unwrap_or(Mode {
-                    size: entry.frame.mode_size(),
-                    refresh_mhz: 0,
-                });
-            // The mode it shows is one of its modes, whether its output lists it or not.
-            if !modes.contains(&current) {
-                modes.push(current);
-            }
-            let size = entry.output.physical_properties().size;
-            let mm = |v: i32| u32::try_from(v).unwrap_or(0);
-            HeadView {
-                id: entry.head,
-                identity: entry.identity.clone(),
-                physical_mm: (mm(size.w), mm(size.h)),
-                modes,
-                preferred: preferred.into_iter().collect(),
-                shown: Some(Shown {
-                    mode: current,
-                    position: entry.frame.origin(),
-                    scale: entry.frame.scale(),
-                    transform: entry.frame.transform(),
-                }),
-                adaptive_sync: false,
-            }
+    let heads = outputs.monitors().map(|(_, entry)| output_view(entry));
+    Snapshot::new(heads.collect())
+}
+
+/// `entry` as a head that shows what the outputs' table says: its modes as its output offers
+/// them, its frame, no variable refresh.
+pub(crate) fn output_view(entry: &OutputEntry) -> HeadView {
+    let mode_of = |mode: smithay::output::Mode| {
+        Some(Mode {
+            size: Size::new(mode.size.w, mode.size.h).ok()?,
+            refresh_mhz: u32::try_from(mode.refresh).unwrap_or(0),
         })
+    };
+    let mut modes: Vec<Mode> = entry
+        .output
+        .modes()
+        .into_iter()
+        .filter_map(mode_of)
         .collect();
-    Snapshot::new(heads)
+    let preferred = entry.output.preferred_mode().and_then(mode_of);
+    let current = entry
+        .output
+        .current_mode()
+        .and_then(mode_of)
+        .unwrap_or(Mode {
+            size: entry.frame.mode_size(),
+            refresh_mhz: 0,
+        });
+    // The mode it shows is one of its modes, whether its output lists it or not.
+    if !modes.contains(&current) {
+        modes.push(current);
+    }
+    let size = entry.output.physical_properties().size;
+    let mm = |v: i32| u32::try_from(v).unwrap_or(0);
+    HeadView {
+        id: entry.head,
+        identity: entry.identity.clone(),
+        physical_mm: (mm(size.w), mm(size.h)),
+        modes,
+        preferred: preferred.into_iter().collect(),
+        shown: Some(Shown {
+            mode: current,
+            position: entry.frame.origin(),
+            scale: entry.frame.scale(),
+            transform: entry.frame.transform(),
+        }),
+        adaptive_sync: false,
+    }
 }

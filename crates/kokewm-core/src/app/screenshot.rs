@@ -86,6 +86,7 @@ use self::limits::{Held, InFlight, PictureSize, readback_bytes};
 use self::memory::{Drawn, PictureReply, Witness};
 use self::op::{PictureAnswer, PictureFacts, ScreenshotOp};
 use super::State;
+use super::outputs::OutputEntry;
 use super::windows::geometry_size;
 use crate::input::OutputId;
 use crate::output::capture::{
@@ -354,11 +355,12 @@ impl State {
             .collect()
     }
 
-    /// The desktop's area a shot of `kind` shows, within the outputs' bounding box.
+    /// The area a shot of `kind` shows, within the outputs' bounding box: of the screen, the
+    /// monitors'.
     fn shot_area(&self, kind: ShotKind) -> Result<Rect<i32, GlobalLogical>, ShotError> {
-        let bounds = self
-            .outputs
-            .iter()
+        let of = |entry: &OutputEntry| kind != ShotKind::Screen || !entry.is_virtual;
+        let bounds = (self.outputs.iter())
+            .filter(|(_, entry)| of(entry))
             .map(|(_, entry)| entry.frame.logical_rect())
             .reduce(|a, b| bounding(&a, &b))
             .ok_or_else(|| ShotError("there is no output".into()))?;

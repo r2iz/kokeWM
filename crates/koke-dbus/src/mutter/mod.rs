@@ -148,6 +148,9 @@ pub enum CastSource {
         /// Its id.
         id: u64,
     },
+    /// A monitor made for the cast, which goes with it (`RecordVirtual`): of the size its
+    /// consumer takes.
+    Virtual,
 }
 
 /// How a cast shows the cursor (`cursor-mode`).

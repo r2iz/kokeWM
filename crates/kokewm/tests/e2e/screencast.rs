@@ -363,6 +363,7 @@ pub(crate) fn read_cast_as(
         let offer = StreamOffer {
             width,
             height,
+            sizes: None,
             max_fps: 60,
             formats: vec![FormatOffer {
                 fourcc: XRGB8888,

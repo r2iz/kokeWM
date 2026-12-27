@@ -155,7 +155,7 @@ impl State {
         let inhibition = Inhibition {
             surfaces: surfaces || !self.idle.programs.is_empty(),
             fullscreen,
-            dark: self.outputs.lit().next().is_none(),
+            dark: !self.outputs.monitors().any(|(_, entry)| entry.lit),
         };
         self.idle.timers.set_inhibition(inhibition, now);
         for watch in self.idle.timers.due(now) {

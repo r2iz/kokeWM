@@ -512,8 +512,7 @@ impl Shared {
     }
 
     fn offered(&self, format: VideoFormat) -> bool {
-        format.width == self.offer.width
-            && format.height == self.offer.height
+        self.offer.takes(format.width, format.height)
             && self.offer.formats.iter().any(|f| {
                 f.fourcc == format.fourcc
                     && match format.memory {
@@ -775,6 +774,7 @@ mod tests {
             offer: StreamOffer {
                 width: 1920,
                 height: 1080,
+                sizes: None,
                 max_fps: 60,
                 formats: vec![FormatOffer {
                     fourcc: XRGB8888,

@@ -1013,7 +1013,9 @@
         "fisheye-toggle",
         "share-focused-window",
         "share-focused-output",
-        "share-nothing"
+        "share-nothing",
+        "send-to-virtual-output",
+        "pointer-to-virtual-output"
       ]
     },
     "OpenEffect": {

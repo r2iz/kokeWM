@@ -48,6 +48,7 @@ mod small_protocols;
 mod starts;
 mod switched;
 mod text_shadows;
+mod virtual_monitors;
 
 /// The most loop iterations any wait may take.
 const MAX_ITERATIONS: usize = 2_000;

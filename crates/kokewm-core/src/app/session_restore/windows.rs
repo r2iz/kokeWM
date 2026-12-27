@@ -146,7 +146,7 @@ impl State {
     }
 
     /// What is to be remembered of window `id`, the one `(session, name)`; `None`: it is not
-    /// mapped, or on no output, and what is remembered stays.
+    /// mapped, or on no monitor, and what is remembered stays.
     fn window_now(&self, id: WindowId, (session, name): (&SessionId, &str)) -> Option<Remembered> {
         let has_size = |rect: &Rect<f64, GlobalLogical>| !rect.size().is_empty();
         // Where it goes, while its client is still to take the size there.
@@ -159,7 +159,7 @@ impl State {
             .windows
             .output_of(id)
             .or_else(|| self.window_output(id))?;
-        let entry = self.outputs.get(output)?;
+        let entry = self.outputs.get(output).filter(|entry| !entry.is_virtual)?;
         let mode = self.windows.mode(id)?;
         let snapped = self.windows.snapped(id);
         let own = self
@@ -252,7 +252,7 @@ impl State {
         };
         let there: Vec<There<'_>> = self
             .outputs
-            .iter()
+            .monitors()
             .map(|(id, entry)| There {
                 id,
                 head: &entry.identity,
@@ -427,7 +427,7 @@ impl State {
         if let Some(home) = home
             && let Some(at) = self.windows.position(id)
         {
-            let _known = self.windows.rehome(id, at, None, home);
+            let _known = self.windows.rehome(id, at, None, Some(home));
         }
         if minimized {
             let _known = self.windows.apply(WmOp::SetMinimized(id, true));

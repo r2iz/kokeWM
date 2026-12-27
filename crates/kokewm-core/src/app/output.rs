@@ -17,6 +17,10 @@
 //! once that showed: only then do the windows, the policy and the clients' faces hear of it;
 //! one whose first frame failed is discarded, telling no one (W9#2).
 //!
+//! A virtual output (`app::virtual_outputs`) takes no window by itself, neither from a monitor
+//! that went nor from the place of the last one; the windows on it move onto the nearest monitor
+//! when it goes, and it is no home of theirs.
+//!
 //! [`Outputs`]: super::outputs::Outputs
 
 #[cfg(all(test, feature = "testkit"))]
@@ -51,7 +55,8 @@ impl State {
         head: HeadId,
     ) -> OutputId {
         let id = self.stage_output(output, frame, head);
-        self.follow_new_output(id);
+        let place = self.outputs.publish(id);
+        self.follow_new_output(place);
         id
     }
 
@@ -69,6 +74,12 @@ impl State {
         head: HeadId,
     ) -> OutputId {
         let id = self.outputs.stage(output, frame, head);
+        self.output_is_sdr(id);
+        id
+    }
+
+    /// The color of the new output `id` is SDR on sRGB's primaries.
+    fn output_is_sdr(&mut self, id: OutputId) {
         self.color.output_presented(
             id,
             crate::app::color::outputs::output_description(
@@ -76,6 +87,21 @@ impl State {
                 koke_color::Primaries::BT709,
             ),
         );
+    }
+
+    /// Shows windows on the virtual output `output`, the `number`th there ever was, in `frame`,
+    /// from now on, without waiting for its first frame (no monitor stays dark meanwhile).
+    /// Returns its id; it goes as any output does ([`Self::remove_output`]).
+    pub(crate) fn add_virtual_output(
+        &mut self,
+        number: u32,
+        output: Output,
+        frame: OutputFrame,
+    ) -> OutputId {
+        let id = self.outputs.add_virtual(number, output, frame);
+        self.output_is_sdr(id);
+        self.follow_new_output(None);
+        self.redraw_scene();
         id
     }
 
@@ -103,15 +129,15 @@ impl State {
     /// [`add_output`](Self::add_output)), and draws the scene again: that frame was drawn
     /// before the windows and the policy followed the output.
     pub(crate) fn publish_output(&mut self, id: OutputId) {
-        self.follow_new_output(id);
+        let place = self.outputs.publish(id);
+        self.follow_new_output(place);
         self.redraw_scene();
     }
 
-    /// The staged output `id` joins the outputs: it takes the windows' place, if one was
-    /// left, and the windows, the layer surfaces, the policy, the session lock and the portal
-    /// follow the outputs.
-    fn follow_new_output(&mut self, id: OutputId) {
-        let place = self.outputs.publish(id);
+    /// An output joined the outputs: the windows that waited in `place` go onto it, if it took
+    /// that over, and the windows, the layer surfaces, the policy, the session lock and the
+    /// portal follow the outputs.
+    fn follow_new_output(&mut self, place: Option<Rect<i32, GlobalLogical>>) {
         self.sync_group_outputs();
         self.layers_follow_outputs();
         if let Some(place) = place {
@@ -252,7 +278,7 @@ impl State {
                 (id, area)
             })
             .collect();
-        let outputs: Vec<OutputArea> = areas.iter().map(|&(_, area)| area).collect();
+        let outputs = self.output_areas();
         for place in before {
             let Some(rect) = self.windows.rect(place.window) else {
                 continue;
@@ -331,9 +357,9 @@ impl State {
         true
     }
 
-    /// Moves the windows on `gone` that no output left reaches onto the nearest one (see
-    /// [`rehomed`]), or, when no output is left, leaves them where they are; each remembers
-    /// where it was, and the policy is told.
+    /// Moves the windows on `gone` that no monitor left reaches onto the nearest one (see
+    /// [`rehomed`]), or, when no monitor is left, leaves them where they are; each remembers
+    /// where it was, unless that was a virtual output, and the policy is told.
     fn rehome_windows(&mut self, gone: &OutputEntry) {
         let from = gone.frame.logical_rect().to_f64();
         let outputs = self.output_areas();
@@ -350,36 +376,57 @@ impl State {
             let Some((at, within)) = to else {
                 continue;
             };
-            let home = Home::left(
-                gone.identity.clone(),
-                from,
-                rect,
-                self.windows.mode(id).unwrap_or(WindowMode::Normal),
-                self.windows.restore(id),
-            );
+            let home = (!gone.is_virtual).then(|| {
+                Home::left(
+                    gone.identity.clone(),
+                    from,
+                    rect,
+                    self.windows.mode(id).unwrap_or(WindowMode::Normal),
+                    self.windows.restore(id),
+                )
+            });
             if self.windows.rehome(id, at, within, home).is_ok() {
+                if gone.is_virtual {
+                    self.follow_to_shown_group(id);
+                }
                 self.moved_by_outputs(id);
             }
         }
     }
 
-    /// Moves the windows that no output reaches, from `place` (where the last output was)
+    /// Window `id`, off a virtual output that went, joins the group its output shows, if that
+    /// shows one: in the group of an output that is away it would show beside every one.
+    fn follow_to_shown_group(&mut self, id: WindowId) {
+        let on = self.windows.output_of(id);
+        if let Some(group) = on.and_then(|on| self.windows.shown_group(on)) {
+            let _known = self.windows.apply(WmOp::SetGroup(id, Some(group)));
+        }
+    }
+
+    /// Moves the windows that no output reaches, from `place` (where the last monitor was)
     /// onto the nearest output, where they were in it; a window that was not in it goes to
     /// the output's corner. Their homes are kept (what they go back to from their modes
-    /// moving with them), and the policy is told.
+    /// moving with them), and the policy is told. A window on a virtual output did not wait.
     fn unpark_windows(&mut self, place: Rect<f64, GlobalLogical>) {
         let outputs = self.output_areas();
+        let apart: Vec<_> = (self.outputs.iter())
+            .filter(|(_, entry)| entry.is_virtual)
+            .map(|(_, entry)| entry.frame.logical_rect().to_f64())
+            .collect();
         let ids: Vec<WindowId> = self.windows.iter().map(|(id, _)| id).collect();
         for id in ids {
             let Some(rect) = self.windows.rect(id) else {
                 continue;
             };
+            if apart.iter().any(|area| reaches(rect, *area)) {
+                continue;
+            }
             let from = if rect.intersects(&place) { place } else { rect };
             let Some((at, onto)) = rehomed(rect, from, &outputs) else {
                 continue;
             };
             let moved = match self.windows.home(id).cloned() {
-                Some(home) => self.windows.rehome(id, at, Some(onto.area), home),
+                Some(home) => self.windows.rehome(id, at, Some(onto.area), Some(home)),
                 None => match Rect::new(at, rect.size()) {
                     Ok(to) => self.windows.apply(WmOp::Place(id, to)),
                     Err(_) => continue,
@@ -402,10 +449,10 @@ impl State {
         self.tell_policy(Change::Rehomed(id));
     }
 
-    /// The outputs windows may go to.
+    /// The outputs windows may go to by themselves: the monitors.
     fn output_areas(&self) -> Vec<OutputArea> {
         self.outputs
-            .iter()
+            .monitors()
             .map(|(_, entry)| OutputArea {
                 area: entry.frame.logical_rect().to_f64(),
                 usable: entry.usable.to_f64(),

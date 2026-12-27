@@ -59,7 +59,7 @@ trait Midway {
 }
 
 /// A session that takes losses back to back, with one client.
-fn session(env: &GpuTestEnv) -> (Session, TestClient) {
+pub(super) fn session(env: &GpuTestEnv) -> (Session, TestClient) {
     let mut s = Session::start(env, &["--debug-allow-gpu-lost"]);
     s.app.recovery = Recovery::new(RecoveryPolicy {
         limits: RecoveryLimits {

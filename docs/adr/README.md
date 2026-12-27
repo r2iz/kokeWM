@@ -53,7 +53,7 @@
 | [ADR-043](0043-drawing-tablets.md) | ペンタブレットの入力 | 提案。実機とアプリでの確認待ち |
 | [ADR-044](0044-drm-lease-for-vr-headsets.md) | VR ヘッドセットと DRM リース | 提案。実機での確認待ち |
 | [ADR-045](0045-hiding-from-captures.md) | 共有から隠すルール | 提案。実際の共有での確認待ち |
-| [ADR-051](0051-switchable-shares-and-virtual-monitors.md) | 共有中の対象の切り替え | 提案。実際の共有での確認待ち |
+| [ADR-051](0051-switchable-shares-and-virtual-monitors.md) | 共有中の対象の切り替えと、仮想モニターの共有 | 提案。実際の共有での確認待ち |
 
 ADR-036 は欠番です。アプリごとの systemd scope に割り当てましたが、2026-12-24 に実装しないと決めました。理由は [ADR-020](0020-processes-config-and-ipc.md) の「検討した代替案と結果」に記載しています。
 

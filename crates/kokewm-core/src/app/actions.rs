@@ -71,6 +71,9 @@ pub(crate) fn carry_out(action: Action, backend: &mut (impl BackendControl + Lau
         Action::Share(_) => {
             tracing::warn!("the state switches the shares, not the loop");
         }
+        Action::Cross(_) => {
+            tracing::warn!("the state moves the windows and the pointer, not the loop");
+        }
         Action::Policy(id) => {
             tracing::warn!(
                 ?id,

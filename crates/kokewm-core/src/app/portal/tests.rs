@@ -1628,6 +1628,67 @@ fn a_window_streams_parameters_tell_the_size_its_share_shows_on_a_private_bus() 
     drop(service);
 }
 
+/// ADR-051 on a private bus: `RecordVirtual` as xdg-desktop-portal-gnome 51 calls it (the
+/// record of its order against Mutter 51): the stream's parameters are empty, for its consumer
+/// chooses the size, and `Start` starts a cast of a virtual monitor; only the backend may.
+#[test]
+fn a_virtual_monitor_is_recorded_without_parameters_on_a_private_bus() {
+    use koke_dbus::mutter::{CastSource, CursorMode};
+    use zbus::zvariant::OwnedObjectPath;
+
+    let sandbox = sandbox("sv");
+    let bus = PrivateBus::start(&sandbox, BusKind::Session, &[]).expect("a bus");
+    let fake = Arc::new(FakeMutterBackend::new(dp2_state(), FakeAnswers::Answer));
+    let (service, _handle, events) = start(address(&bus), fake.clone());
+    assert_eq!(events.recv_timeout(TIMEOUT), Ok(DbusEvent::Ready));
+    let other = Client::connect(&address(&bus)).unwrap().conn;
+    let backend = Client::connect(&address(&bus)).unwrap().conn;
+    backend.request_name(PORTAL_BACKEND).unwrap();
+    let no_props: Props = Props::new();
+    let reply = cast_call(
+        &backend,
+        SCREEN_CAST_PATH,
+        SCREEN_CAST,
+        "CreateSession",
+        &(&no_props,),
+    )
+    .expect("a session");
+    let session: OwnedObjectPath = reply.body().deserialize().unwrap();
+
+    let embedded: Props = [("cursor-mode".to_owned(), OwnedValue::from(1_u32))].into();
+    let record = |conn| {
+        let args = (&embedded,);
+        cast_call(conn, session.as_str(), CAST_SESSION, "RecordVirtual", &args)
+    };
+    assert_eq!(
+        error_name(record(&other)),
+        "org.freedesktop.DBus.Error.AccessDenied"
+    );
+    let reply = record(&backend).expect("a stream");
+    let stream: OwnedObjectPath = reply.body().deserialize().unwrap();
+    let parameters: Props = zbus::blocking::fdo::PropertiesProxy::builder(&backend)
+        .destination(SCREEN_CAST)
+        .unwrap()
+        .path(stream.as_str())
+        .unwrap()
+        .build()
+        .unwrap()
+        .get(CAST_STREAM.try_into().unwrap(), "Parameters")
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert!(parameters.is_empty(), "{parameters:?}");
+
+    cast_call(&backend, session.as_str(), CAST_SESSION, "Start", &()).expect("started");
+    let casts = fake.casts();
+    let [cast] = &casts[..] else {
+        panic!("one cast: {casts:?}");
+    };
+    assert_eq!(cast.source, CastSource::Virtual);
+    assert_eq!(cast.cursor, CursorMode::Embedded);
+    drop(service);
+}
+
 /// m3-plan P5: a cast the compositor did not start before the face's deadline fails its
 /// `Start` and closes the session, and the face stops that cast too: the compositor may
 /// still start it later, and nothing else would stop it (its session is gone).

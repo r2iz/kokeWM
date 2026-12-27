@@ -28,6 +28,8 @@
 //!   [`switchable`]), a new size its stream refuses, a stream
 //!   that ended, or a broken connection end the cast, and the face closes its session
 //!   (`MutterHandle::cast_closed`). The face's `Stop` and the exit end it too.
+//! - What `RecordVirtual` asks for is an output made for the cast, of the size its consumer
+//!   takes ([`virtual_monitor`]).
 //! - A device loss abandons the frames drawn on the lost device and offers the formats
 //!   again; the buffers are drawn whole on the new device (ADR-021).
 //! - The cursor: hidden, drawn into an output's frames, or told beside the frames as
@@ -50,6 +52,7 @@ mod stream;
 pub(super) mod switchable;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
+mod virtual_monitor;
 
 use std::ffi::OsStr;
 use std::os::fd::OwnedFd;
@@ -81,6 +84,7 @@ use super::capture::{
 };
 use super::census_keys::SCREENCAST_CASTS;
 use super::env_import::SessionKind;
+use super::virtual_outputs::VirtualId;
 use crate::capture::{CursorMode, Due, Pacing, SinkId};
 use crate::elements::scene::CaptureContent;
 use crate::input::OutputId;
@@ -121,13 +125,24 @@ struct SourceOffer {
     awaiting_probe: bool,
 }
 
+/// What decides what a cast shows.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Subject {
+    /// It was asked for: the cast goes with it.
+    Fixed,
+    /// The user switches it ([`switchable`]).
+    Switchable,
+    /// The virtual output made for the cast ([`virtual_monitor`]); `None` until its consumer
+    /// took a size.
+    Virtual(Option<VirtualId>),
+}
+
 /// One cast.
 struct Cast {
     id: CastId,
-    /// What it shows; `None`: nothing, in black (a switchable one's).
+    subject: Subject,
+    /// What it shows; `None`: nothing, in black.
     shows: Option<SourceKey>,
-    /// The user switches what it shows ([`switchable`]).
-    switchable: bool,
     /// What it shows once its consumer has the black it shows until then.
     next: Option<SourceKey>,
     /// How its consumer asked for the cursor.
@@ -267,14 +282,8 @@ impl State {
     /// Starts the screen cast `request`, answering `answer` once its stream's node is there.
     /// A cast that cannot start drops the answer (the face's `Start` fails), with a WARN.
     pub(crate) fn start_cast(&mut self, request: CastRequest, answer: Answer<CastStarted>) {
-        let switchable = request.source == CastSource::Window { id: SWITCHABLE };
-        let shows = if switchable && self.offers_switchable_share() {
-            None
-        } else {
-            match self.cast_source(&request.source) {
-                Some(key) => Some(key),
-                None => return,
-            }
+        let Some((subject, shows)) = self.cast_source(&request.source) else {
+            return;
         };
         let cursor = switchable::cursor_over(shows, request.cursor);
         let tells = cursor == CursorMode::Metadata;
@@ -284,7 +293,10 @@ impl State {
                 Some(SourceOffer { offer, .. }) => offer,
                 None => return,
             },
-            None => self.black_offer((SIZE.0, SIZE.1, DEFAULT_FPS), tells),
+            None if subject == Subject::Switchable => {
+                self.black_offer((SIZE.0, SIZE.1, DEFAULT_FPS), tells)
+            }
+            None => self.any_size_offer(tells),
         };
         let size = (offer.width, offer.height);
         let seen_fps = offer.max_fps;
@@ -313,8 +325,8 @@ impl State {
         let captured = shows.and_then(|key| self.mark_captured(key, scale));
         self.screencast.casts.push(Cast {
             id: request.id,
+            subject,
             shows,
-            switchable,
             next: None,
             cursor: request.cursor,
             scale,
@@ -331,8 +343,8 @@ impl State {
         });
         tracing::info!(
             cast = request.id.get(),
+            ?subject,
             ?shows,
-            switchable,
             cursor = ?request.cursor,
             width = size.0,
             height = size.1,
@@ -352,10 +364,18 @@ impl State {
         }
     }
 
-    /// The source `source` names: the monitor's output, or the window `GetWindows`
-    /// published by that id. `None` (a WARN) for one that is not there.
-    fn cast_source(&self, source: &CastSource) -> Option<SourceKey> {
-        match source {
+    /// What a cast of `source` shows, and shows first: the monitor's output, or the window
+    /// `GetWindows` published by that id; the switchable share and a virtual monitor nothing.
+    /// `None` (a WARN) for what is not there.
+    fn cast_source(&self, source: &CastSource) -> Option<(Subject, Option<SourceKey>)> {
+        let key = match source {
+            CastSource::Virtual => {
+                return (self.has_room_for_virtual_cast())
+                    .then_some((Subject::Virtual(None), None));
+            }
+            CastSource::Window { id: SWITCHABLE } if self.offers_switchable_share() => {
+                return Some((Subject::Switchable, None));
+            }
             CastSource::Monitor { connector } => {
                 let output = self
                     .outputs
@@ -379,7 +399,8 @@ impl State {
                 }
                 toplevel.map(SourceKey::Toplevel)
             }
-        }
+        };
+        key.map(|key| (Subject::Fixed, Some(key)))
     }
 
     /// Where what the screen cast `id` shows is on the desktop; `None` while it is not there.
@@ -423,8 +444,11 @@ impl State {
 
     /// `cast` went (taken out of the casts): once it is dropped, and its window no longer
     /// counted as captured by it (`app::capture`'s `captured`), a window it cast is paced as
-    /// it is shown again.
+    /// it is shown again. The output made for it goes too.
     fn cast_gone(&mut self, cast: Cast) {
+        if let Subject::Virtual(Some(of)) = cast.subject {
+            self.drop_virtual_output(of);
+        }
         let shown = cast.shows;
         drop(cast);
         if let Some(window) = shown.and_then(|key| self.source_window(key)) {
@@ -520,10 +544,12 @@ impl State {
     }
 
     /// Each cast takes what its stream did: the node answers `Start`, the format sets the
-    /// pacing, a freed buffer lets a missed frame be drawn, an end ends the cast.
+    /// pacing (and the mode of the output made for the cast), a freed buffer lets a missed
+    /// frame be drawn, an end ends the cast.
     fn follow_cast_streams(&mut self) {
         let now = self.clock.now();
         let mut ended = Vec::new();
+        let mut taken = Vec::new();
         for cast in &mut self.screencast.casts {
             for news in cast.sink.follow_stream() {
                 match news {
@@ -541,6 +567,9 @@ impl State {
                         self.capture
                             .scheduler_mut()
                             .set_pacing(cast.sink.id, Pacing::Interval(fps));
+                        if matches!(cast.subject, Subject::Virtual(_)) {
+                            taken.push((cast.id, format));
+                        }
                     }
                     CastNews::Freed => self.capture.scheduler_mut().freed(cast.sink.id),
                     CastNews::Ended(why) => ended.push((cast.id, why)),
@@ -549,6 +578,9 @@ impl State {
         }
         for (id, why) in ended {
             self.end_cast(id, &why);
+        }
+        for (id, format) in taken {
+            self.virtual_cast_took(id, format);
         }
     }
 
@@ -639,6 +671,7 @@ impl State {
     /// Changes to HDR availability apply immediately. Size and HDR refresh changes
     /// share one debounce timer, while SDR streams keep their rate across outputs.
     pub(super) fn follow_cast_sources(&mut self, now: MonoTime) {
+        self.follow_virtual_casts();
         let mut gone = Vec::new();
         let mut dark = Vec::new();
         for index in 0..self.screencast.casts.len() {
@@ -646,12 +679,16 @@ impl State {
             let Some(key) = cast.shows else {
                 continue;
             };
+            if matches!(cast.subject, Subject::Virtual(_)) {
+                // Its source follows its stream.
+                continue;
+            }
             let Some(SourceOffer {
                 offer,
                 awaiting_probe,
             }) = self.cast_offer(key, cast.scale, cast.sink.tells_cursor())
             else {
-                if cast.switchable {
+                if cast.subject == Subject::Switchable {
                     dark.push(cast.id);
                 } else {
                     gone.push(cast.id);
@@ -826,6 +863,33 @@ impl State {
             .filter(|c| c.sink.tells_cursor())
             .filter_map(|c| self.session_scale(c.shows?, c.scale))
             .collect()
+    }
+
+    /// The cast `index` shows `shows` from now on (a window at `scale`; black without a source),
+    /// and nothing of what it showed. What its stream offers is the caller's to change.
+    fn point_cast(&mut self, index: usize, shows: Option<SourceKey>, scale: Option<Scale120>) {
+        let now = self.clock.now();
+        let captured = shows.and_then(|key| self.mark_captured(key, scale));
+
+        let cast = &mut self.screencast.casts[index];
+        let before = cast.shows;
+        cast.sink
+            .switch_source(switchable::cursor_over(shows, cast.cursor));
+        cast.shows = shows;
+        cast.scale = scale;
+        cast.offscreen = switchable::offscreen(shows);
+        cast.asked = None;
+        cast.ready = cast.ready.map(|_| now);
+        cast._captured = captured;
+        let sink = cast.sink.id;
+        self.capture
+            .scheduler_mut()
+            .retarget(sink, switchable::paced(shows), now);
+        for key in [before, shows].into_iter().flatten() {
+            if let Some(window) = self.source_window(key) {
+                self.pace_window(window);
+            }
+        }
     }
 
     /// The frame of the window cast `index` to draw on its offscreen, if one is due at `now`
@@ -1006,6 +1070,7 @@ impl State {
             offer: StreamOffer {
                 width: u32::try_from(size.w()).ok()?,
                 height: u32::try_from(size.h()).ok()?,
+                sizes: None,
                 max_fps: fps,
                 formats,
                 cursor,
@@ -1020,6 +1085,7 @@ impl State {
         StreamOffer {
             width,
             height,
+            sizes: None,
             max_fps,
             formats: self.sdr_formats(),
             cursor,

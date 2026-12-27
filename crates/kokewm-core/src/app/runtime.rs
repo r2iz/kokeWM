@@ -89,10 +89,12 @@ mod clients;
 mod login_session;
 mod shots;
 mod sockets;
+mod virtual_heads;
 
 pub(crate) use self::agent_session::AgentChannel;
 use self::clients::TrackedClients;
 use self::sockets::{AgentEntrance, ClientSockets, agent_control_forced};
+use self::virtual_heads::VirtualHeads;
 
 /// How often the idle maintenance runs: cache sweeps, and retiring when no completion fence
 /// could be watched.
@@ -129,6 +131,8 @@ pub(crate) struct Runtime {
     /// The thumbnails of the windows an overview mode shows, of `vk`'s generation
     /// (m4-plan E9, E13).
     thumbnails: Thumbnails,
+    /// What draws the virtual outputs, of `vk`'s device.
+    virtual_heads: VirtualHeads,
     completions: CompletionWatch<GpuDevice>,
     census: Census,
     /// When the census is logged (from the runtime's creation, the session's start).
@@ -239,6 +243,7 @@ impl Runtime {
             layers: WindowLayers::default(),
             frame_layers: BTreeMap::new(),
             thumbnails: Thumbnails::default(),
+            virtual_heads: VirtualHeads::default(),
             completions,
             census,
             curve: CensusCurve::new(MonotonicClock.now()),
@@ -1443,6 +1448,7 @@ impl Runtime {
             tracing::error!(devices, ?census, "the lost GPU device is still held");
             return Err(RecoveryError::OldDeviceRetained { devices });
         }
+        self.abandon_virtual_flips();
         Ok(Installed { devices })
     }
 
@@ -1771,6 +1777,7 @@ impl Runtime {
         gpu: Result<(), SettleError>,
         clients: Result<(), CensusCheckFailed>,
     ) -> ExitChecks {
+        self.drop_virtual_heads();
         self.offscreens.clear();
         self.redacted.clear();
         self.layers.clear();

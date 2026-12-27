@@ -155,6 +155,7 @@ E2E_FULL=(
   nested_ui_last_good::nested_ui_last_good_restart
   nested_capture_indicator::nested_capture_indicator
   nested_xdp_gnome::nested_xdp_gnome_switchable_share
+  nested_xdp_gnome::nested_xdp_gnome_virtual_monitor
   nested_cursor_decoration::nested_cursor_decoration
   headless_shell_disconnect_census::headless_shell_clients_disconnect_census
   nested_kokectl_shell::nested_toplevel_request_policy_timeout

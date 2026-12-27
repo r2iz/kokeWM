@@ -56,8 +56,8 @@ impl Target {
         let outputs: Vec<_> = state
             .outputs
             .iter()
-            .filter(|(id, _)| match self {
-                Self::Desktop => true,
+            .filter(|(id, entry)| match self {
+                Self::Desktop => !entry.is_virtual,
                 Self::Output(target) => id == target,
                 Self::Gone => false,
             })

@@ -394,8 +394,8 @@ impl State {
             surfaces.into_iter().filter(IsAlive::alive).collect()
         };
         let to = self
-            .pointer_output()
-            .or_else(|| self.outputs.iter().next().map(|(id, _)| id));
+            .pointer_monitor()
+            .or_else(|| self.outputs.monitors().next().map(|(id, _)| id));
         for surface in surfaces {
             let root = surface.wl_surface().clone();
             match to {
@@ -612,8 +612,8 @@ impl WlrLayerShellHandler for State {
         let on = match &output {
             Some(output) => self.output_named(output),
             None => self
-                .pointer_output()
-                .or_else(|| self.outputs.iter().next().map(|(id, _)| id)),
+                .pointer_monitor()
+                .or_else(|| self.outputs.monitors().next().map(|(id, _)| id)),
         };
         tracing::debug!(?layer, ?on, named_output, "a new layer surface");
         let key = SurfaceKey(self.layers.next_key);

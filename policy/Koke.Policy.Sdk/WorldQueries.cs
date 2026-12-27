@@ -46,13 +46,23 @@ public static class WorldQueries
     }
 
     /// <summary>
-    /// The output a new window goes on: the one under the pointer, else the focused window's,
-    /// else the first; null without outputs.
+    /// Whether <paramref name="output"/> is no monitor but an output kokeWM made for a share of the
+    /// screen, which nobody sees but those the screen is shared with.
+    /// </summary>
+    public static bool IsVirtual(this OutputInfo output) =>
+        output.Identity is { Make: "kokeWM", Model: "Virtual" };
+
+    /// <summary>
+    /// The monitor a new window goes on: the one under the pointer, else the focused window's,
+    /// else the first; null without monitors. A virtual output (<see cref="IsVirtual"/>) is none:
+    /// what goes there is shown to others.
     /// </summary>
     public static OutputInfo? OutputForNewWindow(this World world) =>
-        world.OutputUnderPointer()
-        ?? world.Output(world.Focused()?.Output)
-        ?? world.Outputs.FirstOrDefault();
+        UnlessVirtual(world.OutputUnderPointer())
+        ?? UnlessVirtual(world.Output(world.Focused()?.Output))
+        ?? world.Outputs.FirstOrDefault(o => !o.IsVirtual());
+
+    static OutputInfo? UnlessVirtual(OutputInfo? output) => output?.IsVirtual() == false ? output : null;
 
     /// <summary>
     /// The output a window at <paramref name="rect"/> is on, as kokeWM tells it (<see cref="WindowInfo.Output"/>):

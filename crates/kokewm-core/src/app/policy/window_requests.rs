@@ -177,7 +177,7 @@ impl State {
 
     /// The output window `id` is on, or goes to with the size it waits for: the one it overlaps
     /// most, whose group hides it (`wm::Windows::output_of`).
-    fn going_output(&self, id: WindowId) -> Option<OutputId> {
+    pub(in crate::app) fn going_output(&self, id: WindowId) -> Option<OutputId> {
         self.windows.output_at(self.going_frame(id)?)
     }
 
@@ -264,7 +264,7 @@ impl State {
 
     /// The size of the outputs together, gaps between them too.
     fn desktop_size(&self) -> Option<Size<f64, GlobalLogical>> {
-        (self.outputs.iter())
+        (self.outputs.monitors())
             .map(|(_, entry)| entry.frame.logical_rect().to_f64())
             .reduce(|all, next| {
                 let (left, top) = (all.left().min(next.left()), all.top().min(next.top()));
@@ -290,7 +290,7 @@ impl State {
     /// (`koke_policy::check` puts none there either).
     fn lit(&self, id: OutputId) -> Result<OutputId, WindowRequestError> {
         let off = (self.outputs.get(id)).is_some_and(|entry| !entry.powered);
-        if off && self.outputs.iter().any(|(_, entry)| entry.powered) {
+        if off && self.outputs.monitors().any(|(_, entry)| entry.powered) {
             return Err(WindowRequestError::OutputOff(self.connector_of(id)));
         }
         Ok(id)

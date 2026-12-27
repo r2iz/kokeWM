@@ -28,7 +28,7 @@ use koke_geom::Scale120;
 use koke_pipewire::{Debounce, StreamError, StreamOffer};
 use koke_time::{Clock as _, MonoTime};
 
-use super::{Cast, SourceOffer};
+use super::{Cast, SourceOffer, Subject};
 use crate::app::State;
 use crate::app::capture::{OffscreenKey, Paced, SourceKey};
 use crate::capture::CursorMode;
@@ -135,7 +135,8 @@ impl State {
 
     /// What each switchable share that runs shows, the oldest first.
     pub(crate) fn switchable_shares(&self) -> Vec<ShareTarget> {
-        let casts = self.screencast.casts.iter().filter(|c| c.switchable);
+        let casts =
+            (self.screencast.casts.iter()).filter(|cast| cast.subject == Subject::Switchable);
         casts
             .map(|cast| match cast.target() {
                 None => ShareTarget::Nothing,
@@ -177,7 +178,8 @@ impl State {
     /// Every switchable share that runs shows `target` from now on, and nothing of what it
     /// showed before.
     pub(crate) fn switch_shares(&mut self, target: ShareTarget) -> Result<(), SwitchShareError> {
-        if !self.screencast.casts.iter().any(|c| c.switchable) {
+        let mut casts = self.screencast.casts.iter();
+        if !casts.any(|cast| cast.subject == Subject::Switchable) {
             return Err(if self.offers_switchable_share() {
                 SwitchShareError::NoShare
             } else {
@@ -204,7 +206,7 @@ impl State {
             }
         };
         let switched: Vec<_> = (self.screencast.casts.iter())
-            .filter(|cast| cast.switchable && cast.target() != shows)
+            .filter(|cast| cast.subject == Subject::Switchable && cast.target() != shows)
             .map(|cast| cast.id)
             .collect();
         tracing::info!(
@@ -269,9 +271,8 @@ impl State {
 
     /// The cast `index` shows `target` (black without one), and nothing of what it showed.
     fn turn_cast(&mut self, index: usize, target: Option<Target>) {
-        let now = self.clock.now();
         let cast = &self.screencast.casts[index];
-        let (id, before) = (cast.id, cast.shows);
+        let id = cast.id;
         let (shows, scale, offer) = match target {
             Some(Target { key, scale, offer }) => (Some(key), scale, offer),
             None => {
@@ -280,27 +281,8 @@ impl State {
                 (None, None, self.black_offer(kept, cast.sink.tells_cursor()))
             }
         };
-        let captured = shows.and_then(|key| self.mark_captured(key, scale));
-
-        let cast = &mut self.screencast.casts[index];
-        cast.sink.switch_source(cursor_over(shows, cast.cursor));
-        cast.shows = shows;
-        cast.scale = scale;
-        cast.offscreen = offscreen(shows);
-        cast.asked = None;
-        cast.ready = cast.ready.map(|_| now);
-        cast._captured = captured;
-        let offered = cast.offer_turned(offer);
-        let sink = cast.sink.id;
-        self.capture
-            .scheduler_mut()
-            .retarget(sink, paced(shows), now);
-        for key in [before, shows].into_iter().flatten() {
-            if let Some(window) = self.source_window(key) {
-                self.pace_window(window);
-            }
-        }
-        if let Err(e) = offered {
+        self.point_cast(index, shows, scale);
+        if let Err(e) = self.screencast.casts[index].offer_turned(offer) {
             tracing::warn!(cast = id.get(), %e, "a switched cast's new mode is not offered");
             self.end_cast(id, "its new mode could not be offered");
         }

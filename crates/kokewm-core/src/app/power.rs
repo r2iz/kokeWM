@@ -180,7 +180,9 @@ impl State {
     /// The DPMS timeout came: every output is asked off for the idleness, and is the input's
     /// wake's to ask on again.
     pub(super) fn dpms_idle(&mut self) {
-        let heads: Vec<HeadId> = self.outputs.iter().map(|(_, entry)| entry.head).collect();
+        let heads: Vec<HeadId> = (self.outputs.monitors())
+            .map(|(_, entry)| entry.head)
+            .collect();
         for head in heads {
             self.request_head_power(head, PowerAsk::IdleOff);
             self.power.wakeable.insert(head);
@@ -226,7 +228,7 @@ impl State {
     pub(super) fn ask_every_output(&mut self, ask: PowerAsk) -> Vec<HeadId> {
         let asked: Vec<HeadId> = self
             .outputs
-            .iter()
+            .monitors()
             .filter(|(_, entry)| {
                 let shown = if entry.powered { Power::On } else { Power::Off };
                 let pending = self.power.asks.get(&entry.head);
@@ -252,7 +254,9 @@ impl State {
 
 impl OutputPowerHandler for State {
     fn new_output_power(&mut self, power: OutputPower, output: &WlOutput) {
-        let Some(id) = self.output_of_resource(output) else {
+        // A virtual output has no power to set.
+        let monitor = |id: &OutputId| self.outputs.get(*id).is_some_and(|entry| !entry.is_virtual);
+        let Some(id) = self.output_of_resource(output).filter(monitor) else {
             power.failed();
             return;
         };

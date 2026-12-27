@@ -195,6 +195,10 @@ pub struct Output {
     /// The luminance SDR content is shown at in HDR, in cd/m²; `null` in SDR.
     #[serde(default)]
     pub sdr_white: Option<f64>,
+    /// Whether it is a virtual one: it has no monitor, and is there to be shared. Absent (an
+    /// older kokeWM): false.
+    #[serde(rename = "virtual", default)]
+    pub is_virtual: bool,
 }
 
 /// One output that shows the image of another. It is no part of the desktop: it has no
@@ -1384,6 +1388,7 @@ mod tests {
             height: 1440,
             hdr: true,
             sdr_white: Some(203.0),
+            is_virtual: false,
         }
     }
 
@@ -2619,7 +2624,7 @@ mod tests {
                 "mode": {"width": 3840, "height": 2160, "refresh_mhz": 143998},
                 "scale": 1.5, "transform": "normal",
                 "x": 1920, "y": 0, "width": 2560, "height": 1440,
-                "hdr": true, "sdr_white": 203.0
+                "hdr": true, "sdr_white": 203.0, "virtual": false
             }], "mirrors": []})
         );
     }
@@ -2654,6 +2659,19 @@ mod tests {
                 mirrors: vec![],
             }
         );
+    }
+
+    /// The reply of a kokeWM without virtual outputs tells of none.
+    #[test]
+    fn an_output_not_said_to_be_virtual_has_a_monitor() {
+        let mut value = serde_json::to_value(dp2()).unwrap();
+        assert_eq!(
+            value.as_object_mut().unwrap().remove("virtual"),
+            Some(json!(false))
+        );
+        assert!(!decode::<Output>(value.clone()).unwrap().is_virtual);
+        value["virtual"] = json!(true);
+        assert!(decode::<Output>(value).unwrap().is_virtual);
     }
 
     /// The reply of a kokeWM that told no HDR state reads as SDR.

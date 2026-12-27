@@ -11,8 +11,8 @@
 //!   memfds), its colorimetry mandatory in both.
 //! - A consumer that took a dmabuf format leaves the modifier a choice; the producer then
 //!   fixes it by allocating ([`Negotiated::Fixate`]) and offers that one alone.
-//! - The size is the source's and the frame rate variable (0/1), up to the source's
-//!   refresh (`maxFramerate`).
+//! - The size is the source's, or the consumer's choice within a range ([`SizeRange`]), and
+//!   the frame rate variable (0/1), up to the source's refresh (`maxFramerate`).
 
 use std::io::Cursor;
 
@@ -84,6 +84,15 @@ pub struct FormatOffer {
     pub modifiers: Vec<u64>,
 }
 
+/// The sizes a consumer may choose of, each way: both ends are among them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SizeRange {
+    /// The least width and height, in pixels.
+    pub least: (u32, u32),
+    /// The most width and height, in pixels.
+    pub most: (u32, u32),
+}
+
 /// What a stream offers its consumer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamOffer {
@@ -91,6 +100,9 @@ pub struct StreamOffer {
     pub width: u32,
     /// The frames' size, in pixels.
     pub height: u32,
+    /// The consumer may choose another size, one of these (a source that takes the size its
+    /// consumer wants).
+    pub sizes: Option<SizeRange>,
     /// The most frames a second the source shows (its refresh, rounded up).
     pub max_fps: u32,
     /// The formats, most wanted first (XR30 before the SDR ones, wherever it is listed):
@@ -104,6 +116,14 @@ pub struct StreamOffer {
 }
 
 impl StreamOffer {
+    /// Whether frames of `width` x `height` pixels are offered.
+    pub fn takes(&self, width: u32, height: u32) -> bool {
+        (width, height) == (self.width, self.height)
+            || self.sizes.is_some_and(|SizeRange { least, most }| {
+                (least.0..=most.0).contains(&width) && (least.1..=most.1).contains(&height)
+            })
+    }
+
     /// Whether the offer includes a full-range BT.2020 PQ stream.
     pub fn offers_hdr(&self) -> bool {
         self.formats.iter().any(|f| f.fourcc == XRGB2101010)
@@ -188,8 +208,13 @@ pub(crate) fn enum_formats(offer: &StreamOffer, dmabuf: bool) -> Vec<Vec<u8>> {
 }
 
 /// The `EnumFormat` parameters once the producer fixed `format`'s modifier: that dmabuf
-/// format alone, then the memfd ones of `offer`.
+/// format alone, then the memfd ones of `offer`. The size taken is the one offered first.
 pub(crate) fn fixed_formats(offer: &StreamOffer, format: &VideoFormat) -> Vec<Vec<u8>> {
+    let offer = &StreamOffer {
+        width: format.width,
+        height: format.height,
+        ..offer.clone()
+    };
     let mut pods = Vec::new();
     if let (Memory::Dmabuf { modifier }, Some(spa)) = (format.memory, spa_format(format.fourcc)) {
         pods.push(format_pod(offer, spa, Some(Modifiers::Fixed(modifier))));
@@ -226,12 +251,12 @@ fn any_size(pod: Vec<u8>) -> Vec<u8> {
     };
     for property in &mut object.properties {
         if property.key == FormatProperties::VideoSize.as_raw()
-            && let Value::Rectangle(size) = property.value
+            && let Some((width, height)) = rectangle(&property.value)
         {
             property.value = Value::Choice(ChoiceValue::Rectangle(Choice(
                 ChoiceFlags::empty(),
                 ChoiceEnum::Range {
-                    default: size,
+                    default: Rectangle { width, height },
                     min: Rectangle {
                         width: 1,
                         height: 1,
@@ -298,14 +323,21 @@ fn format_pod(offer: &StreamOffer, format: SpaFormat, modifiers: Option<Modifier
         num: offer.max_fps.max(1),
         denom: 1,
     };
+    let extent = |(width, height)| Rectangle { width, height };
+    let size = extent((offer.width, offer.height));
+    let size = match offer.sizes {
+        None => Value::Rectangle(size),
+        Some(SizeRange { least, most }) => Value::Choice(ChoiceValue::Rectangle(Choice(
+            ChoiceFlags::empty(),
+            ChoiceEnum::Range {
+                default: size,
+                min: extent(least),
+                max: extent(most),
+            },
+        ))),
+    };
     properties.extend([
-        Property::new(
-            FormatProperties::VideoSize.as_raw(),
-            Value::Rectangle(Rectangle {
-                width: offer.width,
-                height: offer.height,
-            }),
-        ),
+        Property::new(FormatProperties::VideoSize.as_raw(), size),
         Property::new(
             FormatProperties::VideoFramerate.as_raw(),
             Value::Fraction(Fraction { num: 0, denom: 1 }),
@@ -432,8 +464,9 @@ pub(crate) fn requests_hdr(pod: &[u8], offer: &StreamOffer) -> bool {
     };
     property(FormatProperties::VideoFormat).and_then(id_value)
         == Some(SpaFormat::xRGB_210LE.as_raw())
-        && property(FormatProperties::VideoSize).and_then(rectangle)
-            == Some((offer.width, offer.height))
+        && property(FormatProperties::VideoSize)
+            .and_then(rectangle)
+            .is_some_and(|(width, height)| offer.takes(width, height))
 }
 
 /// What the consumer's format `pod` (a `Format` parameter) asks for; `None` for one this
@@ -608,6 +641,7 @@ mod tests {
         StreamOffer {
             width: 3840,
             height: 2160,
+            sizes: None,
             max_fps: 60,
             formats: vec![
                 FormatOffer {
@@ -621,6 +655,65 @@ mod tests {
             ],
             cursor: false,
         }
+    }
+
+    /// A source that takes its consumer's size offers its own first, and a range of others.
+    #[test]
+    fn a_range_of_sizes_is_a_choice_whose_default_is_the_offers_own() {
+        let sizes = SizeRange {
+            least: (640, 480),
+            most: (4096, 4096),
+        };
+        let ranged = StreamOffer {
+            width: 1920,
+            height: 1080,
+            sizes: Some(sizes),
+            ..offer()
+        };
+        let size = |pod: &[u8]| {
+            let object = object(pod);
+            let property = property(&object, FormatProperties::VideoSize).expect("a size");
+            property.value.clone()
+        };
+        let choice = |width, height| {
+            Value::Choice(ChoiceValue::Rectangle(Choice(
+                ChoiceFlags::empty(),
+                ChoiceEnum::Range {
+                    default: Rectangle { width, height },
+                    min: Rectangle {
+                        width: 640,
+                        height: 480,
+                    },
+                    max: Rectangle {
+                        width: 4096,
+                        height: 4096,
+                    },
+                },
+            )))
+        };
+        let pods = enum_formats(&ranged, true);
+        assert!(pods.iter().all(|pod| size(pod) == choice(1920, 1080)));
+
+        let taken = VideoFormat {
+            fourcc: XRGB8888,
+            width: 1280,
+            height: 720,
+            max_fps: (60, 1),
+            memory: Memory::Dmabuf { modifier: LINEAR },
+        };
+        let fixed = fixed_formats(&ranged, &taken);
+        assert!(fixed.iter().all(|pod| size(pod) == choice(1280, 720)));
+
+        for ((width, height), takes) in [
+            ((1920, 1080), true),
+            ((640, 480), true),
+            ((4096, 4096), true),
+            ((639, 480), false),
+            ((640, 4097), false),
+        ] {
+            assert_eq!(ranged.takes(width, height), takes, "{width}x{height}");
+        }
+        assert!(offer().takes(3840, 2160) && !offer().takes(1920, 1080));
     }
 
     fn object(pod: &[u8]) -> Object {

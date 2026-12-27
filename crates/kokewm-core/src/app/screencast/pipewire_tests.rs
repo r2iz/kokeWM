@@ -16,7 +16,8 @@ use std::time::Duration;
 
 use calloop::EventLoop;
 use calloop::channel::Event;
-use koke_dbus::{BusAddress, DbusConfig, DbusEvent, DbusService, Faces};
+use koke_dbus::mutter::{CastId, CastRequest, CastSource, CastStarted, CursorMode};
+use koke_dbus::{BusAddress, DbusConfig, DbusEvent, DbusService, Faces, Reply};
 use koke_geom::{OutputFrame, Point, Scale120, Size, Transform};
 use koke_pipewire::testing::{BITMAP_RGBA, ReadBitmap, ReadCursor, ReadFrame, Reader};
 use koke_pipewire::{
@@ -220,6 +221,7 @@ fn cast_to_a_reader(
     let accepts = StreamOffer {
         width: 1280,
         height: 800,
+        sizes: None,
         max_fps: 60,
         formats: vec![FormatOffer {
             fourcc,
@@ -412,6 +414,7 @@ fn a_pipewire_connection_and_its_stream_close_cleanly() {
     let offer = StreamOffer {
         width: 64,
         height: 64,
+        sizes: None,
         max_fps: 60,
         formats: vec![FormatOffer {
             fourcc: XRGB8888,
@@ -472,6 +475,7 @@ fn a_consumer_never_gets_the_frames_taken_back_on_a_private_pipewire() {
     let offer = StreamOffer {
         width: 64,
         height: 64,
+        sizes: None,
         max_fps: 60,
         formats: vec![FormatOffer {
             fourcc: XRGB8888,
@@ -592,4 +596,65 @@ fn a_consumer_never_gets_the_frames_taken_back_on_a_private_pipewire() {
     assert!(reader.ended().is_none(), "{:?}", reader.ended());
     drop(reader);
     drop(stream);
+}
+
+/// ADR-051: the size of a virtual monitor is its consumer's. One that takes any size but would
+/// rather have one of those offered gets that; one whose wish is smaller than a monitor (a
+/// placeholder) gets 1920x1080.
+#[test]
+fn a_consumer_chooses_the_size_of_a_virtual_monitor_on_a_private_pipewire() {
+    let sandbox = sandbox("p5-virtual");
+    let pipewire = PrivatePipeWire::start(&sandbox).expect("a PipeWire");
+    let remote = PipeWireRemote::new(sandbox.pipewire_remote()).unwrap();
+    let config = client_config(&pipewire);
+    let mut fixture = Fixture::new().expect("a fixture");
+    let streams = PipeWireStreams::new(remote.clone(), config.clone());
+    fixture.state_mut().serve_casts(Box::new(streams));
+    let reader_pw = PipeWire::connect(&remote, &config).expect("the reader's connection");
+    for (n, wish, taken) in [(1, (320, 240), (1920, 1080)), (2, (800, 600), (800, 600))] {
+        let id = CastId::from_raw(n);
+        let (answer, reply) = Reply::channel();
+        let request = CastRequest {
+            id,
+            source: CastSource::Virtual,
+            cursor: CursorMode::Hidden,
+        };
+        fixture.state_mut().start_cast(request, answer);
+        let accepts = StreamOffer {
+            width: wish.0,
+            height: wish.1,
+            sizes: None,
+            max_fps: 60,
+            formats: vec![FormatOffer {
+                fourcc: XRGB8888,
+                modifiers: Vec::new(),
+            }],
+            cursor: false,
+        };
+        let mut reader = Reader::new(&reader_pw, "kokewm-test-reader", &accepts, false)
+            .expect("a reader that takes any size, this one first");
+        let mut started = Some(thread::spawn(move || reply.wait_blocking(TIMEOUT)));
+        let mut wanted = None;
+        for _ in 0..TIMEOUT.as_millis() {
+            fixture.state_mut().dispatch_casts();
+            reader_pw.dispatch().expect("the reader's dispatch");
+            if reader.node().is_some()
+                && let Some(answered) = started.take_if(|waits| waits.is_finished())
+            {
+                let CastStarted { node } = answered.join().expect("it waits").expect("started");
+                reader.link(node).expect("a link");
+            }
+            let mut outputs = fixture.state().virtual_outputs().iter();
+            wanted = outputs.next().map(|(_, wanted)| wanted.mode.size);
+            if wanted.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        let size = wanted.expect("an output is wanted");
+        assert_eq!((size.w(), size.h()), taken, "for {wish:?}");
+        fixture.state_mut().stop_cast(id);
+        assert!(fixture.state().virtual_outputs().is_empty());
+        drop(reader);
+    }
 }

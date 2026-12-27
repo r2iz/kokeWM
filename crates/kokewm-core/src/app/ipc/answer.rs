@@ -1531,6 +1531,7 @@ fn output(entry: &OutputEntry, color: DesiredColor) -> reply::Output {
         height: logical.height(),
         hdr,
         sdr_white,
+        is_virtual: entry.is_virtual,
     }
 }
 
@@ -3002,6 +3003,7 @@ mod tests {
                 height: size.1,
                 hdr: false,
                 sdr_white: None,
+                is_virtual: false,
             }
         };
         assert_eq!(

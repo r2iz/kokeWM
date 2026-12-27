@@ -252,6 +252,18 @@ pub(crate) enum Action {
     ToggleFisheye,
     /// What the switchable shares show (`app::screencast::switchable`; ADR-051).
     Share(Shared),
+    /// Over to the first virtual output, or back to the monitors (`app::virtual_outputs`;
+    /// ADR-051).
+    Cross(Crossing),
+}
+
+/// What a binding takes over to a virtual output, or back from one.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Crossing {
+    /// The window with the focus.
+    Window,
+    /// The pointer.
+    Pointer,
 }
 
 /// What a binding turns the switchable shares to.

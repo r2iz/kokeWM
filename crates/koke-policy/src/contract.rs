@@ -121,6 +121,12 @@ pub struct HeadIdentity {
 }
 
 impl HeadIdentity {
+    /// Whether it is no monitor but an output kokeWM made for a share of the screen, which
+    /// nobody sees but those the screen is shared with: nothing goes there unasked.
+    pub fn is_virtual(&self) -> bool {
+        self.make == "kokeWM" && self.model == "Virtual"
+    }
+
     /// Whether `other` is the same monitor: the same make and model, and the same serial
     /// when either has one (on any connector), else the same connector. Any non-empty serial
     /// counts, a placeholder one too.

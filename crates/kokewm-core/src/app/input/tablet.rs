@@ -308,7 +308,12 @@ fn moved(state: &mut State, tool: &ToolId, event: &ToolEvent) {
     let pressures = state.config().input.tablet.pressure_range;
     let here = state.pointer_location();
     let leads = state.input.tablets.leads(tool);
-    let Some(near) = state.input.tablets.near_mut(tool) else {
+    let by = |x: f64, y: f64| {
+        let delta = Point::new(x, y);
+        let unaccel = delta;
+        RelativeMotion { delta, unaccel }
+    };
+    let Some(near) = state.input.tablets.near(tool) else {
         return;
     };
     let Some(laid) = &near.laid else {
@@ -316,19 +321,25 @@ fn moved(state: &mut State, tool: &ToolId, event: &ToolEvent) {
     };
     let before = near.at;
     let [dx, dy] = laid.direction(event.delta);
-    let to = if !relative {
-        laid.place(event.at)
+    let aimed = if !relative {
+        (laid.place(event.at)).map(|to| (here, Motion::To(to), to))
     } else if dx.is_finite() && dy.is_finite() {
         let own = leads || (near.client.is_some() && (alone || !near.down.is_empty()));
         let from = before.filter(|_| own).unwrap_or(here);
-        Some(Point::new(from.x() + dx, from.y() + dy))
+        let to = Point::new(from.x() + dx, from.y() + dy);
+        Some((from, Motion::By(by(dx, dy)), to))
     } else {
         None
     };
-    let to = to.and_then(|to| onto_desktop(to, &desktop));
     let mut axes = event.axes.sane();
     axes.pressure = axes.pressure.map(|raw| pressure_in(raw, pressures));
-    near.axes = laid.turned(axes);
+    let axes = laid.turned(axes);
+    let to =
+        aimed.and_then(|(from, motion, to)| onto_desktop(to, &state.desktop_for(from, motion)));
+    let Some(near) = state.input.tablets.near_mut(tool) else {
+        return;
+    };
+    near.axes = axes;
     let Some(at) = to.or(before) else {
         return;
     };
@@ -344,11 +355,6 @@ fn moved(state: &mut State, tool: &ToolId, event: &ToolEvent) {
         || on != place.as_ref().map(|(surface, _)| surface)
         || (acts && !(leads && here == at))
         || pushes;
-    let by = |x: f64, y: f64| {
-        let delta = Point::new(x, y);
-        let unaccel = delta;
-        RelativeMotion { delta, unaccel }
-    };
     if let Some(before) = before
         && follows
         && emulates

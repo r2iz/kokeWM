@@ -7,7 +7,9 @@
 //! or `RecordWindow({window-id, cursor-mode})` gives a stream object whose `Parameters`
 //! say where the source is (a window's: the logical size its share shows when it is
 //! recorded, [`WindowEntry::share_width`](super::WindowEntry::share_width); the stream's
-//! buffers are negotiated later and may change, the parameters do not); `Start()` asks the
+//! buffers are negotiated later and may change, the parameters do not), and
+//! `RecordVirtual({cursor-mode})` one that has none (ADR-051: nothing is there yet, and its
+//! consumer chooses the size); `Start()` asks the
 //! compositor for each cast (a PipeWire node) and each stream then signals
 //! `PipeWireStreamAdded(node)`; `Stop()`, a cast the compositor ended
 //! ([`MutterHandle::cast_closed`](super::MutterHandle::cast_closed)) or the session's owner
@@ -19,8 +21,8 @@
 //! are refused.
 //!
 //! The session answers the unique name that made it, which had to be the portal backend
-//! (`caller`). Version 4 of the API: `RecordArea` and `RecordVirtual` are not offered (m3-
-//! plan 11 章).
+//! (`caller`). Version 4 of the API: `RecordArea` is not offered (m3-plan 11 章), which
+//! xdg-desktop-portal-gnome does not call.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -360,6 +362,25 @@ impl SessionFace {
             .await
     }
 
+    /// Records a monitor made for the stream (it comes with the stream's consumer): a new
+    /// stream of the session.
+    async fn record_virtual(
+        &self,
+        properties: Props,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<OwnedObjectPath> {
+        let caller = sender(&header);
+        self.casts
+            .table()
+            .check(self.n, caller.as_deref())
+            .map_err(refused)?;
+        let cursor = cursor_mode(&properties)?;
+        let (source, parameters) = (CastSource::Virtual, Props::new());
+        self.record(conn, caller.as_deref(), source, cursor, parameters)
+            .await
+    }
+
     /// Starts the session: the compositor makes each cast, and each stream signals its
     /// node. If one cannot be made, the session closes.
     async fn start(
@@ -421,7 +442,7 @@ pub(crate) struct StreamFace {
 #[zbus::interface(name = "org.gnome.Mutter.ScreenCast.Stream")]
 impl StreamFace {
     /// Where the source is: a monitor's `position`, `size` (logical pixels), `output-name`
-    /// and `mapping-id`; a window's `size`.
+    /// and `mapping-id`; a window's `size`; nothing of a virtual monitor.
     #[zbus(property)]
     fn parameters(&self) -> Props {
         self.parameters

@@ -87,8 +87,10 @@
 ## "annotate-clear" (the output under the pointer shows no
 ## line Alt+Super and the left button drew), "fisheye-toggle" (a fisheye lens about the
 ## pointer, on or off), "share-focused-window", "share-focused-output" and "share-nothing"
-## (what a switchable share shows: see [capture]), or "none" to remove the default of its
-## keys) or a table
+## (what a switchable share shows: see [capture]), "send-to-virtual-output" (the focused
+## window to the virtual monitor of a share, or back from it), "pointer-to-virtual-output"
+## (likewise the pointer, which does not go there by itself), or "none" to remove the
+## default of its keys) or a table
 ## of one of spawn (a command's arguments, not a shell line), vt (a VT to switch to) and
 ## action, with the flags repeat, when_locked, when_inhibited and ime_key (all false by
 ## default). A binding of the same keys replaces the default. The defaults are:

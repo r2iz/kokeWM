@@ -85,9 +85,9 @@ impl State {
             Some(PickError::Busy)
         } else if self.session_locked() {
             Some(PickError::Failed("the session is locked".into()))
-        } else if self.outputs.iter().next().is_none() {
+        } else if self.outputs.monitors().next().is_none() {
             Some(PickError::Failed("there is no output".into()))
-        } else if self.outputs.lit().next().is_none() {
+        } else if !self.outputs.monitors().any(|(_, entry)| entry.lit) {
             Some(PickError::Failed(
                 "no output shows anything (kokeWM's VT is away, or every output is off)".into(),
             ))
@@ -306,7 +306,7 @@ impl State {
             .selection
             .area()
             .is_some_and(|area| area.intersects(&gone));
-        if on_it || self.outputs.iter().next().is_none() {
+        if on_it || self.outputs.monitors().next().is_none() {
             tracing::info!(output = ?id, "the output under the pick went");
             self.end_pick(Abort::OutputGone);
         } else {
