@@ -318,6 +318,8 @@ struct ShownPlanes {
     primary: Option<ShownElement>,
     overlays: Vec<ShownElement>,
     cursor: Option<ShownElement>,
+    /// Of a cursor in the compositor's own memory. Not compared: the element's commit tells.
+    cursor_pixels: Option<Vec<u8>>,
     scanned_out: Vec<ScannedOut>,
 }
 
@@ -717,6 +719,16 @@ impl<A: Allocator<Buffer = Dmabuf>> FakeScanout<A> {
             .as_ref()
             .and_then(|frame| frame.planes.cursor.as_ref())
             .map(|cursor| cursor.geometry)
+    }
+
+    /// The pixels the cursor plane shows in the frame on screen, of a cursor in the compositor's
+    /// own memory.
+    #[cfg_attr(
+        not(feature = "gpu-tests"),
+        expect(dead_code, reason = "the TTY's GPU tests of corrected outputs ask it")
+    )]
+    pub(crate) fn on_screen_cursor_pixels(&self) -> Option<Vec<u8>> {
+        self.current.as_ref()?.planes.cursor_pixels.clone()
     }
 
     /// The client buffers the frame on screen scans out, the primary plane's first.
@@ -1124,6 +1136,11 @@ impl Assignment {
                     cursor_on_plane = Some(i);
                     this.outcome.cursor = CursorOutcome::OnPlane;
                     this.shown.cursor = Some(ShownElement::of(&elements[i], rules.scale));
+                    if let Some(UnderlyingStorage::Memory(memory)) =
+                        elements[i].underlying_storage(r)
+                    {
+                        this.shown.cursor_pixels = Some(memory.to_vec());
+                    }
                 }
                 (true, Some(at)) => this.outcome.cursor = CursorOutcome::NotTaken(at),
                 (false, _) => this.outcome.cursor = CursorOutcome::NotTaken(NotTakenAt::Claim),

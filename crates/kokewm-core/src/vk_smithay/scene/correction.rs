@@ -24,6 +24,9 @@ enum Image {
     /// The frames are shown as they are, until another LUT or scene comes or the
     /// configuration is reloaded.
     Refused,
+    /// The GPU is to refuse it once it is asked for it.
+    #[cfg(all(test, feature = "gpu-tests"))]
+    ToRefuse,
 }
 
 impl Correction {
@@ -49,8 +52,18 @@ impl Correction {
         self.image = Image::Refused;
     }
 
+    /// The GPU will not take it once it is asked to.
+    #[cfg(all(test, feature = "gpu-tests"))]
+    pub(super) fn refuse_once_asked(&mut self) {
+        self.image = Image::ToRefuse;
+    }
+
     /// Makes the image, unless it is there. An error is a lost device's.
     pub(super) fn prepare(&mut self, renderer: &mut Renderer) -> Result<(), RenderError> {
+        #[cfg(all(test, feature = "gpu-tests"))]
+        if matches!(self.image, Image::ToRefuse) {
+            self.refuse();
+        }
         if matches!(self.image, Image::NotMade) {
             let made = renderer.scanout_lut(self.lut.clone());
             self.image = taken(made)?.map_or(Image::Refused, Image::Made);

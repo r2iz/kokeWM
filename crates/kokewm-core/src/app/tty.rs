@@ -1376,7 +1376,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             cursor_plane,
             h.output.cursor_rest(),
         );
-        facts.lut = h.output.scene().corrected_by().cloned();
+        // The cursor's plane gets its pixels through the LUT that the frame goes through.
+        let renderer = self.runtime.renderer_mut();
+        facts.lut = renderer.settle_correction(h.output.scene_mut()).cloned();
         // A cursor-only update waits for the content: a frame that would change only the
         // cursor plane is dropped (m5a-plan 3 の 16).
         facts.cursor_plane_hdr_verified = h.output.presenter().hdr_cursor_verified();

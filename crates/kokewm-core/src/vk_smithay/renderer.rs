@@ -11,8 +11,10 @@ pub(crate) mod snapshots;
 pub(crate) mod thumbnails;
 mod ui_textures;
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use koke_color::Lut3;
 use koke_geom::{Framebuffer, Rect, Size};
 use koke_gpu::{CapabilityTable, GpuDevice, ImportFault, SyncFile};
 use koke_render::ops::{DrawOp, Premultiplied};
@@ -650,6 +652,19 @@ impl VkRenderer {
             self.surface_textures.remove(token);
         }
         LastImport::note(surface, self.context_id(), None);
+    }
+
+    /// The LUT the next frame on `scene` is shown through, on the GPU by now: one that the GPU
+    /// does not take is known before anything else is corrected with it. A lost device is the
+    /// frame's to tell.
+    pub(crate) fn settle_correction<'scene>(
+        &mut self,
+        scene: &'scene mut OutputScene,
+    ) -> Option<&'scene Arc<Lut3>> {
+        if let Err(e) = scene.prepare_correction(&mut self.renderer) {
+            tracing::debug!(%e, "the output's LUT is not on the GPU yet");
+        }
+        scene.corrected_by()
     }
 
     /// Starts a frame that draws on `scene` and encodes into `framebuffer` with the scene's

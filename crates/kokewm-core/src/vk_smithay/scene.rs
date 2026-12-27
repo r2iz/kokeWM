@@ -98,6 +98,12 @@ impl OutputScene {
         self.correction.as_mut().expect("a LUT").refuse();
     }
 
+    /// The GPU will not take the LUT when the next frame asks it to.
+    #[cfg(all(test, feature = "gpu-tests"))]
+    pub(crate) fn refuse_correction_once_asked(&mut self) {
+        (self.correction.as_mut().expect("a LUT")).refuse_once_asked();
+    }
+
     /// The LUT the frames are shown through now. An HDR encode shows its colors as they are:
     /// the scene keeps its LUT for a later SDR one.
     pub(crate) fn corrected_by(&self) -> Option<&Arc<Lut3>> {
