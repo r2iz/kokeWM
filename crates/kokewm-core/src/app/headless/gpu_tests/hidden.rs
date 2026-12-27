@@ -4,12 +4,17 @@
 //! the output shows it; everything else is as on the output; and the scene drawn for the
 //! capture goes once nothing captures.
 
+use std::time::Duration;
+
 use koke_geom::{Point, Rect, Size};
 use koke_gpu::testing::GpuTestEnv;
 use koke_render::reference::Image8;
 use koke_ui::{Color, Fill, Style};
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::KeyboardInteractivity;
 
 use super::ghosts::closing_fade;
+use super::losses::first_output;
 use super::shares::{AT, BLUE, INSET, RED, dress, frame_sized, green_shadow, map_decorated_window};
 use super::{MAX_ITERATIONS, Session, WINDOW, bgr, shows, under_badge};
 use crate::app::capture::redacted::KEPT;
@@ -17,10 +22,14 @@ use crate::app::census_keys::CAPTURE_REDACTED_SCENES;
 use crate::app::clock::pinned::Pin;
 use crate::app::effects::glass_tests::tinted_glass_decoration;
 use crate::app::policy::bridge::Effect;
+use crate::app::transitions::{
+    Animation, AnimationCurve, AnimationEffect, TransitionChoice, TransitionTarget,
+};
 use crate::app::window_layers::bent::testing::framed_casting;
+use crate::capture::Audience;
 use crate::config::ModContext;
 use crate::testkit::client::{
-    ClientCapture, ClientToplevel, PopupParent, PopupSpec, ShmContents, TestClient,
+    ClientCapture, ClientToplevel, LayerSpec, PopupParent, PopupSpec, ShmContents, TestClient,
 };
 use crate::wm::WindowId;
 use crate::wm::ops::WmOp;
@@ -323,6 +332,179 @@ fn a_hidden_windows_ghost_is_black_in_an_outputs_capture() {
     drop(client);
     s.end();
     drop(second);
+    env.finish();
+}
+
+/// Closed windows and panels fade out for longer than a test takes.
+const SLOW_FADES: &str = r#"
+[animations]
+open = "none"
+startup = "none"
+close = { effect = "fade", duration_ms = 10000, curve = "linear" }
+layer_fade = { duration_ms = 10000, curve = "linear" }
+"#;
+
+/// A window and a panel that nothing hid as they closed are black in the first capture after a
+/// rule for each is saved, while the output shows them fade out.
+#[test]
+fn a_rule_saved_as_a_window_and_a_panel_fade_out_hides_their_ghosts() {
+    let env = GpuTestEnv::new("a_rule_saved_as_a_window_and_a_panel_fade_out_hides_their_ghosts");
+    let second = env.second_device();
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut s = Session::start(&env, &[]);
+    configure(&mut s, &dir, SLOW_FADES);
+    let mut client = s.connect();
+    let secret = map_secret(&mut s, &mut client, (10, 10));
+    let spec = LayerSpec::centered(Layer::Overlay, (40, 30), KeyboardInteractivity::None);
+    let panel = client.create_layer_surface(&spec).expect("a panel");
+    s.until(&mut client, "the panel is configured", |_, c| {
+        c.is_layer_configured(panel)
+    });
+    client.ack_layer_and_attach(panel).expect("mapped");
+    let mapped = client.sync();
+    s.until(&mut client, "the panel shows", |s, c| {
+        c.is_synced(mapped) && !s.app.runtime.state().redraw_pending() && s.settled()
+    });
+
+    s.app.runtime.state_mut().animate_as_configured();
+    client.destroy_toplevel(secret).expect("it goes");
+    client.destroy_layer_surface(panel).expect("it goes");
+    let (window_at, panel_at) = ((20, 20), (OUTPUT.0 / 2, OUTPUT.1 / 2));
+    let fades = |s: &mut Session| {
+        let screen = s.screen(0, &second);
+        [window_at, panel_at].map(|(x, y)| bgr(&screen, (x as usize, y as usize))[0])
+    };
+    let fading = |shown: [u8; 2]| shown.iter().all(|shown| (1..255).contains(shown));
+    for _ in 0..MAX_ITERATIONS {
+        if fading(fades(&mut s)) {
+            break;
+        }
+        s.iterate(Some(&mut client));
+    }
+    assert_eq!(s.app.runtime.state().fx_under_way().ghosts, 2);
+
+    let hide = "[[capture.hide]]\nnamespace = \"kokewm-*\"\n";
+    configure(&mut s, &dir, &[SLOW_FADES, HIDE_SECRET, hide].concat());
+    let capture = capture_output(&mut s, &mut client);
+    let pixels = captured(&mut s, &mut client, capture);
+    let shown = fades(&mut s);
+    assert!(fading(shown), "the output shows both: {shown:?}");
+    for at in within([0, 0, OUTPUT.0, OUTPUT.1]) {
+        assert_eq!(bgr_of(&pixels, at), [0; 3], "{at:?}");
+    }
+    drop(client);
+    s.end();
+    drop(second);
+    env.finish();
+}
+
+/// A hidden window that its client renames, draws anew and closes before any frame shows it so
+/// fades out as it was drawn last: its ghost goes by the name of those contents too.
+#[test]
+fn a_ghost_goes_by_the_name_of_the_contents_drawn_last() {
+    let env = GpuTestEnv::new("a_ghost_goes_by_the_name_of_the_contents_drawn_last");
+    let second = env.second_device();
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut s = Session::start(&env, &[]);
+    configure(&mut s, &dir, &[SLOW_FADES, HIDE_SECRET].concat());
+    let mut client = s.connect();
+    let secret = map_secret(&mut s, &mut client, (10, 10));
+    s.present_again(&mut client, secret);
+    s.app.runtime.state_mut().animate_as_configured();
+    client
+        .set_app_id(secret, "org.example.Plain")
+        .expect("an app ID");
+    client
+        .fill(secret, [0, 0, 0, 255], [0, 0, WINDOW.0, WINDOW.1])
+        .expect("new contents");
+    client.destroy_toplevel(secret).expect("it goes");
+    let fades = |s: &mut Session| bgr(&s.screen(0, &second), (20, 20))[0];
+    for _ in 0..MAX_ITERATIONS {
+        if (1..255).contains(&fades(&mut s)) {
+            break;
+        }
+        s.iterate(Some(&mut client));
+    }
+    assert_eq!(s.app.runtime.state().fx_under_way().ghosts, 1);
+
+    let capture = capture_output(&mut s, &mut client);
+    let pixels = captured(&mut s, &mut client, capture);
+    let shown = fades(&mut s);
+    assert!((1..255).contains(&shown), "the old contents fade: {shown}");
+    for at in within([0, 0, OUTPUT.0, OUTPUT.1]) {
+        assert_eq!(bgr_of(&pixels, at), [0; 3], "{at:?}");
+    }
+    drop(client);
+    s.end();
+    drop(second);
+    env.finish();
+}
+
+/// A window drawn anew under a harmless name while its old contents fade into the new ones is
+/// black in the first capture after a rule for its old name is saved, until those have gone.
+#[test]
+fn a_rule_saved_during_a_crossfade_hides_the_old_contents() {
+    let env = GpuTestEnv::new("a_rule_saved_during_a_crossfade_hides_the_old_contents");
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut s = Session::start(&env, &[]);
+    configure(&mut s, &dir, "");
+    let mut client = s.connect();
+    let secret = map_secret(&mut s, &mut client, (100, 100));
+    let id = s.app.runtime.state().windows().focus().expect("a window");
+    let size = (s.app.runtime.state().windows().rect(id))
+        .expect("its frame")
+        .size();
+    let to = Rect::new(Point::new(120.0, 110.0), size).expect("a rect");
+    s.app.runtime.state_mut().apply_batch(vec![
+        Effect::Transition(
+            TransitionTarget::Resize(id),
+            TransitionChoice::Declared(Animation {
+                effect: AnimationEffect::Crossfade,
+                duration: Duration::from_secs(10),
+                curve: AnimationCurve::Linear,
+            }),
+        ),
+        Effect::Wm(WmOp::Place(id, to)),
+    ]);
+    s.until(&mut client, "the old contents fade", |s, _| {
+        s.app.runtime.state().fx().crossfade_image(id).is_some()
+    });
+    client
+        .set_app_id(secret, "org.example.Plain")
+        .expect("an app ID");
+    client
+        .fill(secret, [0, 0, 0, 255], [0, 0, WINDOW.0, WINDOW.1])
+        .expect("new contents");
+    let drawn = client.sync();
+    s.until(&mut client, "the new contents came", |_, c| {
+        c.is_synced(drawn)
+    });
+
+    configure(&mut s, &dir, HIDE_SECRET);
+    let capture = capture_output(&mut s, &mut client);
+    let pixels = captured(&mut s, &mut client, capture);
+    let state = s.app.runtime.state();
+    assert!(state.fx().crossfade_image(id).is_some(), "it fades still");
+    for at in within([0, 0, OUTPUT.0, OUTPUT.1]) {
+        assert_eq!(bgr_of(&pixels, at), [0; 3], "{at:?}");
+    }
+
+    // The first frame without the old contents may be the last for long: it is no longer black.
+    let output = first_output(&s);
+    let mut target = s.app.runtime.now();
+    let state = s.app.runtime.state_mut();
+    let after = loop {
+        target = (target.checked_add(Duration::from_millis(50))).expect("a time");
+        let scene = state.scene_at(output, target);
+        let withheld = state.withheld_from(Audience::Share, &scene);
+        if (scene.windows.iter()).all(|window| window.crossfade.is_none()) {
+            break withheld;
+        }
+        assert!(!withheld.is_empty(), "it fades still");
+    };
+    assert!(after.is_empty(), "its own again");
+    drop(client);
+    s.end();
     env.finish();
 }
 

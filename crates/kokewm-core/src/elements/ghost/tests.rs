@@ -60,7 +60,6 @@ fn a_ghosts_glass_is_drawn_under_its_image_named_in_the_outputs_namespace() {
             decodes: Vec::new(),
             glass: Default::default(),
             clip,
-            hidden: None,
         }
         .with_glasses(glasses.into(), &out);
         // As the frame's preparation makes them (`app::ui::paint::frames`).
@@ -180,7 +179,6 @@ fn a_ghost_of_a_rounded_windows_surfaces_draws_its_client_through_its_corners() 
         decodes: Vec::new(),
         glass: Default::default(),
         clip,
-        hidden: None,
     };
     let ops_of = |renderer: &mut RecordingRenderer, ghost: SceneGhost| {
         let scene = SceneSnapshot {

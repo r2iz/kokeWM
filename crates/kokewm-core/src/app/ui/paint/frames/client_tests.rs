@@ -1094,7 +1094,6 @@ fn the_blur_goes_with_a_closing_window() {
         decodes: Vec::new(),
         glass: Default::default(),
         clip: None,
-        hidden: None,
     };
     let mut scene = SceneSnapshot {
         ghosts: vec![ghost.with_glasses([taken].into(), &output(&fixture))],
@@ -1191,6 +1190,7 @@ fn an_overview_modes_windows_have_no_blur() {
                     rest: Rect::new(w.loc, size).expect("a rectangle"),
                     revision: 1,
                     decodes: Vec::new(),
+                    names: Vec::new(),
                 }),
             }],
         }

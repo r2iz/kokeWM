@@ -95,6 +95,8 @@ mod tests;
 mod tone;
 mod withheld;
 
+pub(in crate::app) use drawn_names::names_shown;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
@@ -339,7 +341,8 @@ pub(crate) struct Capture {
     shared: SharedWindows,
     /// The motion of the decorations the shares of windows' frames show (`motion`).
     motion: FrameMotion,
-    /// The windows a picture may still show former contents of that a rule hid (`hidden`).
+    /// The windows a picture may still show former contents of that a rule hid, and the most a
+    /// rule hid them from (`hidden`): one entry for each.
     pictured: Vec<(WindowId, HideFrom)>,
     /// The captures that wait since their scene could not be drawn (`redacted`).
     redacted_waits: RedactedWaits,

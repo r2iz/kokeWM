@@ -65,6 +65,7 @@ use super::color::planned_colors;
 use super::ui::paint::cards::{CardDecorations, CardPieces};
 use super::window_layers::decorated::LayerDecoration;
 use super::window_layers::{Keeping, KeptLayer, WindowLayer, WindowLayers};
+use crate::capture::Names;
 use crate::elements::declared::{NodeContent, NodePicture, SceneCardLayer, SceneDeclared};
 use crate::elements::effect::Radii;
 use crate::elements::layer::layer_geometry;
@@ -154,6 +155,8 @@ struct Kept {
     rect: Rectangle<i32, Physical>,
     geometry: Rectangle<i32, Physical>,
     decodes: Vec<SurfaceDecode>,
+    /// The names of the contents it shows (ADR-045).
+    names: Vec<Rc<Names>>,
 }
 
 /// What a frame's preparation did with an overview's thumbnails.
@@ -742,6 +745,7 @@ impl Thumbnails {
             rect: layer.rect,
             geometry: layer.geometry,
             decodes: layer.decodes,
+            names: layer.names,
         };
         self.store.drawing(key, kept.clone(), layer.revision, draw);
         Ok(Some(Turn::Drawn(thumbnail_picture(
@@ -1076,6 +1080,7 @@ fn thumbnail_picture(
         rest: rest_of(kept.rect, kept.geometry, loc, scale)?,
         revision: revision_count(revision, dressing),
         decodes: kept.decodes.clone(),
+        names: kept.names.clone(),
     }))
 }
 
@@ -1094,6 +1099,7 @@ fn layer_picture(
         rest: rest_of(layer.rect, layer.geometry, loc, scale)?,
         revision: revision_count(&layer.revision, dressing),
         decodes: layer.decodes.clone(),
+        names: layer.names.clone(),
     }))
 }
 

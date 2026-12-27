@@ -43,6 +43,7 @@ use smithay::utils::{Physical, Point, Rectangle};
 use super::{
     Keeping, KeptLayer, LayerChange, LayerKey, LayerRoot, Stored, WindowLayer, WindowLayers,
 };
+use crate::app::capture::names_shown;
 use crate::app::color::planned_colors;
 use crate::app::color::revision::WindowColors;
 use crate::elements::commit::commit_of;
@@ -402,16 +403,23 @@ impl WindowLayers {
             return Ok(None);
         };
         let decodes: Vec<_> = planned_colors().window(window).decodes().copied().collect();
-        let layer = |image, decodes| WindowLayer {
-            image,
+        let names = names_shown(window);
+        let layer = |stored: Stored| WindowLayer {
+            image: stored.image,
             rect,
             geometry,
             revision,
             change,
+            decodes: stored.decodes,
+            names: stored.names,
+        };
+        let shown = |image| Stored {
+            image,
             decodes,
+            names,
         };
         if let Some(stored) = self.store.current(&key, &revision) {
-            return Ok(Some(layer(stored.image, decodes)));
+            return Ok(Some(layer(shown(stored.image))));
         }
         let rounded = frame.client_radii != Radii::SQUARE;
         let size =
@@ -539,12 +547,9 @@ impl WindowLayers {
                 &elements,
             )
             .map_err(LayerFailed::Failed)?;
-        let stored = Stored {
-            image: image.clone(),
-            decodes: decodes.clone(),
-        };
-        self.store.drawing(key, stored, revision, draw);
-        Ok(Some(layer(image, decodes)))
+        let stored = shown(image);
+        self.store.drawing(key, stored.clone(), revision, draw);
+        Ok(Some(layer(stored)))
     }
 
     /// The decorated layer of `window` at `scale` with `pieces` lying around `tree` (as
@@ -573,15 +578,16 @@ impl WindowLayers {
         self.kept_as(
             &key,
             &revision,
-            decodes,
+            (decodes, names_shown(window)),
             keeping,
-            |image, revision, decodes| WindowLayer {
-                image,
+            |stored, revision| WindowLayer {
+                image: stored.image,
                 rect,
                 geometry,
                 revision,
                 change,
-                decodes,
+                decodes: stored.decodes,
+                names: stored.names,
             },
         )
     }
