@@ -5,9 +5,11 @@
 //! the window where the turn puts it.
 
 use koke_geom::{Point, Scale120};
+use koke_time::Clock as _;
 use koke_ui::{Backdrop, Color, Fill, Style};
 
 use super::gpu_tests::{WINDOW, finish, framed_window, gradient, rgb};
+use crate::app::clock::MonotonicClock;
 use crate::app::effects::glass_tests::glass_decoration;
 use crate::app::policy::bridge::Effect;
 use crate::app::ui::paint::decorations::UiShows;
@@ -105,7 +107,7 @@ fn a_turned_windows_frame_leaves_no_line_around_its_client_on_the_gpu() {
 /// A turned or tilted window keeps the blur of its glass, of one around the client alone too:
 /// under its bar, and under its translucent client where the glass goes under it, the edge of
 /// what lies behind is blurred, and sharp above the window and where the glass leaves the client
-/// out.
+/// out. A correction of the output's colors (ADR-048) is on it once, as on the rest.
 #[test]
 fn a_turned_windows_glass_blurs_what_lies_behind_it_on_the_gpu() {
     let mut gpu = GpuFixture::new("a_turned_windows_glass_blurs_what_lies_behind_it_on_the_gpu");
@@ -129,6 +131,8 @@ fn a_turned_windows_glass_blurs_what_lies_behind_it_on_the_gpu() {
             };
             assert!(as_asked, "{what}: the client's part: {client:#x}");
             assert!(contrast(desk::OUTSIDE_ROW) > desk::SHARP, "{what}: sharp");
+            let scene = gpu.prepared_scene_at(MonotonicClock.now());
+            gpu.assert_corrected_once(&scene, &what);
         }
     }
     desk::finish(gpu, client);

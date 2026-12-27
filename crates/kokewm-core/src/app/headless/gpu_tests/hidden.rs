@@ -4,6 +4,8 @@
 //! the output shows it; everything else is as on the output; and the scene drawn for the
 //! capture goes once nothing captures.
 
+mod turned;
+
 use std::time::Duration;
 
 use koke_geom::{Point, Rect, Size};
