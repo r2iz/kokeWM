@@ -13,6 +13,7 @@
 //!   with [`VideoStream::queue`]; each queued frame gets the next sequence number.
 
 use std::cell::RefCell;
+use std::io::{Error, ErrorKind};
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -135,8 +136,11 @@ impl PipeWire {
         let core_listener = core
             .add_listener_local()
             .error(move |id, _seq, res, message| {
-                // Errors of objects are their own; the core's breaks the connection.
-                if id == pipewire::core::PW_ID_CORE {
+                // Errors of objects are their own; the core's breaks the connection, but for
+                // the one that says the daemon had already removed an object that is let go
+                // of here: the two crossed.
+                let crossed = Error::from_raw_os_error(-res).kind() == ErrorKind::NotFound;
+                if id == pipewire::core::PW_ID_CORE && !crossed {
                     *heard.borrow_mut() = Some(message.to_owned());
                 }
                 tracing::debug!(id, res, message, "PipeWire reported an error");
