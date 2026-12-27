@@ -91,6 +91,15 @@ pub(crate) fn largest(
 /// make more than [`MAX_RECTS`] of them is left out, so that a client's rectangles never cost
 /// more than so many times its holes.
 pub(crate) fn cut(
+    rects: Vec<Rectangle<i32, Physical>>,
+    holes: impl IntoIterator<Item = Rectangle<i32, Physical>>,
+) -> Vec<Rectangle<i32, Physical>> {
+    cut_into(MAX_RECTS, rects, holes)
+}
+
+/// As [`cut`], a hole that would make more than `most` rectangles left out.
+pub(super) fn cut_into(
+    most: usize,
     mut rects: Vec<Rectangle<i32, Physical>>,
     holes: impl IntoIterator<Item = Rectangle<i32, Physical>>,
 ) -> Vec<Rectangle<i32, Physical>> {
@@ -107,7 +116,7 @@ pub(crate) fn cut(
                 left.push(*rect);
             }
         }
-        if left.len() <= MAX_RECTS {
+        if left.len() <= most {
             rects = left;
         }
     }

@@ -27,7 +27,7 @@ use smithay::backend::renderer::utils::CommitCounter;
 use smithay::utils::{Buffer, Physical, Rectangle, Scale, user_data::UserDataMap};
 
 use super::pieces::{self, ClientHole, reach, read_region};
-use super::region::{GlassRegion, MAX_BOXES, MAX_HOLES, Shown, cut, largest};
+use super::region::{GlassRegion, MAX_BOXES, MAX_HOLES, Shown, cut_into, largest};
 use super::{AeroFrame, Cut, FillElement, GlassDrawn, GlassMap, LyingImage};
 use crate::elements::commit::{DrawnBits, commit_of};
 use crate::elements::effect::{
@@ -241,6 +241,18 @@ impl GlassElement {
         shows.flat_map(|s| s.rects().iter().copied())
     }
 
+    /// How many rectangles of a client's region its frame draws: on the output, or in its mask,
+    /// which a bent window's may draw anew in each frame (a ghost's was drawn as its window
+    /// closed).
+    pub(crate) fn rects_drawn(&self) -> usize {
+        match (&self.drawn, &self.lie.region) {
+            (GlassDrawn::Masked(_), Some(region)) if self.lie.ghost.is_none() => {
+                region.rects().len()
+            }
+            _ => self.shown().count(),
+        }
+    }
+
     /// Where its pieces blur, absolute physical px.
     pub(crate) fn regions(&self) -> impl Iterator<Item = Rectangle<i32, Physical>> + '_ {
         self.pieces.iter().map(|p| p.blur.region)
@@ -272,7 +284,9 @@ impl GlassElement {
     /// request of 2026-11-16): its box on each piece, but `holes` (absolute: what the
     /// window's content surely covers, m6-plan 4.3a's rule) cut out of the pieces of a glass
     /// that lies where its item does (a glass moved by its item's map draws its whole box, as
-    /// its pieces do). A client's glass covers its region but `holes`.
+    /// its pieces do). A client's glass covers its region but `holes`, in no more rectangles than
+    /// were counted of it ([`Self::rects_drawn`]): a hole that would make more is left in, under
+    /// what covers it.
     pub(crate) fn coverage<T>(&self, holes: &[Rectangle<i32, Physical>]) -> Vec<UiPiece<T>> {
         let white = Color32F::new(1.0, 1.0, 1.0, 1.0);
         self.covered(holes)
@@ -305,7 +319,7 @@ impl GlassElement {
             // All of it, off the output too: the mesh may bring that onto it.
             Some(region) => {
                 let holes = largest(holes.iter().copied(), MAX_HOLES);
-                let left = cut(region.rects().to_vec(), holes);
+                let left = cut_into(region.rects().len(), region.rects().to_vec(), holes);
                 left.into_iter().map(Some).collect()
             }
             None => self

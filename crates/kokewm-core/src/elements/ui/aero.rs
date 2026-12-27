@@ -231,7 +231,7 @@ struct Asked {
     /// Its place among its window's glasses, the lowest node's first.
     rank: usize,
     read: u64,
-    /// How many rectangles of a client's region it draws on.
+    /// How many rectangles of a client's region it draws.
     rects: usize,
     wait: Option<Wait>,
     /// Whether it is one of the frontmost window's glasses, or of the surfaces' over it.
@@ -294,7 +294,7 @@ pub(crate) fn admit_frame<T>(frame: &mut AeroFrame, windows: &mut [FrameWindow<'
                 piece,
                 rank,
                 read: glass.read_area(),
-                rects: glass.shown().count(),
+                rects: glass.rects_drawn(),
                 wait: frame.kept().wait(glass.glass_ids()),
                 front: false,
                 client: glass.is_clients(),

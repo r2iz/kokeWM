@@ -1101,6 +1101,83 @@ fn on_a_mesh_only_a_decorated_windows_glass_is_left_to_bend() {
     }
 }
 
+/// The glasses of clients that bend with their windows share the rectangles one frame draws with
+/// all others, those of their masks: of five windows whose regions are 512 px of a checkerboard
+/// each, the four in front blur.
+#[test]
+fn bent_windows_glasses_draw_no_more_rectangles_than_a_frame_may() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let mut client = fixture.connect().expect("a client");
+    let rows = (0..32).flat_map(|y| (0..32).map(move |x| (x, y)));
+    let checkered: Vec<_> = rows
+        .filter(|(x, y)| (x + y) % 2 == 0)
+        .map(|(x, y)| (x, y, 1, 1))
+        .collect();
+    for at in 0..5 {
+        let (toplevel, window) = decorated(&mut fixture, &mut client, plain_frame());
+        blur(&mut fixture, &mut client, toplevel, &checkered);
+        place(&mut fixture, window, (10.0 + 100.0 * f64::from(at), 100.0));
+    }
+    let mut scene = scene_of(&mut fixture);
+    assert_eq!(scene.windows.len(), 5);
+    for w in &mut scene.windows {
+        let rest = rest_of(
+            &fixture,
+            w.decoration.as_ref().expect("decorated").ui.window,
+        );
+        w.visual = Some(VisualState {
+            squeeze: Some(crate::fx::Squeeze {
+                into: Rect::new(Point::new(300.0, 700.0), rest.size()).expect("a target"),
+                t: 0.4,
+            }),
+            ..VisualState::identity(rest)
+        });
+    }
+    let mut frame = frame_of(&fixture);
+    attached(&mut fixture, &mut scene, &mut frame);
+    let masks = scene.windows.iter().map(|w| {
+        let ui = w.decoration.as_ref().map(|d| &d.ui);
+        let glasses = glass_pieces(ui.and_then(|ui| ui.pieces.as_ref()));
+        let drawn = glasses.iter().filter(|g| g.rights() == GlassRights::Blurs);
+        drawn.map(|glass| glass.coverage::<()>(&[]).len()).sum()
+    });
+    let masks: Vec<usize> = masks.collect();
+    assert_eq!(masks, [512, 512, 512, 512, 0], "front to back");
+}
+
+/// What lies over a bent window's glass is cut out of its mask while that makes no more rectangles
+/// of it than the frame counted: what is left in lies under it.
+#[test]
+fn a_masks_holes_make_no_more_rectangles_than_were_counted() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let mut client = fixture.connect().expect("a client");
+    let (toplevel, window) = decorated(&mut fixture, &mut client, plain_frame());
+    // Its surface's upper half, then a row under it.
+    let region = [(0, 0, 64, 24), (0, 30, 64, 1)];
+    blur(&mut fixture, &mut client, toplevel, &region);
+    let rest = rest_of(&fixture, window);
+    let mut scene = scene_of(&mut fixture);
+    scene.windows[0].visual = Some(VisualState {
+        squeeze: Some(crate::fx::Squeeze {
+            into: Rect::new(Point::new(600.0, 700.0), rest.size()).expect("a target"),
+            t: 0.4,
+        }),
+        ..VisualState::identity(rest)
+    });
+    let mut frame = frame_of(&fixture);
+    attached(&mut fixture, &mut scene, &mut frame);
+    let ui = scene.windows[0].decoration.as_ref().map(|d| &d.ui);
+    let glasses = glass_pieces(ui.and_then(|ui| ui.pieces.as_ref()));
+    let [glass] = &glasses[..] else {
+        panic!("its client's: {glasses:?}");
+    };
+    // The client's corner is at (103, 128).
+    let mask = |hole| glass.coverage::<()>(&[hole]).len();
+    assert_eq!(mask(px(103, 158, 64, 1)), 1, "the row is hidden whole");
+    assert_eq!(mask(px(103, 128, 32, 24)), 2, "half of the upper one");
+    assert_eq!(mask(px(120, 135, 9, 9)), 2, "not in four around it");
+}
+
 /// The popup of a window with rounded corners does not bend with it: it stays as it is, and so
 /// does its blur.
 #[test]
