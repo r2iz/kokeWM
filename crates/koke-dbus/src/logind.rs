@@ -267,6 +267,19 @@ mod tests {
             end.set_nonblocking(true).unwrap();
             matches!(end.read(&mut [0]), Ok(0))
         }
+
+        /// Whether inhibitor `n` comes to be released. A process another test starts holds a
+        /// copy of every fd from its fork to its exec, so that the release is awaited (10 000
+        /// tries a millisecond apart: 10 s at least).
+        fn comes_released(&self, n: usize) -> bool {
+            (0..10_000).any(|_| {
+                let released = self.released(n);
+                if !released {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                released
+            })
+        }
     }
 
     impl LoginManager for FakeLogind {
@@ -341,14 +354,14 @@ mod tests {
         };
         assert!(!logind.released(0), "the app holds the first sleep");
         first.release();
-        assert!(logind.released(0), "released by the app");
+        assert!(logind.comes_released(0), "released by the app");
         assert!(matches!(events.next(), Some(SleepEvent::Resumed)));
         let Some(SleepEvent::Preparing(second)) = events.next() else {
             panic!("Preparing again");
         };
         assert!(!logind.released(1));
         drop(second);
-        assert!(logind.released(1));
+        assert!(logind.comes_released(1));
     }
 
     /// Without an inhibitor the app still hears each sleep (with nothing to release), and
