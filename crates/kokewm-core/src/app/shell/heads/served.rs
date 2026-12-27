@@ -97,12 +97,17 @@ impl ServedHeads {
         }
     }
 
+    /// The connected heads as the clients were told them last.
+    pub(crate) fn connected(&self) -> &[HeadView] {
+        self.told.heads()
+    }
+
     /// Tells the clients `now`: the changes from what they were told, then `done` with the
-    /// next serial; nothing when nothing changed.
-    fn tell(&mut self, now: Snapshot) {
+    /// next serial; nothing when nothing changed. Whether something had.
+    fn tell(&mut self, now: Snapshot) -> bool {
         let changes = Snapshot::diff(&self.told, &now);
         if changes.is_empty() {
-            return;
+            return false;
         }
         let protocol = &mut self.protocol;
         for change in changes {
@@ -124,6 +129,19 @@ impl ServedHeads {
         self.serial = self.serial.next();
         protocol.done(self.serial.0);
         self.told = now;
+        true
+    }
+}
+
+impl State {
+    /// The heads are `now`, as of `stamp`: the clients are told, and the devices that belong
+    /// to a monitor find it.
+    pub(in crate::app) fn heads_are(&mut self, now: Snapshot, stamp: Option<u64>) {
+        let changed = self.heads.tell(now);
+        self.heads.last_stamp = stamp;
+        if changed {
+            self.monitors_changed();
+        }
     }
 }
 
@@ -158,9 +176,7 @@ where
         }
         let now = app.heads_snapshot();
         let stamp = app.heads_stamp();
-        let heads = &mut app.state_mut().heads;
-        heads.tell(now);
-        heads.last_stamp = stamp;
+        app.state_mut().heads_are(now, stamp);
     }
 }
 
@@ -181,9 +197,7 @@ where
         return;
     }
     let now = app.heads_snapshot();
-    let heads = &mut app.state_mut().heads;
-    heads.tell(now);
-    heads.last_stamp = stamp;
+    app.state_mut().heads_are(now, stamp);
 }
 
 /// What `ask` is answered, once carried out; `None` for a `test` dropped.

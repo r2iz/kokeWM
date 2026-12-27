@@ -13,8 +13,10 @@ use crate::input::tablet::mapping::Fit;
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct TabletConfig {
-    /// What the tablet spans: `layout` (every output), `focused` (the output of the window
-    /// with the focus), or an output by its connector's name (every output while it is away).
+    /// What the tablet spans: `auto` (a pen display its own monitor where kokeWM is sure
+    /// which that is, else every output), `layout` (every output), `focused` (the output of
+    /// the window with the focus), or an output by its connector's name (every output while it
+    /// is away).
     pub(crate) output: String,
     /// The part of the tablet in use: x, y, width and height, as fractions of the tablet.
     pub(crate) area: [f64; 4],
@@ -82,7 +84,7 @@ impl TabletOptions {
         if self.output.as_deref() == Some("") {
             invalid(
                 "output",
-                "expected \"layout\", \"focused\" or an output's name",
+                "expected \"auto\", \"layout\", \"focused\" or an output's name",
             );
         }
         // NaN is in no range.
@@ -139,7 +141,7 @@ impl PenButton {
 impl Default for TabletConfig {
     fn default() -> Self {
         Self {
-            output: "layout".into(),
+            output: "auto".into(),
             area: [0.0, 0.0, 1.0, 1.0],
             keep_aspect: false,
             left_handed: false,
@@ -211,10 +213,10 @@ mod tests {
     use crate::config::{ConfigError, parse};
 
     #[test]
-    fn without_a_section_a_tablet_spans_the_layout() {
+    fn without_a_section_a_tablet_finds_its_place_itself() {
         let config = parse("").expect("valid").input.tablet;
         assert_eq!(config, TabletConfig::default());
-        assert_eq!(config.output, "layout");
+        assert_eq!(config.output, "auto");
         assert_eq!(
             config.pen_buttons(),
             [Some(0x111), Some(0x112), Some(0x113)]

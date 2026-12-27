@@ -6,10 +6,10 @@
 //! bindings (`keys`, `repeat`), the keys of the applications' global shortcuts
 //! (`shortcut_keys`), the queue that holds input while the policy decides a
 //! binding (`hold`), the exit binding's confirmation (`exit`), what tells the devices apart
-//! (`identity`) and what each is set to (`device`), what a motion does while a client
-//! constrains the pointer (`constraint`), the keysyms of a virtual keyboard's own keymap
-//! (`own_keymap`) and which changes of the window under the pointer the policy is told of
-//! (`hover`), and the drawing tablets' tools (`tablet`).
+//! (`identity`), what each is set to (`device`) and which monitor is its own (`own_screen`),
+//! what a motion does while a client constrains the pointer (`constraint`), the keysyms of a
+//! virtual keyboard's own keymap (`own_keymap`) and which changes of the window under the
+//! pointer the policy is told of (`hover`), and the drawing tablets' tools (`tablet`).
 //!
 //! Dependencies go one way: the backends make these events, the app consumes them, and this
 //! module knows neither.
@@ -28,6 +28,7 @@ pub(crate) mod hover;
 mod identity;
 pub(crate) mod keys;
 pub(crate) mod own_keymap;
+pub(crate) mod own_screen;
 pub(crate) mod repeat;
 pub(crate) mod shortcut_keys;
 pub(crate) mod table;

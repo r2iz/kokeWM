@@ -65,6 +65,14 @@ fn spans(mapping: &InputMapping) -> String {
         "configured" => "as configured",
         "focused" => "the output of the focused window",
         "not-connected" => "the configured output is not connected",
+        "own-model" => "its own monitor, by the model in its name",
+        "own-built-in" => "its own monitor: both are parts of the machine",
+        "own-maker" => "its own monitor: the only one of its maker",
+        "own-size" => "its own monitor: the only one of its size",
+        "own-off" => "its own monitor is off",
+        "own-unknown" => "no monitor is known to be its own: set output",
+        "own-ambiguous" => "more than one monitor may be its own: set output",
+        "no-screen" => "it has no screen of its own",
         // A newer kokeWM's.
         other => return format!("{on} ({})", printable(other)),
     };

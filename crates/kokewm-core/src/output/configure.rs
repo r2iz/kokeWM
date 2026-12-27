@@ -28,6 +28,13 @@ pub(crate) struct HeadIdentity {
 }
 
 impl HeadIdentity {
+    /// Whether it is the panel of the machine: on an embedded connector (eDP, LVDS, DSI).
+    pub(crate) fn is_built_in(&self) -> bool {
+        ["eDP", "LVDS", "DSI"]
+            .iter()
+            .any(|kind| self.connector.starts_with(kind))
+    }
+
     /// Whether `other` shows the same monitor: the same make and model, and the same serial
     /// when either has one (on any connector), else the same connector. A serial is any
     /// non-empty string, a placeholder one too (`edid.rs`).

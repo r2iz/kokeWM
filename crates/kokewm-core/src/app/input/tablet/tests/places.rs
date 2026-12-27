@@ -6,8 +6,10 @@ use koke_geom::OutputFrame;
 
 use super::*;
 use crate::app::outputs::MirrorView;
+use crate::app::shell::heads::served::outputs_snapshot;
+use crate::app::shell::heads::{HeadView, Snapshot};
 use crate::config::parse;
-use crate::input::OutputId;
+use crate::input::{Integration, OutputId};
 use crate::testkit::client::{ClientSurface, ShmContents};
 
 /// Uses `text` as `[input.tablet]`.
@@ -102,6 +104,135 @@ fn a_pen_points_at_what_a_mirror_shows_under_it() {
 
     f.state_mut().mirror_gone(id);
     assert_eq!(pointed(&mut f, [0.75, 0.25]), (1920.0, 200.0), "the layout");
+}
+
+/// The pen of a Cintiq 16, which has its picture under it.
+fn cintiq() -> DeviceInfo {
+    DeviceInfo {
+        name: DeviceInfo::new(TABLET, "Wacom Cintiq 16 Pen").name,
+        usb_id: Some((0x056a, 0x0390)),
+        integration: Integration::External,
+        ..pen_display(TABLET, true)
+    }
+}
+
+/// The monitors of the two outputs, the second a Cintiq 16.
+fn with_a_cintiq(f: &Fixture) -> Vec<HeadView> {
+    let mut heads = outputs_snapshot(&f.state().outputs).heads().to_vec();
+    let own = &mut heads[1].identity;
+    (own.make, own.model) = ("WAC".into(), "Cintiq 16".into());
+    heads
+}
+
+fn monitors(f: &mut Fixture, heads: Vec<HeadView>) {
+    f.state_mut().heads_are(Snapshot::new(heads), None);
+}
+
+/// What the tablet spans, and why, as `kokectl input-devices` tells it.
+fn spans(f: &Fixture) -> (Option<String>, &'static str) {
+    let report = f.state().tablet_report(TABLET).expect("a tablet");
+    (report.output, report.why)
+}
+
+#[test]
+fn a_pen_display_spans_its_own_monitor_while_that_is_one() {
+    let mut f = Fixture::two_outputs().expect("two outputs");
+    plug(&mut f, cintiq());
+    assert_eq!(pointed(&mut f, [0.5, 0.5]), (1280.0, 400.0));
+    assert_eq!(spans(&f), (None, "own-unknown"));
+
+    let second = f.output_ids()[1];
+    let own = name(&f, second);
+    let heads = with_a_cintiq(&f);
+    monitors(&mut f, heads.clone());
+    assert_eq!(pointed(&mut f, [0.5, 0.5]), (1920.0, 400.0));
+    assert_eq!(spans(&f), (Some(own.clone()), "own-model"));
+
+    // What the user says goes before it.
+    configure(&mut f, "output = 'layout'");
+    assert_eq!(pointed(&mut f, [0.5, 0.5]), (1280.0, 400.0));
+    assert_eq!(spans(&f), (None, "configured"));
+    configure(&mut f, "display = false");
+    assert_eq!(pointed(&mut f, [0.5, 0.5]), (1280.0, 400.0));
+    assert_eq!(spans(&f), (None, "no-screen"));
+    configure(&mut f, "");
+
+    // Another of the same model: which is meant is not sure.
+    let mut two = heads.clone();
+    two[0].identity.make = two[1].identity.make.clone();
+    two[0].identity.model = two[1].identity.model.clone();
+    monitors(&mut f, two);
+    assert_eq!(pointed(&mut f, [0.5, 0.5]), (1280.0, 400.0));
+    assert_eq!(spans(&f), (None, "own-ambiguous"));
+    monitors(&mut f, heads.clone());
+    assert_eq!(spans(&f), (Some(own), "own-model"));
+
+    // Its own, but off: not the other monitor.
+    f.remove_output(second);
+    let mut off = heads.clone();
+    off[1].shown = None;
+    monitors(&mut f, off);
+    assert_eq!(spans(&f), (None, "own-off"));
+    monitors(&mut f, heads[..1].to_vec());
+    assert_eq!(spans(&f), (None, "own-unknown"));
+}
+
+#[test]
+fn a_tablet_without_a_picture_stays_on_the_layout() {
+    let mut f = Fixture::two_outputs().expect("two outputs");
+    let info = DeviceInfo {
+        tablet: Some(TabletInfo::default()),
+        ..cintiq()
+    };
+    plug(&mut f, info);
+    let heads = with_a_cintiq(&f);
+    monitors(&mut f, heads);
+    assert_eq!(pointed(&mut f, [0.5, 0.5]), (1280.0, 400.0));
+    assert_eq!(spans(&f), (None, "no-screen"));
+    // The kernel does not tell every display from the others.
+    configure(&mut f, "display = true");
+    assert_eq!(pointed(&mut f, [0.5, 0.5]), (1920.0, 400.0));
+}
+
+#[test]
+fn a_pen_display_follows_its_monitor_as_it_turns_and_mirrors_but_not_in_a_stroke() {
+    let mut f = Fixture::two_outputs().expect("two outputs");
+    plug(&mut f, cintiq());
+    let heads = with_a_cintiq(&f);
+    let [first, second] = f.output_ids()[..] else {
+        panic!("two outputs");
+    };
+    monitors(&mut f, heads.clone());
+    let turned = frame(1280, (1280, 800), 120, Transform::_180);
+    f.state_mut().output_changed(second, turned);
+    assert!(near(pointed(&mut f, [0.25, 0.25]), (2240.0, 600.0)));
+
+    // Its monitor becomes another's in a stroke, which ends where it began.
+    let mut pen = Hand::pen();
+    pen.at = [0.25, 0.25];
+    pen.tip(&mut f, true);
+    monitors(&mut f, heads[..1].to_vec());
+    pen.does(&mut f, ToolAction::Axis);
+    let at = f.state().pointer_location();
+    assert!(near((at.x(), at.y()), (2240.0, 600.0)), "{at:?}");
+    pen.tip(&mut f, false);
+    assert_eq!(pointed(&mut f, [0.25, 0.25]), (640.0, 200.0));
+
+    // It shows the first's image: 1280x800 in the middle of 1280x1000.
+    f.remove_output(second);
+    let id = f.state_mut().reserve_output_id();
+    let view = MirrorView {
+        connector: heads[1].identity.connector.clone(),
+        source: first,
+        frame: frame(0, (1280, 1000), 120, Transform::Normal),
+    };
+    f.state_mut().mirror_shows(id, Some(view));
+    let mut mirrored = heads.clone();
+    mirrored[1].shown = None;
+    monitors(&mut f, mirrored);
+    assert!(near(pointed(&mut f, [0.25, 0.3]), (320.0, 200.0)));
+    let own = heads[1].identity.connector.clone();
+    assert_eq!(spans(&f), (Some(own), "own-model"));
 }
 
 #[test]

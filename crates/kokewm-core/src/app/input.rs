@@ -414,6 +414,11 @@ impl State {
         tablet::configured(self);
     }
 
+    /// The connected monitors changed: the devices with a picture under them find their own.
+    pub(crate) fn monitors_changed(&mut self) {
+        tablet::monitors_changed(self);
+    }
+
     /// What device `id` is as a drawing tablet, if it is one.
     pub(crate) fn tablet_report(&self, id: DeviceId) -> Option<report::TabletReport> {
         tablet::report(self, id)

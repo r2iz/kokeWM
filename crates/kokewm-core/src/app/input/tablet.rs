@@ -44,7 +44,7 @@ use smithay::utils::{SERIAL_COUNTER, Serial};
 use self::grab::ToolGrab;
 use self::tool::{Down, Near, Place, Tool, axis_frame, send_contact, send_leave};
 use super::control::{self, Stage};
-use super::mapping::Span;
+use super::mapping::{OwnScreen, Span, Why, screen_of};
 use super::report::TabletReport;
 use super::{Origin, State, TOOLS, micros, pointer};
 use crate::app::client::{self, UserAction};
@@ -73,6 +73,8 @@ struct Plugged {
     info: DeviceInfo,
     /// What the configuration says of it.
     settings: TabletConfig,
+    /// Its monitor among those connected, should it have a picture under it.
+    screen: OwnScreen,
     descriptor: TabletDescriptor,
     handle: Tablet,
 }
@@ -82,6 +84,11 @@ impl Plugged {
     fn is_display(&self) -> bool {
         let says = self.info.tablet.as_ref();
         (self.settings.display).unwrap_or_else(|| says.is_some_and(|tablet| tablet.display))
+    }
+
+    fn span<'a>(&self, state: &'a State) -> (Span<'a>, Why) {
+        let screen = self.is_display().then_some(&self.screen);
+        Span::of(state, &self.settings.output, screen)
     }
 }
 
@@ -165,6 +172,7 @@ pub(super) fn plugged(state: &mut State, info: &DeviceInfo) {
     let plugged = Plugged {
         info: info.clone(),
         settings: state.config().input.tablet_settings(info),
+        screen: screen_of(state, info),
         descriptor,
         handle,
     };
@@ -176,6 +184,15 @@ pub(super) fn configured(state: &mut State) {
     let mut plugged = std::mem::take(&mut state.input.tablets.plugged);
     for tablet in plugged.values_mut() {
         tablet.settings = state.config().input.tablet_settings(&tablet.info);
+    }
+    state.input.tablets.plugged = plugged;
+}
+
+/// The connected monitors changed: a tablet may have found its own, or lost it.
+pub(super) fn monitors_changed(state: &mut State) {
+    let mut plugged = std::mem::take(&mut state.input.tablets.plugged);
+    for tablet in plugged.values_mut() {
+        tablet.screen = screen_of(state, &tablet.info);
     }
     state.input.tablets.plugged = plugged;
 }
@@ -988,7 +1005,7 @@ impl State {
 /// Where `tablet` is on the desktop now, as its settings say: none without an output.
 fn laid(state: &State, tablet: DeviceId) -> Option<Space> {
     let tablet = state.input.tablets.plugged.get(&tablet)?;
-    let (span, _) = Span::of(state, &tablet.settings.output);
+    let (span, _) = tablet.span(state);
     let (fit, size_mm) = (tablet.settings.fit(), tablet.info.size_mm);
     span.space(state, fit, size_mm, tablet.is_display())
 }
@@ -996,7 +1013,7 @@ fn laid(state: &State, tablet: DeviceId) -> Option<Space> {
 /// What `kokectl input-devices` tells of tablet `id`: what it spans, and its settings.
 pub(super) fn report(state: &State, id: DeviceId) -> Option<TabletReport> {
     let tablet = state.input.tablets.plugged.get(&id)?;
-    let (span, why) = Span::of(state, &tablet.settings.output);
+    let (span, why) = tablet.span(state);
     Some(TabletReport {
         output: span.connector().map(ToOwned::to_owned),
         why: why.word(),

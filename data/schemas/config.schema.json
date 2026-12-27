@@ -1419,9 +1419,9 @@
           "default": false
         },
         "output": {
-          "description": "What the tablet spans: `layout` (every output), `focused` (the output of the window\nwith the focus), or an output by its connector's name (every output while it is away).",
+          "description": "What the tablet spans: `auto` (a pen display its own monitor where kokeWM is sure\nwhich that is, else every output), `layout` (every output), `focused` (the output of\nthe window with the focus), or an output by its connector's name (every output while it\nis away).",
           "type": "string",
-          "default": "layout"
+          "default": "auto"
         },
         "pressure_range": {
           "description": "The pressures sent as none and as full, as fractions of the tablet's own.",

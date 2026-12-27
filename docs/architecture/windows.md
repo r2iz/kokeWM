@@ -83,6 +83,7 @@ C# ホストが `Hello` で対応バージョンの範囲を送り、[`koke-poli
 
 - [`app::input`](../../crates/kokewm-core/src/app/input.rs) は libinput、Nested のホスト、テストからの入力を同じ経路で処理する。キーをショートカットとして消費した場合、キーを離したイベントだけがクライアントに届くことはない。
 - [`app::input::tablet`](../../crates/kokewm-core/src/app/input/tablet.rs) はペンの位置へポインターを移動する。tablet-v2 に対応したクライアントの上ではペンのイベントだけを送り、それ以外の場所ではペンをポインターとして扱う([ADR-043](../adr/0043-drawing-tablets.md))。
+- [`app::tty::devices`](../../crates/kokewm-core/src/app/tty/devices.rs) は接続中の入力機器に、[`config::device`](../../crates/kokewm-core/src/config/device.rs) が選んだ機器ごとの設定を適用し、結果を `kokectl input-devices` に渡す。液晶タブレットのモニターは [`input::own_screen`](../../crates/kokewm-core/src/input/own_screen.rs) が探す([ADR-049](../adr/0049-input-devices.md))。
 - [`app::global_shortcuts`](../../crates/kokewm-core/src/app/global_shortcuts.rs) は、フォーカスのないアプリにも割り当てたキーの押下と解放を知らせる。物理キーボードのキーだけを使い、設定のキーバインドを優先する([ADR-037](../adr/0037-global-shortcuts-portal.md))。
 - [`app::input::remote`](../../crates/kokewm-core/src/app/input/remote.rs) はポータル経由のリモート操作を受け取り、[`app::input::capture`](../../crates/kokewm-core/src/app/input/capture.rs) はポインターが画面の端を越えた後の入力を、別のマシンに送信するアプリへ渡す。どちらも `Mod+Shift+F12` で終了する([ADR-042](../adr/0042-remote-desktop-and-input-capture.md))。
 - [`app::activation`](../../crates/kokewm-core/src/app/activation.rs) はアクティベーション要求時にトークンの有効期限を確認する。ポリシーの応答を待つ間にも入力やロック状態は変わるため、適用前にもう一度フォーカスを移せるか判定する。

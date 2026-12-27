@@ -7,7 +7,29 @@ use koke_geom::{GlobalLogical, OutputFrame, Rect, Transform};
 use super::State;
 use crate::app::outputs::{MirrorView, OutputEntry};
 use crate::elements::mirrored::letterbox;
+use crate::input::DeviceInfo;
+use crate::input::own_screen::{Evidence, Monitor, Unsure, own_screen};
 use crate::input::tablet::mapping::{Fit, Space};
+
+/// The connector of the monitor that is a device's own picture, and what shows it.
+pub(super) type OwnScreen = Result<(String, Evidence), Unsure>;
+
+/// Which of the connected monitors is the picture under `device`: one that is off or shows
+/// another's image is its own too.
+pub(super) fn screen_of(state: &State, device: &DeviceInfo) -> OwnScreen {
+    let heads = state.heads.connected();
+    let monitors: Vec<Monitor<'_>> = heads
+        .iter()
+        .map(|head| Monitor {
+            make: &head.identity.make,
+            model: &head.identity.model,
+            size_mm: [head.physical_mm.0, head.physical_mm.1].map(f64::from),
+            built_in: head.identity.is_built_in(),
+        })
+        .collect();
+    let (own, evidence) = own_screen(device, &monitors)?;
+    Ok((heads[own].identity.connector.clone(), evidence))
+}
 
 /// What a device spans.
 #[derive(Copy, Clone, Debug)]
@@ -28,6 +50,14 @@ pub(super) enum Why {
     Focused,
     /// The output that the configuration names is away.
     NotConnected,
+    /// Its picture is on this monitor.
+    Own(Evidence),
+    /// Its picture is on a monitor that shows nothing.
+    OwnIsOff,
+    /// Which monitor its picture is on is not sure.
+    Unsure(Unsure),
+    /// It has no picture under it.
+    NoScreen,
 }
 
 impl Why {
@@ -37,14 +67,31 @@ impl Why {
             Self::Configured => "configured",
             Self::Focused => "focused",
             Self::NotConnected => "not-connected",
+            Self::Own(Evidence::Model) => "own-model",
+            Self::Own(Evidence::BuiltIn) => "own-built-in",
+            Self::Own(Evidence::Maker) => "own-maker",
+            Self::Own(Evidence::Size) => "own-size",
+            Self::OwnIsOff => "own-off",
+            Self::Unsure(Unsure::NoneKnown) => "own-unknown",
+            Self::Unsure(Unsure::Several) => "own-ambiguous",
+            Self::NoScreen => "no-screen",
         }
     }
 }
 
 impl<'a> Span<'a> {
-    /// What a device spans whose `output` the configuration says.
-    pub(super) fn of(state: &'a State, output: &str) -> (Self, Why) {
+    /// What a device spans whose `output` the configuration says, and whose own monitor is
+    /// `screen` if it has a picture under it.
+    pub(super) fn of(state: &'a State, output: &str, screen: Option<&OwnScreen>) -> (Self, Why) {
         match output {
+            "auto" => match screen {
+                None => (Self::Layout, Why::NoScreen),
+                Some(Err(unsure)) => (Self::Layout, Why::Unsure(*unsure)),
+                Some(Ok((connector, evidence))) => Self::on(state, connector)
+                    .map_or((Self::Layout, Why::OwnIsOff), |span| {
+                        (span, Why::Own(*evidence))
+                    }),
+            },
             "layout" => (Self::Layout, Why::Configured),
             "focused" => {
                 let focused = (state.windows.focus())

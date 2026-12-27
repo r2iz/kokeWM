@@ -64,9 +64,15 @@ pub struct InputMapping {
     /// without one.
     #[serde(default)]
     pub output: Option<String>,
-    /// `configured` (by `output`), `focused` (the output of the window with the focus) or
-    /// `not-connected` (the output of the configuration is away). Later versions may have
-    /// more.
+    /// - `configured` (by `output`), `focused` (the output of the window with the focus) or
+    ///   `not-connected` (the output of the configuration is away);
+    /// - its own monitor, found by `own-model` (the monitor's model is in its name),
+    ///   `own-built-in` (both are parts of the machine), `own-maker` or `own-size`;
+    /// - every output, for its own monitor is off (`own-off`), none is known to be its own
+    ///   (`own-unknown`) or more than one may be (`own-ambiguous`), or it has no screen
+    ///   (`no-screen`).
+    ///
+    /// Later versions may have more.
     pub reason: String,
 }
 
