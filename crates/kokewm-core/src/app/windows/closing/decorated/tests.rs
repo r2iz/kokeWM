@@ -25,7 +25,7 @@ use super::{
 };
 use crate::app::ui::paint::decorations::LatestPieces;
 use crate::app::ui::revision::UiSceneRevision;
-use crate::app::window_layers::bent::testing::{INSETS, framed};
+use crate::app::window_layers::bent::testing::{INSETS, framed, framed_looking};
 use crate::app::windows::closing::WaitingSeed;
 use crate::elements::effect::{Radii, RoundedArea, SdfShape};
 use crate::elements::ghost::GhostMask;
@@ -313,10 +313,18 @@ fn a_ghost_is_dressed_in_its_decorations_glass_alone() {
 /// colors over the black.
 #[test]
 fn the_mask_of_a_ghosts_glass_covers_its_shape_once() {
-    let latest = latest(true);
+    let coverage = mask_in_the_image(&latest(true)).0;
+    assert_eq!(coverage.len(), 1, "one draw: {coverage:?}");
+}
+
+/// What the mask of the one glass of a ghost dressed as `latest` draws, and the ghost's client box
+/// in its image.
+fn mask_in_the_image(
+    latest: &LatestPieces<RecordingTexture>,
+) -> (Vec<UiPiece<RecordingTexture>>, Rectangle<i32, Physical>) {
     let dressed = GhostDecoration::of::<RecordingRenderer>(
         window(),
-        Some(&latest),
+        Some(latest),
         Scale120::ONE,
         surfaces(),
         true,
@@ -341,8 +349,37 @@ fn the_mask_of_a_ghosts_glass_covers_its_shape_once() {
         at: Rect::from_edges(0.0, 0.0, f64::from(size.w), f64::from(size.h)).expect("a rect"),
         identity: 7,
     };
-    let coverage = glass.coverage_showing(&image);
-    assert_eq!(coverage.len(), 1, "one draw: {coverage:?}");
+    let by = smithay::utils::Point::from(dressed.by);
+    let client = Rectangle::new(latest.tree() + by, SIZE.into());
+    (glass.coverage_showing(&image), client)
+}
+
+/// The mask of a ghost's glass that leaves out its client (`under_client: false`) does so too, as
+/// a live bent window's: nothing blurs behind a translucent client that it does not blur behind.
+#[test]
+fn the_mask_of_a_ghosts_glass_leaves_out_the_client_the_glass_does() {
+    for (under_client, blurs) in [(None, true), (Some(true), true), (Some(false), false)] {
+        let look = Style {
+            backdrop: Some(Backdrop {
+                blur_radius: 12.0,
+                saturation: None,
+                tint: Color(0xFFFF_FF40),
+                under_client,
+            }),
+            ..Style::default()
+        };
+        let size = (SIZE.0 as u32, SIZE.1 as u32);
+        let (coverage, client) = mask_in_the_image(&latest_of(&framed_looking(size, look, None)));
+        let mask: Vec<UiElement<RecordingRenderer>> = bent_elements(&coverage, (0, 0));
+        let drawn: Vec<_> = mask.iter().map(|m| m.geometry(Scale::from(1.0))).collect();
+        let under = drawn.iter().any(|r| r.overlaps(client));
+        assert_eq!(under, blurs, "{under_client:?}: {drawn:?} over {client:?}");
+        let bar = Rectangle::new((client.loc.x, client.loc.y - 5).into(), (SIZE.0, 5).into());
+        assert!(
+            drawn.iter().any(|r| r.contains_rect(bar)),
+            "{under_client:?}: the bar, {drawn:?}"
+        );
+    }
 }
 
 /// ADR-040: the blur a client asked for goes with its closing window though the decoration draws

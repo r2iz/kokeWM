@@ -49,11 +49,13 @@ fn bend_live(gpu: &mut GpuFixture, id: WindowId, t: f32, now: MonoTime) {
 }
 
 /// The scene for `target` as the runtime makes it, the windows and the ghosts drawn by the
-/// user's shader of `shade` if any (set where the app resolves it).
+/// user's shader of `shade` if any (set where the app resolves it, the ghosts' glasses told
+/// after it as the app tells them).
 fn scene_of(gpu: &mut GpuFixture, target: MonoTime, shade: Option<&ShaderLook>) -> Scene {
     let vk = gpu.renderer();
     queue_snapshots(gpu.fixture().state_mut(), &mut vk.borrow_mut());
     drop(vk);
+    let out = gpu.frame();
     gpu.prepared_scene_with(target, |scene| {
         let windows = scene.windows.iter_mut().filter_map(|w| w.visual.as_mut());
         let ghosts = scene.ghosts.iter_mut().filter_map(|g| g.look.as_mut());
@@ -61,6 +63,10 @@ fn scene_of(gpu: &mut GpuFixture, target: MonoTime, shade: Option<&ShaderLook>) 
             if shade.is_some() {
                 visual.shader = shade.cloned();
             }
+        }
+        for ghost in &mut scene.ghosts {
+            let glass = ghost.glass.clone();
+            *ghost = (ghost.clone()).with_glasses(glass.glasses, glass.masks, &out);
         }
     })
 }

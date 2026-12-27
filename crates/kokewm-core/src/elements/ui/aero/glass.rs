@@ -689,13 +689,21 @@ impl GlassLie {
         })
     }
 
-    /// Its whole shape where it lies, showing `image` over opaque black
-    /// ([`GlassElement::coverage_showing`]); a client's on its region.
+    /// Its shape where it lies, showing `image` over opaque black
+    /// ([`GlassElement::coverage_showing`]): all of it but the client it leaves out; a client's
+    /// on its region.
     pub(crate) fn coverage_showing<T: Clone>(&self, image: &LyingImage<T>) -> Vec<UiPiece<T>> {
-        let clips = match &self.region {
+        let parts = match (&self.region, &self.hole) {
+            (Some(region), _) => Some(region.rects().to_vec()),
+            (None, Some(hole)) => {
+                (self.whole()).map(|whole| pieces::pieces_around(whole, Some(hole), &[]))
+            }
+            (None, None) => None,
+        };
+        let clips = match parts {
             None => vec![None],
-            Some(region) => (region.rects().iter())
-                .filter_map(|r| Some(Some(rect_from_smithay(*r).ok()?.to_f64())))
+            Some(parts) => (parts.into_iter())
+                .filter_map(|r| Some(Some(rect_from_smithay(r).ok()?.to_f64())))
                 .collect(),
         };
         showing(self.area, self.item_map, clips, image)
