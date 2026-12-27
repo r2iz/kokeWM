@@ -1283,7 +1283,7 @@ impl State {
 
 /// Whether two frames are of one size. A rectangle has its size from its edges, which round it
 /// at a fractional place ([`Rect::new`]) by far less than the whole px a client is asked for.
-fn same_size(a: Size<f64, GlobalLogical>, b: Size<f64, GlobalLogical>) -> bool {
+pub(super) fn same_size(a: Size<f64, GlobalLogical>, b: Size<f64, GlobalLogical>) -> bool {
     const ROUNDING: f64 = 1e-6;
     (a.w() - b.w()).abs() < ROUNDING && (a.h() - b.h()).abs() < ROUNDING
 }

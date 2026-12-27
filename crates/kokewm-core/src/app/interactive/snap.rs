@@ -35,7 +35,7 @@ use smithay::backend::renderer::element::Id;
 
 use super::{Dragging, Stage};
 use crate::app::State;
-use crate::app::arrange::Batch;
+use crate::app::arrange::{Batch, same_size};
 use crate::app::policy::bridge;
 use crate::app::transitions::TransitionTarget;
 use crate::config::{Rgba8, SnapPreviewConfig};
@@ -246,8 +246,10 @@ impl State {
         let (Stage::Held(_), Some(record)) = (dragging.stage, self.windows.get(id)) else {
             return;
         };
-        if self.frame_size(record.window()) != dragging.drag.start().size()
-            && self.follow_restored(id)
+        if !same_size(
+            self.frame_size(record.window()),
+            dragging.drag.start().size(),
+        ) && self.follow_restored(id)
         {
             self.reconstrain_popups(id);
             self.redraw_scene();
