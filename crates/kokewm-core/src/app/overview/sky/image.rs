@@ -118,6 +118,8 @@ fn load(path: &Path, wrap: SkyWrap) -> Result<SkyImage, SkyImageError> {
     while let Some(row) = reader.next_row()? {
         shrunk.row(row.data(), samples);
     }
+    // The rows end before the file does: a file cut after them is no whole image either.
+    reader.finish()?;
     Ok(shrunk.finish())
 }
 

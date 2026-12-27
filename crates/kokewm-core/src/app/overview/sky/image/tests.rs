@@ -180,6 +180,22 @@ fn what_is_no_whole_png_file_is_refused() {
     );
 }
 
+/// Every row reads, but the file ends in the check of its last chunk, or before that chunk: it
+/// is no whole PNG file, so none of it is shown.
+#[test]
+fn an_image_cut_after_its_last_row_is_refused() {
+    let whole = png((4, 4), ColorType::Rgb, &[9; 48]);
+    assert_eq!(whole[whole.len() - 8..][..4], *b"IEND");
+    load_bytes(&whole, SkyWrap::Around).unwrap();
+    for (what, cut) in [("its check", 4), ("the last chunk", 12)] {
+        let refused = load_bytes(&whole[..whole.len() - cut], SkyWrap::Around);
+        assert!(
+            matches!(refused, Err(SkyImageError::Png(_))),
+            "without {what}: {refused:?}"
+        );
+    }
+}
+
 /// A FIFO at the path does not hold the reader until someone writes to it.
 #[test]
 fn a_fifo_is_refused_at_once() {
