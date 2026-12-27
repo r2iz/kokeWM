@@ -41,7 +41,7 @@ use super::input_codes::BTN_LEFT;
 #[cfg(test)]
 use crate::app::actions::Launcher;
 #[cfg(test)]
-use crate::app::census_keys::CLIENTS;
+use crate::app::census_keys::{CLIENTS, FENCE_WAITS};
 use crate::app::dmabuf::rejection::{Rejection, RejectionKind};
 #[cfg(test)]
 use crate::app::supervisor::ServiceId;
@@ -62,10 +62,10 @@ use koke_gpu::ImportFault;
 
 /// The most pump rounds any wait may take before it gives up.
 const MAX_ROUNDS: usize = 64;
-/// How many times [`Fixture::disconnect`] settles, a millisecond apart, for the compositor
-/// to see a client go (some seconds).
+/// How many times a wait for what happens outside the compositor and its clients (a process's
+/// exec, the GPU's fence) looks again, a millisecond apart (some seconds).
 #[cfg(test)]
-const DISCONNECT_ATTEMPTS: usize = 5_000;
+const TIMED_ATTEMPTS: usize = 5_000;
 /// The render node the fixture's dmabuf global names as its main device (226:128).
 const DMABUF_MAIN_DEVICE: (u32, u32) = (226, 128);
 /// The formats the fixture's dmabuf global advertises.
@@ -757,12 +757,12 @@ impl Fixture {
     /// Disconnects `client` and pumps until the compositor has let it go. A process that
     /// another test of the binary spawns at that moment may hold the client's socket until
     /// it execs (the copy of the fd table), so this settles again, a millisecond apart,
-    /// [`DISCONNECT_ATTEMPTS`] times at most.
+    /// [`TIMED_ATTEMPTS`] times at most.
     #[cfg(test)]
     pub(crate) fn disconnect(&mut self, client: TestClient) -> Result<(), FixtureError> {
         let connected = self.census().count(CLIENTS);
         drop(client);
-        for _ in 0..DISCONNECT_ATTEMPTS {
+        for _ in 0..TIMED_ATTEMPTS {
             self.settle(&mut [])?;
             if self.census().count(CLIENTS) < connected {
                 return Ok(());
@@ -770,6 +770,23 @@ impl Fixture {
             std::thread::sleep(Duration::from_millis(1));
         }
         Err(FixtureError::DidNotConverge { rounds: MAX_ROUNDS })
+    }
+
+    /// Pumps until no commit of `client` waits for its buffer's fence. The GPU signals one in its
+    /// own time, which [`Self::pump_until`]'s rounds, with no wait between them, do not give it:
+    /// this looks again, a millisecond apart, [`TIMED_ATTEMPTS`] times at most.
+    #[cfg(test)]
+    pub(crate) fn await_fences(&mut self, client: &mut TestClient) -> Result<(), FixtureError> {
+        for _ in 0..TIMED_ATTEMPTS {
+            self.roundtrip(client)?;
+            if self.census().count(FENCE_WAITS) == 0 {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Err(FixtureError::DidNotConverge {
+            rounds: TIMED_ATTEMPTS,
+        })
     }
 
     /// Pumps until a round passes in which neither the compositor nor any of

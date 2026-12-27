@@ -34,7 +34,6 @@ use super::entry::LaunchError;
 use super::runtime::{ExitChecks, Runtime};
 use super::selfcheck::ExitStatus;
 use super::stop::{SessionStop, Stop};
-use crate::app::census_keys::FENCE_WAITS;
 use crate::assert_census_eq;
 use crate::drm_modifiers::{I915_4_TILED, I915_4_TILED_DG2_RC_CCS, I915_4_TILED_DG2_RC_CCS_CC};
 use crate::elements::scene::surface_elements;
@@ -527,9 +526,7 @@ fn dmabuf_client_all_modifiers() {
         wait_for(&fence);
         gpu.fixture().roundtrip(&mut client).expect("a roundtrip");
         gpu.fixture()
-            .pump_until(&mut [&mut client], |f, _| {
-                f.census().count(FENCE_WAITS) == 0
-            })
+            .await_fences(&mut client)
             .expect("the commit applies once the client's fence signals");
         assert!(gpu.present(), "{modifier:?}: a frame is committed");
         let actual = gpu.read_output();
