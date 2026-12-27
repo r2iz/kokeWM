@@ -7,6 +7,7 @@ use std::fmt;
 
 use unicode_general_category::{GeneralCategory, get_general_category};
 
+use super::switch::Switch;
 use super::{DeviceId, tablet};
 
 /// An input device while it is plugged in.
@@ -26,8 +27,10 @@ pub(crate) struct DeviceInfo {
     pub(crate) touch: bool,
     /// The buttons and rings on a drawing tablet.
     pub(crate) pad: bool,
-    /// The lid of a laptop, or what tells how it is folded.
-    pub(crate) switch: bool,
+    /// It tells whether a laptop's lid is closed.
+    pub(crate) lid: bool,
+    /// It tells whether a laptop is folded to a tablet.
+    pub(crate) tablet_mode: bool,
     /// What it is as a drawing tablet, if it is one.
     pub(crate) tablet: Option<tablet::TabletInfo>,
 }
@@ -46,9 +49,20 @@ impl DeviceInfo {
             touchpad: false,
             touch: false,
             pad: false,
-            switch: false,
+            lid: false,
+            tablet_mode: false,
             tablet: None,
         }
+    }
+
+    /// The switches it has.
+    pub(crate) fn switches(&self) -> impl Iterator<Item = Switch> {
+        [
+            (self.lid, Switch::Lid),
+            (self.tablet_mode, Switch::TabletMode),
+        ]
+        .into_iter()
+        .filter_map(|(has, switch)| has.then_some(switch))
     }
 
     /// Whether it is of `kind`; it may be of more than one (a keyboard with a trackpoint).

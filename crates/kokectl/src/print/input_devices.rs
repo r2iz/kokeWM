@@ -52,6 +52,16 @@ fn block(device: &InputDevice) -> String {
         }
         text.push('\n');
     }
+    for switch in &device.switches {
+        let (name, on) = match (switch.name.as_str(), switch.on) {
+            ("lid", true) => ("the lid".into(), "closed"),
+            ("lid", false) => ("the lid".into(), "open"),
+            ("tablet-mode", on) => ("the tablet mode".into(), if on { "on" } else { "off" }),
+            // A newer kokeWM's.
+            (other, on) => (printable(other), if on { "on" } else { "off" }),
+        };
+        let _ = writeln!(text, "  # {name} is {on}");
+    }
     if let Some(mapping) = &device.mapping {
         let _ = writeln!(text, "  # spans {}", spans(mapping));
     }
@@ -81,7 +91,7 @@ fn spans(mapping: &InputMapping) -> String {
 
 #[cfg(test)]
 mod tests {
-    use koke_ipc::reply::{InputDevice, InputDevices, InputMapping, InputSetting};
+    use koke_ipc::reply::{InputDevice, InputDevices, InputMapping, InputSetting, InputSwitch};
 
     use super::input_devices;
 
@@ -144,6 +154,30 @@ mod tests {
              \n\
              2 more are not listed\n"
         );
+    }
+
+    #[test]
+    fn a_laptops_switches_are_told_in_words() {
+        let switch = |name: &str, on| InputSwitch {
+            name: name.into(),
+            on,
+        };
+        let told = |switches| {
+            let list = InputDevices {
+                devices: vec![InputDevice {
+                    switches,
+                    ..InputDevice::default()
+                }],
+                left_out: 0,
+            };
+            input_devices(&list)
+        };
+        assert_eq!(
+            told(vec![switch("lid", true), switch("tablet-mode", false)]),
+            "name = \"\"\n  # the lid is closed\n  # the tablet mode is off\n"
+        );
+        assert!(told(vec![switch("lid", false)]).ends_with("# the lid is open\n"));
+        assert!(told(vec![switch("a-new-one", true)]).ends_with("# a-new-one is on\n"));
     }
 
     #[test]

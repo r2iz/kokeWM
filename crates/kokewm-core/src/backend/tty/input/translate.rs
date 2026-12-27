@@ -14,7 +14,7 @@
 //! - A scroll carries its value per axis and, from a wheel, its clicks times 120; a
 //!   finger's (or a continuous device's) scroll of 0 stops that axis (kinetic scrolling).
 //! - The devices get ids as they are added (never reused), which [`Translator`] keeps with
-//!   what each can do until it is removed. Touch and switches are not translated.
+//!   what each can do until it is removed. Touch is not translated.
 //! - A drawing tablet's tool keeps its place as fractions of the tablet, and every axis it has
 //!   (the app lays the tablet onto the desktop: `input::tablet`). libinput's seat counts are
 //!   not looked at: two tools may hold the same button.
@@ -24,13 +24,15 @@ use smithay::backend::input::{
     AbsolutePositionEvent, ButtonState, Device, DeviceCapability, Event, GestureBeginEvent,
     GestureEndEvent, GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend,
     InputEvent as BackendEvent, KeyState, KeyboardKeyEvent, PointerButtonEvent, PointerMotionEvent,
-    ProximityState, TabletToolButtonEvent, TabletToolCapabilities, TabletToolEvent,
-    TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState,
+    ProximityState, Switch as BackendSwitch, SwitchState, SwitchToggleEvent, TabletToolButtonEvent,
+    TabletToolCapabilities, TabletToolEvent, TabletToolProximityEvent, TabletToolTipEvent,
+    TabletToolTipState,
 };
 
 use super::configure::HasDefaults;
 use super::hardware::HardwareDevice;
 use crate::input::device::DeviceSettings;
+use crate::input::switch::{Switch, SwitchTurned};
 use crate::input::tablet::{TabletInfo, ToolAction, ToolAxes, ToolEvent};
 use crate::input::{
     AxisFrame, DeviceId, DeviceInfo, GestureEvent, InputEvent, KeySource, OutputId,
@@ -229,7 +231,16 @@ impl<D: Device + HasDefaults + HardwareDevice> Translator<D> {
             | BackendEvent::TouchUp { .. }
             | BackendEvent::TouchCancel { .. }
             | BackendEvent::TouchFrame { .. } => return None,
-            BackendEvent::SwitchToggle { .. } | BackendEvent::Special(_) => return None,
+            BackendEvent::SwitchToggle { event } => InputEvent::Switch(SwitchTurned {
+                device: self.device_id(&event.device())?,
+                switch: match event.switch()? {
+                    BackendSwitch::Lid => Switch::Lid,
+                    BackendSwitch::TabletMode => Switch::TabletMode,
+                    _ => return None,
+                },
+                on: event.state() == SwitchState::On,
+            }),
+            BackendEvent::Special(_) => return None,
         })
     }
 
@@ -291,7 +302,8 @@ impl<D: Device + HasDefaults + HardwareDevice> Translator<D> {
                 && (device.has_capability(DeviceCapability::Gesture) || device.supports_tapping()),
             touch: device.has_capability(DeviceCapability::Touch),
             pad: device.has_capability(DeviceCapability::TabletPad),
-            switch: device.has_capability(DeviceCapability::Switch),
+            lid: device.has_switch(Switch::Lid),
+            tablet_mode: device.has_switch(Switch::TabletMode),
             tablet: tablet.then(|| TabletInfo {
                 display: device.is_display(),
                 syspath: device.syspath(),
@@ -343,15 +355,16 @@ mod tests {
         GesturePinchUpdateEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent,
         GestureSwipeUpdateEvent, InputBackend, InputEvent as BackendEvent, InputTime, KeyState,
         KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent,
-        PointerMotionAbsoluteEvent, PointerMotionEvent, ProximityState, TabletToolAxisEvent,
-        TabletToolButtonEvent, TabletToolCapabilities, TabletToolDescriptor, TabletToolEvent,
-        TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState, TabletToolType,
-        UnusedEvent,
+        PointerMotionAbsoluteEvent, PointerMotionEvent, ProximityState, Switch as BackendSwitch,
+        SwitchState, SwitchToggleEvent, TabletToolAxisEvent, TabletToolButtonEvent,
+        TabletToolCapabilities, TabletToolDescriptor, TabletToolEvent, TabletToolProximityEvent,
+        TabletToolTipEvent, TabletToolTipState, TabletToolType, UnusedEvent,
     };
 
     use super::{AbsoluteSpace, SeatButtonCount, Translator};
     use crate::backend::tty::input::configure::touchpad_defaults;
     use crate::input::device::{Calibration, DeviceSettings};
+    use crate::input::switch::{Switch, SwitchTurned};
     use crate::input::tablet::{TabletInfo, ToolAction, ToolAxes, ToolEvent};
     use crate::input::{
         AxisFrame, AxisSource, DeviceId, DeviceInfo, GestureEvent, InputEvent, Integration,
@@ -373,6 +386,7 @@ mod tests {
         Gesture,
         Tap,
         TabletTool,
+        Lid,
     }
 
     impl super::HasDefaults for FakeDevice {
@@ -402,6 +416,10 @@ mod tests {
 
         fn is_display(&self) -> bool {
             false
+        }
+
+        fn has_switch(&self, switch: Switch) -> bool {
+            switch == Switch::Lid && self.capabilities.contains(&FakeCapability::Lid)
         }
     }
 
@@ -461,6 +479,13 @@ mod tests {
         FakeDevice {
             name: "a tablet",
             capabilities: vec![FakeCapability::TabletTool],
+        }
+    }
+
+    fn lid() -> FakeDevice {
+        FakeDevice {
+            name: "a lid",
+            capabilities: vec![FakeCapability::Lid],
         }
     }
 
@@ -834,6 +859,33 @@ mod tests {
     impl GesturePinchEndEvent<Fake> for FakeEnd {}
     impl GestureHoldEndEvent<Fake> for FakeEnd {}
 
+    /// A switch of [`lid`]'s, turned.
+    #[derive(Debug)]
+    struct FakeToggle {
+        switch: Option<BackendSwitch>,
+        state: SwitchState,
+    }
+
+    impl Event<Fake> for FakeToggle {
+        fn time(&self) -> InputTime {
+            InputTime::from_micros(TIME_US)
+        }
+
+        fn device(&self) -> FakeDevice {
+            lid()
+        }
+    }
+
+    impl SwitchToggleEvent<Fake> for FakeToggle {
+        fn switch(&self) -> Option<BackendSwitch> {
+            self.switch
+        }
+
+        fn state(&self) -> SwitchState {
+            self.state
+        }
+    }
+
     impl InputBackend for Fake {
         type Device = FakeDevice;
         type KeyboardKeyEvent = FakeKey;
@@ -858,7 +910,7 @@ mod tests {
         type TabletToolProximityEvent = FakeTool;
         type TabletToolTipEvent = FakeTool;
         type TabletToolButtonEvent = FakeTool;
-        type SwitchToggleEvent = UnusedEvent;
+        type SwitchToggleEvent = FakeToggle;
         type SpecialEvent = ();
     }
 
@@ -1264,6 +1316,37 @@ mod tests {
             let (_, defaults) = translator.device_mut(info.id).unwrap();
             assert_eq!(defaults.tap.is_some(), expected);
         }
+    }
+
+    #[test]
+    fn a_switch_turned_names_its_device() {
+        let toggled = |switch, state| BackendEvent::<Fake>::SwitchToggle {
+            event: FakeToggle { switch, state },
+        };
+        let mut translator = Translator::default();
+        translator.added(keyboard());
+        let info = translator.added(lid());
+        assert_eq!(info.switches().collect::<Vec<_>>(), [Switch::Lid]);
+        for (switch, state, turned) in [
+            (BackendSwitch::Lid, SwitchState::On, (Switch::Lid, true)),
+            (BackendSwitch::Lid, SwitchState::Off, (Switch::Lid, false)),
+            (
+                BackendSwitch::TabletMode,
+                SwitchState::On,
+                (Switch::TabletMode, true),
+            ),
+        ] {
+            assert_eq!(
+                translator.translate(toggled(Some(switch), state), None),
+                Some(InputEvent::Switch(SwitchTurned {
+                    device: info.id,
+                    switch: turned.0,
+                    on: turned.1,
+                }))
+            );
+        }
+        let unknown = toggled(None, SwitchState::On);
+        assert_eq!(translator.translate(unknown, None), None);
     }
 
     /// What every device of the fake backend says.

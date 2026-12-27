@@ -644,6 +644,7 @@ fn dispatch(state: &mut State, event: InputEvent, origin: Origin) {
             tablet::unplugged(state, id);
             tracing::info!(id = id.0, "input device removed");
         }
+        InputEvent::Switch(turned) => tracing::info!(?turned, "a laptop's switch"),
     }
 }
 

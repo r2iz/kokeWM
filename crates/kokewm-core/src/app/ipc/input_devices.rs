@@ -24,7 +24,11 @@ pub(super) fn input_devices(target: &mut impl IpcTarget) -> reply::InputDevices 
 }
 
 fn device(state: &State, report: DeviceReport) -> reply::InputDevice {
-    let DeviceReport { info, settings } = report;
+    let DeviceReport {
+        info,
+        settings,
+        switches,
+    } = report;
     let tablet = state.tablet_report(info.id);
     let mut settings: Vec<_> = settings
         .into_iter()
@@ -55,6 +59,12 @@ fn device(state: &State, report: DeviceReport) -> reply::InputDevice {
             .map(|(place, _)| place)
             .collect(),
         settings,
+        switches: (switches.into_iter())
+            .map(|(switch, on)| reply::InputSwitch {
+                name: switch.word().into(),
+                on,
+            })
+            .collect(),
         mapping: tablet.map(|tablet| reply::InputMapping {
             output: tablet.output,
             reason: tablet.why.into(),
@@ -70,7 +80,7 @@ fn kinds(info: &DeviceInfo) -> impl Iterator<Item = &'static str> {
         ("keyboard", info.is(DeviceKind::Keyboard)),
         ("touch", info.touch),
         ("tablet-pad", info.pad),
-        ("switch", info.switch),
+        ("switch", info.lid || info.tablet_mode),
     ]
     .into_iter()
     .filter_map(|(kind, is)| is.then_some(kind))

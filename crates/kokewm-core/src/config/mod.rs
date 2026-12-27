@@ -603,12 +603,16 @@ pub(crate) struct OutputsConfig {
     /// DP-2's HDR above 60 Hz at a lower depth, which its TEST_ONLY lets through (DSC, M5).
     #[garde(range(min = 1.0, max = 1000.0))]
     pub(crate) hdr_max_refresh_hz: f64,
+    /// Turn the laptop's own panel off while its lid is closed and another output shows the
+    /// desktop.
+    pub(crate) panel_off_when_lid_closed: bool,
 }
 
 impl Default for OutputsConfig {
     fn default() -> Self {
         Self {
             hdr_max_refresh_hz: 60.0,
+            panel_off_when_lid_closed: false,
         }
     }
 }

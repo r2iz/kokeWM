@@ -2,12 +2,15 @@
 //! What the backend tells of its input devices, for `kokectl input-devices` (ADR-049).
 
 use crate::input::DeviceInfo;
+use crate::input::switch::Switch;
 
 /// An input device, and the settings the backend asked it to take.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DeviceReport {
     pub(crate) info: DeviceInfo,
     pub(crate) settings: Vec<SettingReport>,
+    /// Its switches, and whether each is on.
+    pub(crate) switches: Vec<(Switch, bool)>,
 }
 
 /// One setting, in the words of `config.toml`.

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -10,13 +11,14 @@ use crate::app::power::PowerAsk;
 use crate::app::profiles::file::{ProfilesError, load};
 use crate::app::profiles::{OutputSettings, Overrides, Profiles};
 use crate::output::configure::{
-    ColorOverrides, DesiredColor, DesiredOutput, Head, HeadId, HeadIdentity, Mode, Power,
+    ColorOverrides, DesiredColor, DesiredOutput, Head, HeadId, HeadIdentity, Mode, Power, Shows,
 };
 use crate::output::vrr::VrrMode;
 
 const DP2: HeadId = HeadId(1);
 const DP4: HeadId = HeadId(2);
 const DP5: HeadId = HeadId(3);
+const EDP1: HeadId = HeadId(4);
 
 /// A directory under the workspace's `target/` (never the user's configuration).
 fn scratch() -> tempfile::TempDir {
@@ -1144,4 +1146,104 @@ fn the_monitors_asleep_are_found_wherever_they_are() {
     assert_eq!(found(&resumed), []);
     assert_eq!(power_of(&resumed, DP2), Power::On);
     assert_eq!(power_of(&resumed, DP4), Power::Off, "the timeout's");
+}
+
+/// A laptop's panel and [`heads`].
+fn laptop() -> Vec<Head> {
+    let panel = head(EDP1, identity("", "", "eDP-1"), 1920, 1200);
+    std::iter::once(panel).chain(heads()).collect()
+}
+
+/// The heads of `heads` that `wishes` want on.
+fn on(wishes: &OutputWishes, heads: &[Head]) -> Vec<HeadId> {
+    let desired = wishes.desired(heads);
+    (heads.iter().map(|head| head.id))
+        .filter(|&id| desired.get(id).is_some_and(|output| output.enabled))
+        .collect()
+}
+
+fn disabled() -> OutputSettings {
+    OutputSettings {
+        enabled: Some(false),
+        ..OutputSettings::default()
+    }
+}
+
+#[test]
+fn a_closed_lid_turns_the_panel_off_while_another_monitor_shows_the_desktop() {
+    let mut wishes = OutputWishes::default();
+    let heads = laptop();
+    assert_eq!(on(&wishes, &heads), [EDP1, DP2, DP4]);
+    assert!(wishes.covered(&heads).is_empty());
+
+    assert!(wishes.cover_panels(true));
+    assert!(!wishes.cover_panels(true), "it was");
+    assert_eq!(on(&wishes, &heads), [DP2, DP4]);
+    assert_eq!(wishes.covered(&heads), BTreeSet::from([EDP1]));
+    assert_eq!(
+        wanted(&wishes, &heads, DP2).position,
+        Point::new(0, 0),
+        "the others are laid out without it"
+    );
+
+    assert_eq!(on(&wishes, &heads[..1]), [EDP1], "both monitors went");
+    assert!(wishes.covered(&heads[..1]).is_empty());
+    assert_eq!(on(&wishes, &heads[..2]), [DP2], "one came back");
+
+    assert!(wishes.cover_panels(false));
+    assert_eq!(on(&wishes, &heads), [EDP1, DP2, DP4]);
+}
+
+#[test]
+fn a_closed_lid_leaves_the_panel_on_if_no_other_monitor_would_show_the_desktop() {
+    let heads = &laptop()[..2];
+    let dp2 = &heads[1].identity;
+    let mut wishes = OutputWishes::default();
+    wishes.cover_panels(true);
+
+    let off = wishes.changed(dp2, disabled());
+    assert_eq!(on(&off, heads), [EDP1], "the other is disabled");
+
+    let mut unlit = wishes.clone();
+    unlit.cannot_light(BTreeSet::from([DP2]));
+    assert_eq!(on(&unlit, heads), [EDP1, DP2], "it cannot be lit");
+
+    let asleep = wishes.powered(dp2, PowerAsk::IdleOff);
+    assert_eq!(on(&asleep, heads), [DP2], "off for a while only");
+}
+
+#[test]
+fn a_panel_turned_off_otherwise_stays_off_once_the_lid_opens() {
+    let heads = laptop();
+    let mut wishes = OutputWishes::default().changed(&heads[0].identity, disabled());
+    wishes.cover_panels(true);
+    assert_eq!(on(&wishes, &heads), [DP2, DP4]);
+    assert!(wishes.covered(&heads).is_empty(), "not for the lid");
+    wishes.cover_panels(false);
+    assert_eq!(on(&wishes, &heads), [DP2, DP4]);
+}
+
+#[test]
+fn a_mirror_of_the_panel_shows_the_desktop_under_a_closed_lid() {
+    let heads = &laptop()[..2];
+    let mut wishes =
+        OutputWishes::default().mirrored(&heads[1].identity, Some(&heads[0].identity), heads);
+    assert_eq!(wanted(&wishes, heads, DP2).shows, Shows::Mirror(EDP1));
+    wishes.cover_panels(true);
+    assert_eq!(on(&wishes, heads), [DP2]);
+    assert_eq!(wanted(&wishes, heads, DP2).shows, Shows::Desktop);
+}
+
+#[test]
+fn a_closed_lid_is_never_saved() {
+    let dir = scratch();
+    let mut wishes = started(dir.path());
+    let heads = laptop();
+    wishes.cover_panels(true);
+    wishes
+        .save(&heads[0].identity, &heads)
+        .expect("the panel's profile is saved");
+    let saved = load(dir.path()).expect("readable").expect("a file");
+    let again = OutputWishes::new(None, saved, Overrides::default());
+    assert_eq!(on(&again, &heads), [EDP1, DP2, DP4]);
 }

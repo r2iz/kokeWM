@@ -40,6 +40,9 @@ pub struct InputDevice {
     pub entries: Vec<usize>,
     /// What it is set to.
     pub settings: Vec<InputSetting>,
+    /// The switches of a laptop it has.
+    #[serde(default)]
+    pub switches: Vec<InputSwitch>,
     /// What it spans on the desktop, if it points at places.
     #[serde(default)]
     pub mapping: Option<InputMapping>,
@@ -55,6 +58,16 @@ pub struct InputSetting {
     /// Why the device did not take it.
     #[serde(default)]
     pub refused: Option<String>,
+}
+
+/// One switch of a laptop.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputSwitch {
+    /// `lid` (on while it is closed) or `tablet-mode` (on while the laptop is folded to a
+    /// tablet). Later versions may have more.
+    pub name: String,
+    /// Whether it is on: the lid is closed, or the laptop is used as a tablet.
+    pub on: bool,
 }
 
 /// What a device spans on the desktop, and why.
@@ -98,6 +111,10 @@ mod tests {
                     value: "true".into(),
                     refused: Some("the device does not support it".into()),
                 }],
+                switches: vec![InputSwitch {
+                    name: "lid".into(),
+                    on: true,
+                }],
                 mapping: Some(InputMapping {
                     output: Some("DP-2".into()),
                     reason: "configured".into(),
@@ -119,6 +136,7 @@ mod tests {
                     "value": "true",
                     "refused": "the device does not support it",
                 }],
+                "switches": [{ "name": "lid", "on": true }],
                 "mapping": { "output": "DP-2", "reason": "configured" },
             }],
             "left_out": 0,

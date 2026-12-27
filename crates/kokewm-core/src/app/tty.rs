@@ -66,6 +66,7 @@ mod input;
 pub(crate) mod kms_order;
 mod late_events;
 mod leases;
+mod lid;
 mod mirror;
 pub(crate) mod outputs;
 mod power;
@@ -1795,6 +1796,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         // m6-plan 4.13), each answer followed by the heads it changed.
         crate::app::shell::heads::served::serve(self);
         self.follow_sdr_fallbacks();
+        self.follow_lid();
         self.follow_unlit_sources();
         self.tell_no_desktop();
         self.follow_auto_hdr();

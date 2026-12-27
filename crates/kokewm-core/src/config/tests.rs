@@ -535,6 +535,17 @@ fn the_hdr_refresh_limit_is_read_from_outputs() {
 }
 
 #[test]
+fn a_closed_lid_leaves_the_panel_on_unless_asked() {
+    let lid = |text| parse(text).map(|c| c.outputs.panel_off_when_lid_closed);
+    assert_eq!(lid(""), Ok(false));
+    assert_eq!(lid("[outputs]\npanel_off_when_lid_closed = true"), Ok(true));
+    assert_eq!(
+        problem_paths("[outputs]\npanel_off_when_lid_closed = \"yes\""),
+        BTreeSet::from(["outputs.panel_off_when_lid_closed".to_owned()])
+    );
+}
+
+#[test]
 fn integers_may_be_given_for_the_pointer_speed() {
     let c = parse("[input.pointer]\naccel_speed = 1").expect("an integer speed");
     assert_eq!(c.input.pointer.accel_speed, Some(1.0));

@@ -9,6 +9,7 @@ use smithay::reexports::input as libinput;
 use smithay::reexports::udev;
 
 use crate::input::Integration;
+use crate::input::switch::Switch;
 
 /// A device that knows its hardware.
 pub(super) trait HardwareDevice {
@@ -17,6 +18,7 @@ pub(super) trait HardwareDevice {
     fn integration(&self) -> Integration;
     /// Whether what touches it touches the picture on it.
     fn is_display(&self) -> bool;
+    fn has_switch(&self, switch: Switch) -> bool;
 }
 
 impl HardwareDevice for libinput::Device {
@@ -45,6 +47,13 @@ impl HardwareDevice for libinput::Device {
         self.syspath()
             .and_then(|event| properties(&event))
             .is_some_and(|properties| is_direct(&properties))
+    }
+
+    fn has_switch(&self, switch: Switch) -> bool {
+        self.switch_has_switch(match switch {
+            Switch::Lid => libinput::event::switch::Switch::Lid,
+            Switch::TabletMode => libinput::event::switch::Switch::TabletMode,
+        }) == Ok(true)
     }
 }
 

@@ -347,6 +347,8 @@ pub(crate) struct Overrides {
     mirrors: BTreeMap<HeadIdentity, MirrorWish>,
     /// The heads that could not be lit, which nothing mirrors.
     unlit: BTreeSet<HeadId>,
+    /// The heads under a closed lid, off whatever else is wanted of them.
+    covered: BTreeSet<HeadId>,
 }
 
 impl Overrides {
@@ -478,7 +480,7 @@ pub(crate) fn resolve(heads: &[Head], saved: &Profiles, runtime: &Overrides) -> 
             DesiredColor::Sdr
         };
         let output = DesiredOutput {
-            enabled: settings.enabled.unwrap_or(true),
+            enabled: settings.enabled.unwrap_or(true) && !runtime.covered.contains(&head.id),
             mode,
             position: settings.position.unwrap_or(Point::new(0, 0)),
             scale: settings.scale.unwrap_or(Scale120::ONE),
@@ -533,7 +535,9 @@ fn mirror_candidates<'a>(
             mirror::Candidate {
                 head: head.id,
                 identity,
-                enabled: settings.enabled.unwrap_or(true) && !runtime.unlit.contains(&head.id),
+                enabled: settings.enabled.unwrap_or(true)
+                    && !runtime.unlit.contains(&head.id)
+                    && !runtime.covered.contains(&head.id),
                 mirror: runtime.mirror(identity).cloned().or(profile.wish),
                 alone: runtime.mirror(identity).is_some() || saved.is_for_one(identity),
                 fallback: profile.fallback.unwrap_or_default(),

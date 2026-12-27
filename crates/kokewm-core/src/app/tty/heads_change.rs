@@ -248,11 +248,16 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         {
             return Err(HeadsChangeRefusal::AllOff);
         }
+        let covered = wishes.covered(heads);
         let mut asks = Vec::with_capacity(heads.len());
         for (identity, wanted) in &change.heads {
             let Some(head) = heads.iter().find(|head| head.identity == *identity) else {
                 return Err(HeadsChangeRefusal::Heads);
             };
+            // Off as the client is told it is: it stays wanted for when the lid opens.
+            if *wanted == HeadWanted::Disabled && covered.contains(&head.id) {
+                continue;
+            }
             let hdr = desired
                 .get(head.id)
                 .is_some_and(|o| matches!(o.color, DesiredColor::Hdr(_)));

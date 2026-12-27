@@ -56,6 +56,9 @@ pub(crate) struct OutputWishes {
     holds: BTreeMap<HeadIdentity, PowerHold>,
     /// The heads wanted on that could not be lit: there is nothing on them to mirror.
     unlit: BTreeSet<HeadId>,
+    /// A closed lid covers the laptop's panels, which go off if another head shows the
+    /// desktop. Never saved.
+    covers_panels: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -76,6 +79,7 @@ impl OutputWishes {
             automatic: BTreeMap::new(),
             holds: BTreeMap::new(),
             unlit: BTreeSet::new(),
+            covers_panels: false,
         }
     }
 
@@ -85,6 +89,43 @@ impl OutputWishes {
         let changed = self.unlit != unlit;
         self.unlit = unlit;
         changed
+    }
+
+    /// Whether a closed lid `covers` the laptop's panels from now on. Whether that changed.
+    pub(crate) fn cover_panels(&mut self, covers: bool) -> bool {
+        std::mem::replace(&mut self.covers_panels, covers) != covers
+    }
+
+    /// The heads of `heads` that are off only for the closed lid.
+    pub(crate) fn covered(&self, heads: &[Head]) -> BTreeSet<HeadId> {
+        let covered = self.without_panels(heads, &self.overrides());
+        let Some(covered) = covered else {
+            return BTreeSet::new();
+        };
+        let open = resolve(heads, &self.saved, &self.overrides());
+        let is_on = |desired: &DesiredOutputs, id| desired.get(id).is_some_and(|o| o.enabled);
+        (heads.iter().map(|head| head.id))
+            .filter(|&id| is_on(&open, id) && !is_on(&covered, id))
+            .collect()
+    }
+
+    /// What is wanted of `heads` with the laptop's panels off for its closed lid; `None` with
+    /// the lid open, and if no other head would show the desktop then.
+    fn without_panels(&self, heads: &[Head], overrides: &Overrides) -> Option<DesiredOutputs> {
+        if !self.covers_panels {
+            return None;
+        }
+        let panels = heads.iter().filter(|head| head.identity.is_built_in());
+        let covered = Overrides {
+            covered: panels.map(|head| head.id).collect(),
+            ..overrides.clone()
+        };
+        let desired = resolve(heads, &self.saved, &covered);
+        let shows_desktop = heads.iter().any(|head| {
+            let output = desired.get(head.id);
+            output.is_some_and(DesiredOutput::is_laid_out) && !self.unlit.contains(&head.id)
+        });
+        shows_desktop.then_some(desired)
     }
 
     /// What the app wants of `heads` ([`resolve`]), those of the monitors a reason holds off
@@ -103,7 +144,9 @@ impl OutputWishes {
                 );
             }
         }
-        let mut desired = resolve(heads, &self.saved, &overrides);
+        let mut desired = self
+            .without_panels(heads, &overrides)
+            .unwrap_or_else(|| resolve(heads, &self.saved, &overrides));
         for head in heads {
             if let Some(&output) = desired.get(head.id) {
                 let power = self.hold(&head.identity).power();

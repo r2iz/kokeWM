@@ -3659,6 +3659,7 @@ mod tests {
     #[test]
     fn input_devices_tells_what_each_is_set_to_and_what_a_tablet_spans() {
         use crate::app::input::report::{DeviceReport, SettingReport};
+        use crate::input::switch::Switch;
         use crate::input::tablet::TabletInfo;
         use crate::input::{DeviceId, DeviceInfo, InputEvent, Integration};
 
@@ -3686,6 +3687,10 @@ mod tests {
             tablet: Some(TabletInfo::default()),
             ..DeviceInfo::new(DeviceId(2), "a tablet")
         };
+        let lid = DeviceInfo {
+            lid: true,
+            ..DeviceInfo::new(DeviceId(3), "a lid")
+        };
         (target.fixture).inject(InputEvent::DeviceAdded(tablet.clone()));
         let refused = Some("the device does not support it".to_owned());
         target.devices = vec![
@@ -3696,10 +3701,17 @@ mod tests {
                     value: "true".into(),
                     refused: refused.clone(),
                 }],
+                switches: Vec::new(),
             },
             DeviceReport {
                 info: tablet,
                 settings: Vec::new(),
+                switches: Vec::new(),
+            },
+            DeviceReport {
+                info: lid,
+                settings: Vec::new(),
+                switches: vec![(Switch::Lid, true)],
             },
         ];
         let devices = list(&mut target);
@@ -3721,6 +3733,12 @@ mod tests {
         );
         assert_eq!(devices[1].kinds, ["tablet"]);
         assert_eq!(devices[1].entries, [1]);
+        assert_eq!(devices[2].kinds, ["switch"]);
+        let closed = reply::InputSwitch {
+            name: "lid".into(),
+            on: true,
+        };
+        assert_eq!(devices[2].switches, [closed]);
         let mapping = |output: Option<&str>, reason: &str| {
             Some(reply::InputMapping {
                 output: output.map(Into::into),

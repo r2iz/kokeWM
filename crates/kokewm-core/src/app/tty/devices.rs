@@ -10,6 +10,7 @@ use crate::backend::tty::input::LibinputSeat;
 use crate::backend::tty::input::configure::{Outcome, SettingError};
 use crate::config::InputConfig;
 use crate::input::device::DeviceSettings;
+use crate::input::switch::{Switch, SwitchTurned};
 use crate::input::{DeviceId, DeviceInfo};
 
 /// What sets the devices: libinput's seat, or a test's fake.
@@ -29,6 +30,8 @@ struct Set {
     info: DeviceInfo,
     settings: DeviceSettings,
     outcomes: Vec<Outcome>,
+    /// Its switches that are on.
+    on: Vec<Switch>,
 }
 
 impl Set {
@@ -39,6 +42,7 @@ impl Set {
             info,
             settings,
             outcomes,
+            on: Vec::new(),
         }
     }
 }
@@ -69,6 +73,21 @@ impl Devices {
         self.set.remove(&id);
     }
 
+    /// Keeps that a switch was turned.
+    pub(super) fn turned(&mut self, turned: SwitchTurned) {
+        if let Some(set) = self.set.get_mut(&turned.device) {
+            set.on.retain(|switch| *switch != turned.switch);
+            if turned.on {
+                set.on.push(turned.switch);
+            }
+        }
+    }
+
+    /// Whether `switch` of any device is on.
+    pub(super) fn is_on(&self, switch: Switch) -> bool {
+        self.set.values().any(|set| set.on.contains(&switch))
+    }
+
     /// Sets the devices again for which `config` says something else than before. While
     /// something `touches` one, none is: a stroke would jump.
     pub(super) fn follow(
@@ -87,7 +106,11 @@ impl Devices {
         for set in self.set.values_mut() {
             let settings = config.device_settings(&set.info);
             if settings != set.settings {
-                *set = Set::new(set.info.clone(), settings, seat);
+                let on = std::mem::take(&mut set.on);
+                *set = Set {
+                    on,
+                    ..Set::new(set.info.clone(), settings, seat)
+                };
             }
         }
     }
@@ -106,6 +129,9 @@ impl Devices {
                         value: setting.value(),
                         refused: taken.err().map(|e| e.to_string()),
                     })
+                    .collect(),
+                switches: (set.info.switches())
+                    .map(|switch| (switch, set.on.contains(&switch)))
                     .collect(),
             })
             .collect()
@@ -134,6 +160,7 @@ mod tests {
     use crate::backend::tty::input::configure::{Outcome, Setting, SettingError};
     use crate::config::{Config, InputConfig, parse};
     use crate::input::device::DeviceSettings;
+    use crate::input::switch::{Switch, SwitchTurned};
     use crate::input::{DeviceId, DeviceInfo};
 
     /// A seat whose devices take a speed, but refuse natural scrolling.
@@ -197,6 +224,41 @@ mod tests {
 
         devices.follow(&Config::default().input, false, Some(&mut seat));
         assert_eq!(seat.speeds(), [(3, Some(0.0))], "the entry is gone");
+    }
+
+    #[test]
+    fn a_switch_is_on_until_it_is_turned_off_or_its_device_goes() {
+        let turned = |on| SwitchTurned {
+            device: DeviceId(1),
+            switch: Switch::Lid,
+            on,
+        };
+        let lid = DeviceInfo {
+            lid: true,
+            ..mouse(1, "one")
+        };
+        let mut seat = FakeSeat::default();
+        let mut devices = Devices::new(Config::default().input);
+        devices.added(&lid, &mut seat);
+        assert!(!devices.is_on(Switch::Lid), "open unless it says so");
+        assert_eq!(devices.reports()[0].switches, [(Switch::Lid, false)]);
+
+        devices.turned(turned(true));
+        devices.turned(turned(true));
+        assert!(devices.is_on(Switch::Lid));
+        assert!(!devices.is_on(Switch::TabletMode));
+        assert_eq!(devices.reports()[0].switches, [(Switch::Lid, true)]);
+        devices.follow(&input(FOR_ONE), false, Some(&mut seat));
+        assert!(devices.is_on(Switch::Lid), "whatever the settings");
+
+        devices.turned(turned(false));
+        assert!(!devices.is_on(Switch::Lid));
+
+        devices.turned(turned(true));
+        devices.removed(DeviceId(1));
+        assert!(!devices.is_on(Switch::Lid));
+        devices.turned(turned(true));
+        assert!(!devices.is_on(Switch::Lid), "of a device that went");
     }
 
     /// A reload before the seat is attached is what its devices are set by.

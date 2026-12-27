@@ -275,8 +275,11 @@
 ## The fastest refresh an output is driven at in HDR (1 to 1000 Hz). HDR asked of an output
 ## in a faster mode drives it in the fastest refresh of the same size this allows, and SDR
 ## takes its own mode back (kokectl output NAME hdr on|off|toggle).
+## panel_off_when_lid_closed: a laptop's own panel is off while its lid is closed and another
+## output shows the desktop. Whether the laptop sleeps is logind's to say (HandleLidSwitch).
 #[outputs]
 #hdr_max_refresh_hz = 60.0
+#panel_off_when_lid_closed = false
 
 ## Client buffers shown as they are by the display planes, without kokeWM drawing them
 ## (SDR outputs only). direct: a fullscreen window's buffer may be scanned out on the primary

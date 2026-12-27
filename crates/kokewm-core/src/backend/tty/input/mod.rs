@@ -20,6 +20,7 @@ use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface}
 use smithay::backend::session::Session as _;
 use smithay::backend::session::libseat::LibSeatSession;
 use smithay::reexports::input::event::pointer::PointerButtonEvent;
+use smithay::reexports::input::event::switch::SwitchEvent;
 use smithay::reexports::input::event::{DeviceEvent, EventTrait as _};
 use smithay::reexports::input::{Device, Event, Libinput};
 
@@ -83,8 +84,8 @@ impl LibinputSeat {
             .unwrap_or_default()
     }
 
-    /// The devices that came and went as libinput was started, suspended or resumed: to be
-    /// taken right after. libinput does not tell the loop of them, so that Smithay's source
+    /// The devices that came and went as libinput was started, suspended or resumed, and the
+    /// switches that are on (a closed lid): to be taken right after. libinput does not tell the loop of them, so that Smithay's source
     /// would hand them over with the next input only. What a suspended device lets go of is
     /// left out: the app released it all.
     pub(crate) fn take_device_changes(&mut self) -> Vec<BackendEvent<LibinputInputBackend>> {
@@ -97,6 +98,9 @@ impl LibinputSeat {
                 Event::Device(DeviceEvent::Removed(event)) => Some(BackendEvent::DeviceRemoved {
                     device: event.device(),
                 }),
+                Event::Switch(SwitchEvent::Toggle(event)) => {
+                    Some(BackendEvent::SwitchToggle { event })
+                }
                 _ => None,
             })
             .collect()

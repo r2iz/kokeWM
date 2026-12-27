@@ -32,6 +32,7 @@ pub(crate) mod own_keymap;
 pub(crate) mod own_screen;
 pub(crate) mod repeat;
 pub(crate) mod shortcut_keys;
+pub(crate) mod switch;
 pub(crate) mod table;
 pub(crate) mod tablet;
 
@@ -196,6 +197,8 @@ pub(crate) enum InputEvent {
     PointerLeft,
     DeviceAdded(DeviceInfo),
     DeviceRemoved(DeviceId),
+    /// The lid of a laptop closed, say. The backend keeps the switches.
+    Switch(switch::SwitchTurned),
 }
 
 /// One key as the keyboard filter sees it, after xkb took it into account.

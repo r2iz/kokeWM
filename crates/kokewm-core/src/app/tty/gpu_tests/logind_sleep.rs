@@ -75,7 +75,7 @@ impl Session {
     }
 
     /// The driven heads that are on, and whose output, if they show one, clients see lit.
-    fn heads_on(&self) -> Vec<HeadId> {
+    pub(super) fn heads_on(&self) -> Vec<HeadId> {
         let outputs = &self.app.runtime.state().outputs;
         let on = self.app.heads.iter().filter(|(_, h)| {
             let seen = outputs.get(h.id).is_none_or(|o| o.lit && o.powered);

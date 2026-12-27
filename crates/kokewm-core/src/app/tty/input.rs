@@ -38,6 +38,7 @@ use crate::backend::tty::input::translate::AbsoluteSpace;
 use crate::backend::tty::kms::KmsSession;
 use crate::backend::tty::seat::VtSwitch;
 use crate::config::InputConfig;
+use crate::input::switch::Switch;
 use crate::input::{InputEvent, OutputId};
 use crate::output::drm::ScanoutChain;
 
@@ -49,7 +50,7 @@ pub(super) struct TtyInput<A> {
     /// Wakes the loop for the input's next deadline (a held binding's repeat).
     timer: DeadlineTimer<A>,
     /// The seat's devices, as they are set.
-    devices: Devices,
+    pub(super) devices: Devices,
 }
 
 impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: VtSwitch + 'static>
@@ -63,6 +64,12 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             timer: DeadlineTimer::new(handle.clone(), TtyApp::on_input_timer),
             devices: Devices::new(config),
         }
+    }
+}
+
+impl<A> TtyInput<A> {
+    pub(super) fn is_lid_closed(&self) -> bool {
+        self.devices.is_on(Switch::Lid)
     }
 }
 
@@ -97,6 +104,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         match &event {
             InputEvent::DeviceAdded(info) => self.input.devices.added(info, seat),
             InputEvent::DeviceRemoved(id) => self.input.devices.removed(*id),
+            InputEvent::Switch(turned) => self.input.devices.turned(*turned),
             _ => {}
         }
         self.on_input(event);

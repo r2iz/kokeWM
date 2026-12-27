@@ -168,7 +168,9 @@ pub(super) fn intercept(state: &mut State, event: &InputEvent, origin: Origin) -
             state.end_capture(CaptureEnd::Interrupted);
             return false;
         }
-        InputEvent::DeviceAdded(_) | InputEvent::DeviceRemoved(_) => return false,
+        InputEvent::DeviceAdded(_) | InputEvent::DeviceRemoved(_) | InputEvent::Switch(_) => {
+            return false;
+        }
         _ => {}
     }
     true

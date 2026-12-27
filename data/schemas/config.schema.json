@@ -1204,6 +1204,11 @@
           "default": 60.0,
           "maximum": 1000.0,
           "minimum": 1.0
+        },
+        "panel_off_when_lid_closed": {
+          "description": "Turn the laptop's own panel off while its lid is closed and another output shows the\ndesktop.",
+          "type": "boolean",
+          "default": false
         }
       },
       "additionalProperties": false

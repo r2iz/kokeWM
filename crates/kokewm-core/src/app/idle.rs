@@ -345,7 +345,8 @@ fn is_activity(event: &InputEvent) -> bool {
         | InputEvent::PointerReset
         | InputEvent::PointerLeft
         | InputEvent::DeviceAdded(_)
-        | InputEvent::DeviceRemoved(_) => false,
+        | InputEvent::DeviceRemoved(_)
+        | InputEvent::Switch(_) => false,
     }
 }
 
