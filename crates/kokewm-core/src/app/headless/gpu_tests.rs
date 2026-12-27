@@ -45,6 +45,7 @@ mod overlays;
 mod shader_losses;
 mod shares;
 mod shots;
+mod sky_losses;
 mod small_protocols;
 mod starts;
 mod text_shadows;
