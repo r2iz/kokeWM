@@ -388,8 +388,7 @@ impl<G> Fx<G> {
         self.ghosts.len()
     }
 
-    /// The images of the ghosts that have one (tests only).
-    #[cfg(all(test, feature = "gpu-tests"))]
+    /// The images of the ghosts that have one.
     pub(crate) fn ghost_images(&self) -> impl Iterator<Item = &G> {
         self.ghosts.iter().filter_map(|g| g.image.as_ref())
     }

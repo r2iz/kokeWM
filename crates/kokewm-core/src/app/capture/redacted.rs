@@ -16,7 +16,8 @@
 //! place: neither its pixels nor the blurs it kept show what they did.
 //!
 //! Captures whose scene could not be drawn wait for [`TRY_AGAIN`] ([`RedactedWaits`]): what
-//! refused it (no memory for a scene, say) seldom goes with the next frame.
+//! refused it (no memory for a scene, say) seldom goes with the next frame. A cast's own
+//! deadline does not wake the outputs meanwhile. New rules end the wait.
 //!
 //! A decoration's live shader fill draws nothing here (its fallback, as on an overview's card):
 //! it writes what lies under it into a texture that the display's scene draws too.
@@ -32,6 +33,7 @@ use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::utils::Buffer;
 
 use super::offscreen::{OffscreenWork, render_error};
+use super::{Paced, SourceKey};
 use crate::app::State;
 use crate::app::census_keys::CAPTURE_REDACTED_SCENES;
 use crate::app::effects::{SceneGlasses as _, out_of_blur_images};
@@ -105,6 +107,11 @@ impl RedactedWaits {
         first
     }
 
+    /// What is hidden changed: whatever failed may do now.
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+
     /// The captures `of` were drawn.
     fn drawn(&mut self, of: (OutputId, Audience)) {
         self.0.retain(|failing| failing.of != of);
@@ -147,6 +154,16 @@ impl State {
     /// When captures that wait since a draw that failed are next drawn.
     pub(in crate::app) fn redacted_captures_deadline(&self) -> Option<MonoTime> {
         self.capture.redacted_waits.deadline()
+    }
+
+    /// Whether the paced sinks of `key` wait, an output's, since a draw that failed.
+    pub(in crate::app) fn shares_wait(&self, key: Paced) -> bool {
+        match key {
+            Paced::Frames(SourceKey::Output(id)) => {
+                self.capture.redacted_waits.wait((id, Audience::Share))
+            }
+            Paced::Frames(SourceKey::Toplevel(_)) | Paced::Cursor(_) | Paced::Nothing => false,
+        }
     }
 
     /// The captures whose wait is over at `now` are drawn with their outputs' next frames.

@@ -265,21 +265,29 @@ fn a_hidden_panel_and_its_popups_are_black() {
     assert_eq!(black.len(), 2, "the panel and its popup: {black:?}");
 }
 
+impl Hiding {
+    /// Maps a window of [`SECRET`], and drags an icon out of it to a place of its own.
+    fn drags_a_secret(&mut self, app: &mut TestClient) -> ClientToplevel {
+        app.create_data_device().expect("a data device");
+        let secret = self.window(app, SECRET);
+        self.fixture.pointer_at(10.0, 10.0);
+        self.fixture.button(BTN_LEFT, true);
+        self.fixture.roundtrip(app).expect("a roundtrip");
+        app.start_drag(secret, "text/plain", b"secret", true)
+            .expect("a drag");
+        self.fixture.roundtrip(app).expect("a roundtrip");
+        self.fixture.pointer_at(600.0, 400.0);
+        self.fixture.roundtrip(app).expect("a roundtrip");
+        secret
+    }
+}
+
 /// The icon of a drag that began on a hidden window is black, wherever it goes.
 #[test]
 fn the_icon_dragged_out_of_a_hidden_window_is_black() {
     let mut h = Hiding::new(HIDE_SECRET);
     let mut app = h.fixture.connect().expect("a client");
-    app.create_data_device().expect("a data device");
-    let secret = h.window(&mut app, SECRET);
-    h.fixture.pointer_at(10.0, 10.0);
-    h.fixture.button(BTN_LEFT, true);
-    h.fixture.roundtrip(&mut app).expect("a roundtrip");
-    app.start_drag(secret, "text/plain", b"secret", true)
-        .expect("a drag");
-    h.fixture.roundtrip(&mut app).expect("a roundtrip");
-    h.fixture.pointer_at(600.0, 400.0);
-    h.fixture.roundtrip(&mut app).expect("a roundtrip");
+    h.drags_a_secret(&mut app);
 
     let mut grim = h.fixture.connect().expect("a client");
     let scene = h.captured(&mut grim);
@@ -288,6 +296,62 @@ fn the_icon_dragged_out_of_a_hidden_window_is_black() {
     assert_eq!(displayed.len(), 2, "the icon and the window");
     assert!(clients.is_empty(), "{clients:?}");
     assert_eq!(black, displayed);
+}
+
+/// A rule saved during a drag hides the icon with the window it came from: by the names the
+/// window had as the drag began, though it is gone by then.
+#[test]
+fn a_rule_added_during_a_drag_hides_its_icon() {
+    for closed in [false, true] {
+        let mut h = Hiding::new("");
+        let mut app = h.fixture.connect().expect("a client");
+        let secret = h.drags_a_secret(&mut app);
+        if closed {
+            app.destroy_toplevel(secret).expect("it goes");
+            h.fixture.roundtrip(&mut app).expect("a roundtrip");
+        }
+        let mut grim = h.fixture.connect().expect("a client");
+        assert!(h.captured(&mut grim).redacted.is_empty(), "nothing hides");
+
+        h.reload(HIDE_SECRET);
+        let scene = h.scene();
+        let (displayed, _) = h.displayed(&scene);
+        assert_eq!(displayed.len(), if closed { 1 } else { 2 }, "the icon too");
+        let (clients, black) = h.drawn(&scene, Audience::Share);
+        assert!(clients.is_empty(), "closed: {closed}: {clients:?}");
+        assert_eq!(black, displayed, "closed: {closed}");
+    }
+}
+
+/// The icon follows the names its window gets during the drag too.
+#[test]
+fn an_icon_is_hidden_as_its_window_is_renamed() {
+    let mut h = Hiding::new(HIDE_BANK);
+    let mut app = h.fixture.connect().expect("a client");
+    let toplevel = h.drags_a_secret(&mut app);
+    let mut grim = h.fixture.connect().expect("a client");
+    assert!(h.captured(&mut grim).redacted.is_empty(), "nothing hides");
+    h.says(&mut app, toplevel, "My Bank");
+    let scene = h.scene();
+    let (displayed, _) = h.displayed(&scene);
+    let (clients, black) = h.drawn(&scene, Audience::Share);
+    assert!(clients.is_empty(), "{clients:?}");
+    assert_eq!(black, displayed);
+}
+
+/// A rule taken back during a drag shows the window again, not the icon that was hidden as the
+/// drag began: it stays so to the drag's end.
+#[test]
+fn a_rule_taken_back_during_a_drag_leaves_its_icon_hidden() {
+    let mut h = Hiding::new(&[HIDE_SECRET, HIDE_BANK].concat());
+    let mut app = h.fixture.connect().expect("a client");
+    h.drags_a_secret(&mut app);
+    let mut grim = h.fixture.connect().expect("a client");
+    h.captured(&mut grim);
+    h.reload(HIDE_BANK);
+    let scene = h.scene();
+    let (clients, black) = h.drawn(&scene, Audience::Share);
+    assert_eq!((clients.len(), black.len()), (1, 1), "the window, the icon");
 }
 
 const HIDE_BANK: &str = "[[capture.hide]]\ntitle = \"*Bank*\"\n";
@@ -414,6 +478,31 @@ fn a_picture_of_former_contents_keeps_its_window_hidden() {
     assert!(h.hides(), "its card may be drawn anew later");
 }
 
+/// A window that says its title and draws over and over while an overview mode shows leaves one
+/// record of what hid it, however often: every output's every frame reads them.
+#[test]
+fn a_window_renamed_over_and_over_in_a_mode_is_recorded_once() {
+    use crate::app::overview::Mode;
+
+    let mut h = Hiding::new(HIDE_BANK);
+    let mut app = h.fixture.connect().expect("a client");
+    let toplevel = h.bank(&mut app);
+    let output = h.fixture.output_id();
+    (h.fixture.state_mut()).open_overview(Mode::Expo, output, None);
+    for second in 0..10_000 {
+        (app.set_title(toplevel, &format!("My Bank, {second} s"))).expect("a title");
+        app.rewrite(toplevel, [0, 0, 8, 8]).expect("a commit");
+        if second % 100 == 0 {
+            h.fixture.roundtrip(&mut app).expect("a roundtrip");
+        }
+    }
+    h.fixture.roundtrip(&mut app).expect("a roundtrip");
+    h.says(&mut app, toplevel, "News");
+    h.draws(&mut app, toplevel);
+    assert!(h.hides(), "until the mode closes");
+    assert_eq!(h.fixture.state().capture.pictured.len(), 1);
+}
+
 /// Captures whose scene could not be drawn wait a while before the next draw: neither they
 /// nor the output's frames go around at once.
 #[test]
@@ -533,6 +622,7 @@ fn thumbnail(key: ThumbnailKey, rest: Rect<f64, GlobalLogical>) -> SceneThumbnai
         rest,
         revision: 1,
         decodes: Vec::new(),
+        names: Vec::new(),
     }
 }
 

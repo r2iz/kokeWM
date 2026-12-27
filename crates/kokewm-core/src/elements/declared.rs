@@ -39,6 +39,7 @@ use super::scene::{
     SceneThumbnail, SceneWindow,
 };
 use super::withheld::blacked_out;
+use crate::capture::Names;
 
 /// What a declared overview mode draws on its output (O2): its nodes over its background.
 #[derive(Debug)]
@@ -141,6 +142,14 @@ impl NodePicture {
             Self::Layer(_) => None,
         }
     }
+
+    /// The names of what it shows.
+    pub(crate) fn names(&self) -> &[Rc<Names>] {
+        match self {
+            Self::Thumbnail(thumbnail) => &thumbnail.names,
+            Self::Layer(layer) => &layer.names,
+        }
+    }
 }
 
 /// A window's layer (raw, or decorated with its card's pieces) as a large card draws it: its
@@ -161,6 +170,8 @@ pub(crate) struct SceneCardLayer {
     pub(crate) revision: u64,
     /// The decodes of the surfaces it shows: what its adaptation is made from.
     pub(crate) decodes: Vec<SurfaceDecode>,
+    /// The names of what it shows ([`SceneThumbnail::names`]).
+    pub(crate) names: Vec<Rc<Names>>,
 }
 
 /// The elements of `declared` on `out` (whose namespace is `effects`), front to back: see

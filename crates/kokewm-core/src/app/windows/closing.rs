@@ -68,7 +68,7 @@ use crate::app::color::planned_colors;
 use crate::app::effects::Effect;
 use crate::app::policy::bridge;
 use crate::app::transitions::{self, AnimationCurve, AnimationEffect};
-use crate::capture::HideFrom;
+use crate::capture::PictureOf;
 use crate::elements::effect::Radii;
 use crate::elements::ghost::GhostGlass;
 use crate::elements::layer::ClientClip;
@@ -104,13 +104,14 @@ pub(crate) struct FxImage {
     /// corners, for an image of its surfaces as they are: a ghost drawn from it shows that
     /// box alone, through them (`None`: the image whole).
     pub(crate) clip: Option<ClientClip>,
-    /// From which captures a ghost of it is hidden: as what closed was.
-    pub(crate) hidden: Option<HideFrom>,
+    /// What it was taken of: which captures it is hidden from follows (`app::capture`'s
+    /// `hidden`).
+    pub(crate) of: Option<PictureOf>,
 }
 
 /// What a seed's snapshot is for.
 #[derive(Copy, Clone, Debug)]
-pub(crate) enum SeedFor {
+pub(crate) enum ImageFor {
     /// A ghost's image (a window that closed, a panel that unmapped).
     Ghost(GhostId),
     /// A crossfade's old contents: the part of the snapshot its window's geometry covered.
@@ -118,6 +119,13 @@ pub(crate) enum SeedFor {
         CrossfadeId,
         smithay::utils::Rectangle<f64, smithay::utils::Buffer>,
     ),
+}
+
+/// What a seed's snapshot is for, and what the seed was taken of.
+#[derive(Clone, Debug)]
+pub(crate) struct SeedFor {
+    pub(crate) image: ImageFor,
+    pub(crate) of: Option<PictureOf>,
 }
 
 /// A seed waiting for the renderer: what its snapshot is for (`W`), the decoration (of
@@ -186,9 +194,6 @@ pub(crate) struct Closing {
     context: Option<SeedContext>,
     seeds: Vec<WaitingSeed>,
     frozen: Vec<(GhostId, ClosingFreeze)>,
-    /// The ghosts of what the rules hid as it closed (ADR-045 decision 5), until their images
-    /// come.
-    hidden: Vec<(GhostId, HideFrom)>,
 }
 
 impl State {
@@ -280,8 +285,12 @@ impl State {
             return;
         }
         if let Some(ghost) = self.fx.close(id, start.frame, start.area, &choice, now) {
+            let what = SeedFor {
+                image: ImageFor::Ghost(ghost),
+                of: self.picture_of_seed(id),
+            };
             self.closing.seeds.push(WaitingSeed {
-                what: SeedFor::Ghost(ghost),
+                what,
                 seed: start.seed,
                 decoration: start.decoration,
                 clip: start.clip,
@@ -299,7 +308,6 @@ impl State {
                 image: start.area,
             };
             self.freeze_close(ghost, freeze);
-            self.hide_ghost(ghost, self.window_hidden(id));
             self.redraw_moved();
         }
     }
@@ -366,17 +374,13 @@ impl State {
             return;
         }
         if let Some(ghost) = self.fx.fade_out(key, area, &choice, now) {
-            self.queue_seed(SeedFor::Ghost(ghost), seed, None);
-            self.hide_ghost(ghost, self.surface_hidden(surface));
+            let what = SeedFor {
+                image: ImageFor::Ghost(ghost),
+                of: self.picture_of(surface),
+            };
+            self.queue_seed(what, seed, None);
             self.redraw_moved();
         }
-    }
-
-    /// What closed as `ghost` was `hidden`.
-    fn hide_ghost(&mut self, ghost: GhostId, hidden: Option<HideFrom>) {
-        let fx = &self.fx;
-        self.closing.hidden.retain(|(g, _)| fx.has_ghost(*g));
-        self.closing.hidden.extend(hidden.map(|from| (ghost, from)));
     }
 
     /// Whether a snapshot may be taken now: some output is lit (else nothing would draw what
@@ -516,14 +520,14 @@ impl State {
     /// The renderer could not have what the seed for `what` shows (its surfaces' latest
     /// contents went between the seed and its copy: judgment-log 141), which ends what it
     /// was for: said once.
-    pub(crate) fn seed_lost(&self, what: SeedFor) {
+    pub(crate) fn seed_lost(&self, what: &SeedFor) {
         let why = NoSeed::NothingLeft;
-        match what {
-            SeedFor::Ghost(ghost) => match self.closing.frozen.iter().find(|(g, _)| *g == ghost) {
+        match what.image {
+            ImageFor::Ghost(ghost) => match self.closing.frozen.iter().find(|(g, _)| *g == ghost) {
                 Some((_, freeze)) => closes_without_ghost(freeze.window, why),
                 None => tracing::debug!(%why, "a closing overlay panel has no ghost"),
             },
-            SeedFor::Crossfade(..) => {
+            ImageFor::Crossfade(..) => {
                 tracing::debug!(%why, "a crossfade goes without its old contents");
             }
         }
@@ -542,27 +546,27 @@ impl State {
         glasses: Rc<[GhostGlass]>,
         clip: Option<ClientClip>,
     ) {
+        let SeedFor { image: what, of } = what;
         let (image, effect) = match what {
-            SeedFor::Ghost(ghost) => (
+            ImageFor::Ghost(_) => (
                 snapshot.map(|snapshot| FxImage {
                     src: smithay::utils::Rectangle::from_size(snapshot.content().to_f64()),
                     snapshot,
                     id: Id::new(),
                     glasses,
                     clip,
-                    hidden: (self.closing.hidden.iter())
-                        .find_map(|(g, from)| (*g == ghost).then_some(*from)),
+                    of,
                 }),
                 Effect::Zap,
             ),
-            SeedFor::Crossfade(_, src) => (
+            ImageFor::Crossfade(_, src) => (
                 snapshot.map(|snapshot| FxImage {
                     snapshot,
                     id: Id::new(),
                     src,
                     glasses: Rc::from([]),
                     clip,
-                    hidden: None,
+                    of,
                 }),
                 Effect::Crossfade,
             ),
@@ -571,8 +575,8 @@ impl State {
             self.effect_snapshot_queued(effect);
         }
         match what {
-            SeedFor::Ghost(ghost) => self.fx.give_ghost_image(ghost, image),
-            SeedFor::Crossfade(crossfade, _) => self.fx.give_crossfade_image(crossfade, image),
+            ImageFor::Ghost(ghost) => self.fx.give_ghost_image(ghost, image),
+            ImageFor::Crossfade(crossfade, _) => self.fx.give_crossfade_image(crossfade, image),
         }
         self.redraw_moved();
     }
@@ -608,7 +612,6 @@ impl State {
     pub(crate) fn end_ghosts(&mut self) {
         self.closing.seeds.clear();
         self.closing.frozen.clear();
-        self.closing.hidden.clear();
         self.fx.end_images();
     }
 
@@ -645,7 +648,6 @@ impl State {
                 decodes: ghost.image.snapshot.decodes().to_vec(),
                 glass: Default::default(),
                 clip: ghost.image.clip,
-                hidden: ghost.image.hidden,
             };
             let scene = match &out {
                 Some(out) => scene.with_glasses(ghost.image.glasses.clone(), out),

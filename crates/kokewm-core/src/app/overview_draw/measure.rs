@@ -226,6 +226,7 @@ fn measure(
                             .expect("a rect"),
                         revision: 1,
                         decodes: Vec::new(),
+                        names: Vec::new(),
                     }));
                     shown += 1;
                 }

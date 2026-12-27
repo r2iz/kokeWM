@@ -94,3 +94,47 @@ fn a_monitors_cast_is_drawn_without_a_hidden_window() {
     fixture.state_mut().refresh_published();
     assert_eq!(stream.take_queued().len(), 1);
 }
+
+/// While the frames of a monitor's cast cannot be drawn without a hidden window, the cast's own
+/// deadline wakes nothing: the outputs draw once as the wait ends, and the cast goes on.
+#[test]
+fn a_cast_that_cannot_be_drawn_wakes_the_outputs_once_a_wait() {
+    let start = MonotonicClock.now();
+    let clock = Pin::at(start);
+    let mut fixture = Fixture::new().expect("a fixture");
+    let _dir = hiding_banks(&mut fixture);
+    let (mut app, toplevel) = mapped(&mut fixture);
+    says(&mut fixture, (&mut app, toplevel), "My Bank", true);
+    let (_streams, _stream) = streaming(&mut fixture, 4);
+    let id = fixture.output_id();
+    let redacted = |fixture: &mut Fixture| fixture.state_mut().scene_for(id).redacted.len();
+    assert_eq!(redacted(&mut fixture), 1, "the first frame is due");
+    (fixture.state_mut()).redacted_captures_failed(id, Audience::Share);
+    fixture.state_mut().take_redraw();
+
+    let mut wakes = Vec::new();
+    let end = start.checked_add(Duration::from_secs(1)).expect("a time");
+    loop {
+        // The iteration's end: the frame that was not drawn is answered.
+        fixture.state_mut().refresh_published();
+        let due = fixture.state().capture_deadline().expect("a deadline");
+        assert!(wakes.len() < 100, "{wakes:?}");
+        let now = due.max(MonotonicClock.now());
+        clock.set(now);
+        fixture.state_mut().capture_deadline_passed();
+        if fixture
+            .state_mut()
+            .take_redraw()
+            .iteration_damage()
+            .is_some()
+        {
+            wakes.push(now.saturating_duration_since(start));
+        }
+        if now >= end {
+            break;
+        }
+        assert_eq!(redacted(&mut fixture), 0, "they wait");
+    }
+    assert_eq!(wakes, [Duration::from_secs(1)]);
+    assert_eq!(redacted(&mut fixture), 1, "drawn again");
+}
