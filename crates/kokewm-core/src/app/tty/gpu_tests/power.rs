@@ -24,6 +24,7 @@ use super::Session;
 use crate::app::clock::MonotonicClock;
 use crate::app::control::{BackendControl as _, ControlError};
 use crate::app::ipc;
+use crate::config;
 use crate::input::InputEvent;
 use crate::output::configure::{
     ColorOverrides, ConfigureError, DesiredColor, DesiredOutputs, HeadId, Power,
@@ -52,6 +53,12 @@ impl Session {
             .get(id)
             .expect("the head's output");
         (entry.lit, entry.powered)
+    }
+
+    /// The heads go off after a second without input from now on, however long the start took.
+    fn times_out_after_a_second(&mut self) {
+        let config = config::parse("[power]\ndpms_timeout = 1\n").expect("valid");
+        self.app.runtime.state_mut().use_config(config);
     }
 
     /// Whether the journal since it was last taken has a draw or a commit.
@@ -366,15 +373,9 @@ fn a_head_is_not_powered_off_while_a_color_switch_holds_it() {
 #[test]
 fn the_dpms_timeout_powers_the_head_off_and_input_powers_it_on() {
     let _slot = GpuSlot::acquire();
-    let dir = tempfile::tempdir().expect("a configuration directory");
-    std::fs::write(
-        dir.path().join("config.toml"),
-        "[power]\ndpms_timeout = 1\n",
-    )
-    .expect("the configuration");
-    let dir_arg = dir.path().to_str().expect("a UTF-8 path").to_owned();
-    let mut s = Session::start(&["--config-dir", &dir_arg]);
+    let mut s = Session::start(&[]);
     s.first_frame();
+    s.times_out_after_a_second();
 
     s.until_app("the timeout turns the head off", |s| {
         s.journal.entries().contains(&TtyEntry::TurnOff)
@@ -401,15 +402,9 @@ fn the_dpms_timeout_powers_the_head_off_and_input_powers_it_on() {
 #[test]
 fn a_wake_kms_refused_is_asked_again_by_the_next_input() {
     let _slot = GpuSlot::acquire();
-    let dir = tempfile::tempdir().expect("a configuration directory");
-    std::fs::write(
-        dir.path().join("config.toml"),
-        "[power]\ndpms_timeout = 1\n",
-    )
-    .expect("the configuration");
-    let dir_arg = dir.path().to_str().expect("a UTF-8 path").to_owned();
-    let mut s = Session::start(&["--config-dir", &dir_arg]);
+    let mut s = Session::start(&[]);
     s.first_frame();
+    s.times_out_after_a_second();
     let motion = |s: &mut Session| {
         s.app.on_input(InputEvent::PointerMotion {
             delta: Point::new(1.0, 0.0),
@@ -480,15 +475,9 @@ fn a_wake_kms_refused_is_asked_again_by_the_next_input() {
 #[test]
 fn the_dpms_timeout_does_not_count_while_the_session_is_paused() {
     let _slot = GpuSlot::acquire();
-    let dir = tempfile::tempdir().expect("a configuration directory");
-    std::fs::write(
-        dir.path().join("config.toml"),
-        "[power]\ndpms_timeout = 1\n",
-    )
-    .expect("the configuration");
-    let dir_arg = dir.path().to_str().expect("a UTF-8 path").to_owned();
-    let mut s = Session::start(&["--config-dir", &dir_arg]);
+    let mut s = Session::start(&[]);
     s.first_frame();
+    s.times_out_after_a_second();
 
     s.pause();
     s.run_for(Duration::from_millis(1500));
@@ -759,15 +748,9 @@ fn output_power_kms_refusing_the_off_tells_on() {
 #[test]
 fn output_power_external_off_is_not_woken_by_input_but_the_idle_off_is() {
     let _slot = GpuSlot::acquire();
-    let dir = tempfile::tempdir().expect("a configuration directory");
-    std::fs::write(
-        dir.path().join("config.toml"),
-        "[power]\ndpms_timeout = 1\n",
-    )
-    .expect("the configuration");
-    let dir_arg = dir.path().to_str().expect("a UTF-8 path").to_owned();
-    let mut s = Session::start(&["--config-dir", &dir_arg]);
+    let mut s = Session::start(&[]);
     s.first_frame();
+    s.times_out_after_a_second();
     let mut client = s.connect();
     let control = s.power_control(&mut client);
     let motion = |s: &mut Session| {
