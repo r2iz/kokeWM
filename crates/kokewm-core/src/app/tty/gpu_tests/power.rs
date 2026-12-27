@@ -24,6 +24,7 @@ use super::Session;
 use crate::app::clock::MonotonicClock;
 use crate::app::control::{BackendControl as _, ControlError};
 use crate::app::ipc;
+use crate::config::{Config, PowerConfig};
 use crate::input::InputEvent;
 use crate::output::configure::{
     ColorOverrides, ConfigureError, DesiredColor, DesiredOutputs, HeadId, Power,
@@ -52,6 +53,18 @@ impl Session {
             .get(id)
             .expect("the head's output");
         (entry.lit, entry.powered)
+    }
+
+    /// The DPMS timeout is a second, counted from now: one in the session's first configuration
+    /// counts while it still starts, and may end before the test looks.
+    fn power_off_when_idle(&mut self) {
+        self.app.runtime.state_mut().use_config(Config {
+            power: PowerConfig {
+                dpms_timeout: Some(Duration::from_secs(1)),
+                ..PowerConfig::default()
+            },
+            ..Config::default()
+        });
     }
 
     /// Whether the journal since it was last taken has a draw or a commit.
@@ -366,15 +379,9 @@ fn a_head_is_not_powered_off_while_a_color_switch_holds_it() {
 #[test]
 fn the_dpms_timeout_powers_the_head_off_and_input_powers_it_on() {
     let _slot = GpuSlot::acquire();
-    let dir = tempfile::tempdir().expect("a configuration directory");
-    std::fs::write(
-        dir.path().join("config.toml"),
-        "[power]\ndpms_timeout = 1\n",
-    )
-    .expect("the configuration");
-    let dir_arg = dir.path().to_str().expect("a UTF-8 path").to_owned();
-    let mut s = Session::start(&["--config-dir", &dir_arg]);
+    let mut s = Session::start(&[]);
     s.first_frame();
+    s.power_off_when_idle();
 
     s.until_app("the timeout turns the head off", |s| {
         s.journal.entries().contains(&TtyEntry::TurnOff)
@@ -401,15 +408,9 @@ fn the_dpms_timeout_powers_the_head_off_and_input_powers_it_on() {
 #[test]
 fn a_wake_kms_refused_is_asked_again_by_the_next_input() {
     let _slot = GpuSlot::acquire();
-    let dir = tempfile::tempdir().expect("a configuration directory");
-    std::fs::write(
-        dir.path().join("config.toml"),
-        "[power]\ndpms_timeout = 1\n",
-    )
-    .expect("the configuration");
-    let dir_arg = dir.path().to_str().expect("a UTF-8 path").to_owned();
-    let mut s = Session::start(&["--config-dir", &dir_arg]);
+    let mut s = Session::start(&[]);
     s.first_frame();
+    s.power_off_when_idle();
     let motion = |s: &mut Session| {
         s.app.on_input(InputEvent::PointerMotion {
             delta: Point::new(1.0, 0.0),
@@ -480,15 +481,9 @@ fn a_wake_kms_refused_is_asked_again_by_the_next_input() {
 #[test]
 fn the_dpms_timeout_does_not_count_while_the_session_is_paused() {
     let _slot = GpuSlot::acquire();
-    let dir = tempfile::tempdir().expect("a configuration directory");
-    std::fs::write(
-        dir.path().join("config.toml"),
-        "[power]\ndpms_timeout = 1\n",
-    )
-    .expect("the configuration");
-    let dir_arg = dir.path().to_str().expect("a UTF-8 path").to_owned();
-    let mut s = Session::start(&["--config-dir", &dir_arg]);
+    let mut s = Session::start(&[]);
     s.first_frame();
+    s.power_off_when_idle();
 
     s.pause();
     s.run_for(Duration::from_millis(1500));
@@ -759,14 +754,7 @@ fn output_power_kms_refusing_the_off_tells_on() {
 #[test]
 fn output_power_external_off_is_not_woken_by_input_but_the_idle_off_is() {
     let _slot = GpuSlot::acquire();
-    let dir = tempfile::tempdir().expect("a configuration directory");
-    std::fs::write(
-        dir.path().join("config.toml"),
-        "[power]\ndpms_timeout = 1\n",
-    )
-    .expect("the configuration");
-    let dir_arg = dir.path().to_str().expect("a UTF-8 path").to_owned();
-    let mut s = Session::start(&["--config-dir", &dir_arg]);
+    let mut s = Session::start(&[]);
     s.first_frame();
     let mut client = s.connect();
     let control = s.power_control(&mut client);
@@ -792,6 +780,7 @@ fn output_power_external_off_is_not_woken_by_input_but_the_idle_off_is() {
     s.until(&mut client, "the client's on", |s, c| {
         s.app.head_on(DP2) && c.output_power_events(control).len() == 3
     });
+    s.power_off_when_idle();
     s.until(&mut client, "the timeout turns the head off", |_, c| {
         c.output_power_events(control).len() == 4
     });
