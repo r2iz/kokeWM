@@ -86,7 +86,7 @@ mod output_change;
 mod output_config;
 mod output_planes;
 mod outputs;
-mod overview;
+pub(crate) mod overview;
 mod overview_draw;
 mod pointer_surfaces;
 mod policy;

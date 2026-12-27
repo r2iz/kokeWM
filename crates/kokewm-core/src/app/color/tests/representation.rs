@@ -778,6 +778,7 @@ fn a_ycbcr_window_on_a_cube_face_is_drawn_from_its_layer() {
             faces: vec![SceneFace {
                 part: 0,
                 map: koke_geom::Homography::identity(),
+                fold: None,
                 brightness: 1.0,
                 fill: smithay::backend::renderer::element::Id::new(),
                 windows: vec![SceneWindow {
@@ -968,6 +969,7 @@ fn a_ycbcr_panel_on_a_cube_face_is_drawn_from_its_layer() {
         faces: vec![SceneFace {
             part: 0,
             map: koke_geom::Homography::identity(),
+            fold: None,
             brightness: 1.0,
             fill: smithay::backend::renderer::element::Id::new(),
             windows: Vec::new(),

@@ -729,3 +729,32 @@ fn the_decorations_fonts_follow_ui_and_the_font_dir() {
     r.state.use_config(Config::default());
     assert_eq!(families(&r), koke_text::Families::default());
 }
+
+/// `--check-config` tells why the cube's sky will not show, though kokeWM runs with the
+/// configuration (over the plain background).
+#[test]
+fn check_config_reads_the_sky_it_names() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let image = dir.path().join("sky.png");
+    let text = format!("[effects.cube]\nskydome_texture = {image:?}\n");
+    std::fs::write(dir.path().join(CONFIG_FILE), text).expect("a configuration");
+    let check = || {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = ConfigCheck::new(Some(dir.path().into())).run(&mut out, &mut err);
+        let text = |bytes| String::from_utf8(bytes).expect("text");
+        (code, text(out), text(err))
+    };
+    let (code, out, err) = check();
+    assert_eq!(code, 0);
+    assert!(out.contains("config.toml: ok"), "{out}");
+    assert!(
+        err.contains("effects.cube.skydome_texture") && err.contains("sky.png"),
+        "{err}"
+    );
+    let mut encoder = png::Encoder::new(std::fs::File::create(&image).expect("a file"), 1, 1);
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header().expect("a header");
+    writer.write_image_data(&[1, 2, 3]).expect("pixels");
+    writer.finish().expect("a PNG");
+    assert_eq!(check().2, "");
+}

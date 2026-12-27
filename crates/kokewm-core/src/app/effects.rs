@@ -1029,6 +1029,7 @@ impl State {
         self.effects.device_lost();
         self.end_overview(End::Rebuilt);
         self.declared_draw_lost();
+        self.let_go_of_sky();
         self.shader_draws_lost();
         self.follow_switcher_keys();
     }

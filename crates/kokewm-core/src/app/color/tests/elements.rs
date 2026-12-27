@@ -774,6 +774,7 @@ fn on_a_cube(scene: &mut SceneSnapshot) {
         faces: vec![SceneFace {
             part: 0,
             map: koke_geom::Homography::identity(),
+            fold: None,
             brightness: 1.0,
             fill: Id::new(),
             windows: vec![window],

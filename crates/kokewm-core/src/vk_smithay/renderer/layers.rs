@@ -38,7 +38,9 @@ use crate::elements::effect::{
     BackdropEffect, EffectOps, EffectRenderer, FillPaint, GlassBlur, MeshEffect, PlaneEffect,
     PlaneTexture, RoundedArea, SdfShape, ShapePlace, UserSecond, UserShade, UserSurface,
 };
+use crate::elements::fold::Piece;
 use crate::elements::scanout::ScanoutOps;
+use crate::elements::sky::SkyLook;
 use crate::vk_smithay::error::VkSmithayError;
 use crate::vk_smithay::formats::mem_formats;
 use crate::vk_smithay::frame::aero;
@@ -196,6 +198,7 @@ impl Renderer for LayerRenderer<'_> {
             target: framebuffer,
             ops: Vec::new(),
             blend: None,
+            pieces: None,
             vk: self.vk,
         })
     }
@@ -287,6 +290,8 @@ pub(crate) struct LayerFrame<'frame> {
     ops: Vec<koke_render::ops::DrawOp<koke_render::Texture>>,
     /// How the draws mix with the layer, between `EffectOps::begin_blend` and `end_blend`.
     blend: Option<koke_render::ops::BlendMode>,
+    /// What the draws are cut in, between `EffectOps::begin_pieces` and `end_pieces`.
+    pieces: Option<Vec<koke_render::ops::Piece>>,
 }
 
 impl LayerFrame<'_> {
@@ -296,14 +301,14 @@ impl LayerFrame<'_> {
         self.record(ops);
     }
 
-    /// Records `ops`, mixed by the blend set, if any.
+    /// Records `ops`, in the pieces set and mixed by the blend set, if any.
     fn record(
         &mut self,
         ops: impl IntoIterator<Item = koke_render::ops::DrawOp<koke_render::Texture>>,
     ) {
-        let blend = self.blend;
-        self.ops
-            .extend(ops.into_iter().map(|op| aero::blended(blend, op)));
+        let (blend, pieces) = (self.blend, self.pieces.as_deref());
+        let drawn = |op| aero::blended(blend, aero::in_pieces(pieces, op));
+        self.ops.extend(ops.into_iter().map(drawn));
     }
 
     /// The source of a plane's `texture`, resolved through the renderer's table.
@@ -657,6 +662,17 @@ impl EffectOps for &mut LayerFrame<'_> {
         Ok(())
     }
 
+    /// A layer is a window's: no sky lies behind it.
+    fn draw_sky(
+        &mut self,
+        _texture: &VkTexture,
+        _look: &SkyLook,
+        _dst: Rectangle<i32, Physical>,
+        _damage: &[Rectangle<i32, Physical>],
+    ) -> Result<(), VkSmithayError> {
+        Ok(())
+    }
+
     /// A layer has no backdrop: the fill is queued for the next frame's submission (recorded
     /// before the layers), binding 1 reading the transparent image (m7-plan 4.7).
     fn draw_user_fill(
@@ -674,6 +690,14 @@ impl EffectOps for &mut LayerFrame<'_> {
 
     fn end_blend(&mut self) {
         self.blend = None;
+    }
+
+    fn begin_pieces(&mut self, pieces: &[Piece]) {
+        self.pieces = Some(self.space.pieces(pieces).unwrap_or_default());
+    }
+
+    fn end_pieces(&mut self) {
+        self.pieces = None;
     }
 }
 

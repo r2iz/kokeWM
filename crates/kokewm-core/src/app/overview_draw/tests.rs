@@ -212,7 +212,7 @@ fn a_carried_window_is_planned_in_front_on_the_expo_s_path() {
     frame.carried = vec![carried];
     let planned = plan(&frame);
     assert_eq!(planned.len(), 3);
-    let front = planned[0];
+    let front = &planned[0];
     assert_eq!(
         front.key,
         NodeKey {

@@ -925,6 +925,7 @@ fn overlays_cover_the_windows_and_the_cursor_covers_them() {
         post: None,
         cube: None,
         declared: None,
+        sky: None,
         scanout: None,
         hdr_cursor: None,
         joined_cursor: None,

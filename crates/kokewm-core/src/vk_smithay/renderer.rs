@@ -7,6 +7,7 @@ pub(crate) mod generation;
 pub(crate) mod layers;
 pub(crate) mod shared_scenes;
 pub(crate) mod shm;
+mod sky;
 pub(crate) mod snapshots;
 pub(crate) mod thumbnails;
 mod ui_textures;

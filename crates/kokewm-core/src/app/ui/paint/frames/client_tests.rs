@@ -1211,6 +1211,7 @@ fn an_overview_modes_windows_have_no_blur() {
                     faces: vec![SceneFace {
                         part: 0,
                         map: koke_geom::Homography::identity(),
+                        fold: None,
                         brightness: 1.0,
                         fill: Id::new(),
                         windows,

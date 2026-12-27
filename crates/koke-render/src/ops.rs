@@ -30,6 +30,9 @@
 //! [`BlurFilter`] ([`BackdropEffect::Blur`]) drawn back within a rounded rectangle
 //! ([`DrawOp::Glass`]), or on a bent surface where a mask says ([`DrawOp::MeshGlass`]: a
 //! window's glass while fx bends it).
+//!
+//! A sky ([`DrawOp::Sky`]) shows an image by the direction each pixel is seen in, behind a
+//! cube. What a cube's bent face shows is drawn in pieces ([`DrawOp::Pieces`]).
 
 use koke_color::{AdaptKind, OutputAdapt, SurfaceDecode, YcbcrDecode};
 use koke_geom::{Buffer, Framebuffer, Homography, Point, Rect, Size, Transform};
@@ -39,6 +42,8 @@ use crate::backdrop::BackdropKey;
 mod blur;
 mod mesh;
 mod paint;
+mod piece;
+mod sky;
 mod user;
 
 pub use blur::{BlurFilter, Glass, GlassId};
@@ -50,6 +55,8 @@ pub use paint::{
     BlendMode, Gradient, GradientShape, GradientStop, ImageAnchor, ImageFit, ImagePaint, Paint,
     Straight,
 };
+pub use piece::Piece;
+pub use sky::{SkyDraw, SkyWrap};
 pub use user::{MAX_MESH_VALUES, MAX_PLANE_VALUES, UserDraw, UserSecond, UserSurface, UserValues};
 
 /// A color with premultiplied alpha: red, green, blue, alpha.
@@ -676,6 +683,28 @@ pub enum DrawOp<T> {
         /// The drawn parts of the scene.
         damage: Vec<Rect<i32, Framebuffer>>,
     },
+    /// Blends a texture that surrounds the eye over `draw.dst` (premultiplied source-over),
+    /// limited to `damage`: each pixel shows the direction it is seen in ([`SkyDraw`]), its
+    /// samples being blend-space values, filtered linearly.
+    Sky {
+        /// The texture.
+        tex: T,
+        /// The mapping.
+        draw: SkyDraw,
+        /// The drawn parts of `draw.dst`.
+        damage: Vec<Rect<i32, Framebuffer>>,
+    },
+    /// Draws `op`, a [`DrawOp::Plane`], a [`DrawOp::Sdf`] or a [`DrawOp::Paint`], in `pieces`
+    /// (any other operation inside draws nothing): each draws what `op` would with the piece's
+    /// map in place of its own, at the pixels whose centers lie in the piece. A piece's edges
+    /// are hard: two that share an edge draw every pixel along it once. `op` still covers its
+    /// own edges, where a piece reaches past them.
+    Pieces {
+        /// What is drawn.
+        op: Box<DrawOp<T>>,
+        /// Its parts.
+        pieces: Vec<Piece>,
+    },
     /// Draws `op` mixed with the scene by `blend` instead of source-over (m6-plan 4.3a): `op`
     /// is a [`DrawOp::Solid`], a blending [`DrawOp::Texture`], a [`DrawOp::Plane`], a
     /// [`DrawOp::Sdf`] or a [`DrawOp::Paint`]; any other operation inside draws nothing. A
@@ -770,8 +799,8 @@ impl<T> ScanoutOp<T> {
 }
 
 impl<T> DrawOp<T> {
-    /// The textures the operation samples: one for a texture (of one or two planes), plane or
-    /// mesh, a mesh glass's mask, the old and the new one for a crossfade, none otherwise.
+    /// The textures the operation samples: one for a texture (of one or two planes), plane,
+    /// mesh or sky, a mesh glass's mask, the old and the new one for a crossfade, none otherwise.
     pub fn textures(&self) -> impl Iterator<Item = &T> {
         let (first, second) = self.texture_pair();
         first.into_iter().chain(second)
@@ -783,6 +812,7 @@ impl<T> DrawOp<T> {
             DrawOp::Texture { tex, .. }
             | DrawOp::TextureYuv { tex, .. }
             | DrawOp::Plane { tex, .. }
+            | DrawOp::Sky { tex, .. }
             | DrawOp::Mesh { tex, .. } => (Some(tex), None),
             DrawOp::MeshGlass { mask, .. } => (Some(mask), None),
             DrawOp::Crossfade { old, new, .. } => (Some(old), Some(new)),
@@ -791,7 +821,7 @@ impl<T> DrawOp<T> {
                 UserSecond::Clear | UserSecond::Backdrop(_) => (Some(tex), None),
             },
             DrawOp::Paint { paint, .. } => (paint.texture(), None),
-            DrawOp::Blended { op, .. } => op.texture_pair(),
+            DrawOp::Pieces { op, .. } | DrawOp::Blended { op, .. } => op.texture_pair(),
             DrawOp::Clear { .. }
             | DrawOp::Solid { .. }
             | DrawOp::Backdrop { .. }
@@ -826,7 +856,7 @@ impl<T> DrawOp<T> {
                 adapt: adapts(draw.adapt),
                 ..ColorPaths::NONE
             },
-            DrawOp::Blended { op, .. } => op.color_paths(),
+            DrawOp::Pieces { op, .. } | DrawOp::Blended { op, .. } => op.color_paths(),
             // A user's shader reads the decoded layer's samples as they are (m7-plan 4.7).
             DrawOp::Clear { .. }
             | DrawOp::Solid { .. }
@@ -834,6 +864,7 @@ impl<T> DrawOp<T> {
             | DrawOp::Glass { .. }
             | DrawOp::MeshGlass { .. }
             | DrawOp::Paint { .. }
+            | DrawOp::Sky { .. }
             | DrawOp::User { .. }
             | DrawOp::Sdf { .. } => ColorPaths::NONE,
         }
@@ -853,9 +884,10 @@ impl<T> DrawOp<T> {
             | DrawOp::Glass { damage, .. }
             | DrawOp::MeshGlass { damage, .. }
             | DrawOp::Paint { damage, .. }
+            | DrawOp::Sky { damage, .. }
             | DrawOp::User { damage, .. }
             | DrawOp::Mesh { damage, .. } => damage,
-            DrawOp::Blended { op, .. } => op.damage(),
+            DrawOp::Pieces { op, .. } | DrawOp::Blended { op, .. } => op.damage(),
         }
     }
 }

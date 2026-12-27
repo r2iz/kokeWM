@@ -18,6 +18,7 @@ pub(crate) use source::{ConfigChanged, ConfigSource};
 use super::State;
 use super::dirs::Dirs;
 use super::effects::Effect;
+use super::overview::sky::image;
 use super::profiles;
 use super::supervisor::{RestartMode, StartupEntry};
 use crate::config::{
@@ -412,8 +413,9 @@ impl ConfigCheck {
 fn check_config_file(dir: &Path, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let path = dir.join(CONFIG_FILE);
     match load(dir) {
-        Ok(Some(_)) => {
+        Ok(Some(config)) => {
             let _ = writeln!(out, "kokewm: {}: ok", path.display());
+            check_skydome(&path, &config, err);
             0
         }
         Ok(None) => {
@@ -434,6 +436,22 @@ fn check_config_file(dir: &Path, out: &mut dyn Write, err: &mut dyn Write) -> i3
             let _ = writeln!(err, "kokewm: {e}");
             1
         }
+    }
+}
+
+/// Tells `err` why the image behind the cube that `config`, of the file `path`, names will not
+/// show; kokeWM runs with the configuration all the same.
+fn check_skydome(path: &Path, config: &Config, err: &mut dyn Write) {
+    if let Some(skydome) = &config.effects.skydome
+        && let Err(error) = image::read(skydome)
+    {
+        let _ = writeln!(
+            err,
+            "kokewm: {}: effects.cube.skydome_texture: {}: {error}: the cube keeps its plain \
+             background",
+            path.display(),
+            skydome.texture.display()
+        );
     }
 }
 

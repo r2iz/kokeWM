@@ -23,7 +23,9 @@ use smithay::{
 use super::color::ColorRenderer;
 use super::commit::{DebugText, DrawnBits};
 use super::cursor::CursorOps;
+use super::fold::Piece;
 use super::scanout::ScanoutOps;
+use super::sky::SkyLook;
 use crate::geom_bridge::{rect_from_smithay, rect_to_smithay};
 
 /// A renderer whose frames can record effect operations and the cursor's operations.
@@ -1086,6 +1088,16 @@ pub(crate) trait EffectOps {
         damage: &[Rectangle<i32, Physical>],
     ) -> Result<(), Self::Error>;
 
+    /// Draws `texture` as the sky seen as `look` says over `dst` (the element's geometry),
+    /// blended, limited to `damage` (relative to `dst`).
+    fn draw_sky(
+        &mut self,
+        texture: &Self::Texture,
+        look: &SkyLook,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+    ) -> Result<(), Self::Error>;
+
     /// Fills `target` (a decoration node's cache texture) with the user's UI fill `fill`
     /// that reads the backdrop (G6; m7-plan 4.7): binding 1 reads the copy of what is drawn so
     /// far within `backdrop` (on the output; a layer has none, and reads the transparent
@@ -1119,4 +1131,13 @@ pub(crate) trait EffectOps {
         )
     )]
     fn end_blend(&mut self);
+
+    /// The draws until [`EffectOps::end_pieces`] draw in `pieces`, each through the piece's map
+    /// in place of the draw's own (what lies on a bent face of the cube: `elements::fold`):
+    /// planes, shapes and fills; anything else drawn between draws nothing. A second call
+    /// replaces the first.
+    fn begin_pieces(&mut self, pieces: &[Piece]);
+
+    /// The draws are whole again.
+    fn end_pieces(&mut self);
 }

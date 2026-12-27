@@ -2,7 +2,7 @@
 //! A frame drawn on the CPU: the scene in f64, its captures, and its 8-bit or 10-bit encode.
 
 use koke_color::{EncodePlan, OutputColor};
-use koke_geom::{Framebuffer, Point, Rect, Size};
+use koke_geom::{Framebuffer, Homography, Point, Rect, Size};
 use koke_gpu::Fourcc;
 
 use super::blur::{self, Blurred};
@@ -15,8 +15,8 @@ use crate::blur::BlurLayout;
 use crate::frame::EncodeDamage;
 use crate::ops::{
     BackdropEffect, BlendMode, CornerRadii, DrawOp, Filter, ImageAnchor, MESH_CELLS,
-    MESH_MARGIN_PX, MeshDraw, Paint, PlanePlace, Premultiplied, Sampling, SdfShape, TextureColor,
-    TextureDraw,
+    MESH_MARGIN_PX, MeshDraw, Paint, Piece, PlaneDraw, PlanePlace, Premultiplied, Sampling,
+    SdfShape, TextureColor, TextureDraw,
 };
 use crate::post::Warp;
 use crate::ycbcr::YcbcrPicture;
@@ -303,24 +303,28 @@ impl RefFrame {
                 let (Ok(bounds), Some(back)) = (bounds.round_out(), map.inverse()) else {
                     return;
                 };
-                if paint.texture().is_some_and(RefTexture::is_empty) {
-                    return;
-                }
                 for rect in damage.iter().filter_map(|d| d.intersection(&bounds)) {
                     self.draw(rect, true, |p| {
-                        let cover = shapes::sdf_color_mapped(&fill, &back, clip.as_ref(), p)[3];
-                        let (Ok(local), Ok([[a, b], [c, d]])) = (back.map(p), back.jacobian(p))
-                        else {
-                            return [0.0; 4];
-                        };
-                        // An image fixed to the target is read where the pixel lies.
-                        let color = match &paint {
-                            Paint::Image { image, .. } if image.anchor == ImageAnchor::Target => {
-                                paint_color(&paint, p, [1.0, 0.0], [0.0, 1.0])
-                            }
-                            _ => paint_color(&paint, local, [a, c], [b, d]),
-                        };
-                        color.map(|v| v * cover)
+                        painted(&fill, &paint, clip.as_ref(), &back, p)
+                    });
+                }
+            }
+            DrawOp::Pieces { op, pieces } => {
+                for piece in &pieces {
+                    self.draw_piece(&op, piece);
+                }
+            }
+            DrawOp::Sky { tex, draw, damage } => {
+                if tex.is_empty() {
+                    return;
+                }
+                let size = Size::new(tex.image.width as i32, tex.image.height as i32)
+                    .expect("a texture's size");
+                let alpha = f64::from(draw.alpha);
+                for rect in damage.iter().filter_map(|d| d.intersection(&draw.dst)) {
+                    self.draw(rect, true, |p| match draw.texture_point(p, size) {
+                        Some(at) => tex.sample_at(at, false, Filter::Linear).map(|c| c * alpha),
+                        None => [0.0; 4],
                     });
                 }
             }
@@ -341,17 +345,7 @@ impl RefFrame {
                 }
             }
             DrawOp::Plane { tex, draw, damage } => {
-                if draw.sampling.src.is_empty() || tex.is_empty() || draw.color.ycbcr().is_some() {
-                    return;
-                }
-                let tint = draw.tint.0.map(f64::from);
-                self.draw_plane(&draw.place, &damage, |at| {
-                    let c = colored(
-                        &draw.color,
-                        tex.sample_plane(&draw.sampling, at, draw.filter),
-                    );
-                    std::array::from_fn(|i| c[i] * tint[i])
-                });
+                self.draw_plane(&draw.place, &damage, |at| plane_color(&tex, &draw, at));
             }
             DrawOp::Crossfade {
                 old,
@@ -532,22 +526,43 @@ impl RefFrame {
         let Ok(bounds) = quad.bounds().grown(1.0).and_then(|b| b.round_out()) else {
             return;
         };
-        let plane = place.plane;
         for rect in damage.iter().filter_map(|d| d.intersection(&bounds)) {
-            self.draw(rect, true, |p| {
-                let (Ok(local), Ok(j)) = (inverse.map(p), inverse.jacobian(p)) else {
-                    return [0.0; 4];
+            self.draw(rect, true, |p| on_plane(place, &inverse, p, &shade));
+        }
+    }
+
+    /// Draws what `op` shows in `piece` ([`DrawOp::Pieces`]).
+    fn draw_piece(&mut self, op: &DrawOp<RefTexture>, piece: &Piece) {
+        let (Some(corners), Some(bounds), Some(back)) =
+            (piece.corners(), piece.bounds(), piece.map.inverse())
+        else {
+            return;
+        };
+        let shade = |p| match op {
+            DrawOp::Plane { tex, draw, .. } => {
+                on_plane(&draw.place, &back, p, &|at| plane_color(tex, draw, at))
+            }
+            DrawOp::Sdf { shape, clip, .. } => {
+                shapes::sdf_color_mapped(shape, &back, clip.as_ref(), p)
+            }
+            DrawOp::Paint {
+                shape, paint, clip, ..
+            } => {
+                let fill = SdfShape::Fill {
+                    shape: *shape,
+                    color: Premultiplied([1.0; 4]),
                 };
-                let d = shapes::rounded_rect([local.x(), local.y()], &plane, place.radii);
-                let cover = coverage(d, [j[0][0], j[1][0]], [j[0][1], j[1][1]]);
-                if cover == 0.0 {
-                    return [0.0; 4];
+                painted(&fill, paint, clip.as_ref(), &back, p)
+            }
+            _ => [0.0; 4],
+        };
+        for rect in op.damage().iter().filter_map(|d| d.intersection(&bounds)) {
+            self.draw(rect, true, |p| {
+                if within(corners, p) {
+                    shade(p)
+                } else {
+                    [0.0; 4]
                 }
-                let at = (
-                    (local.x() - plane.left()) / plane.width(),
-                    (local.y() - plane.top()) / plane.height(),
-                );
-                shade(at).map(|c| c * cover)
             });
         }
     }
@@ -750,6 +765,89 @@ impl RefFrame {
     fn index(&self, x: u32, y: u32) -> usize {
         y as usize * self.width as usize + x as usize
     }
+}
+
+/// What `shade` gives at the fraction `(s, t)` of the plane at `place` that the scene's pixel
+/// center `p` shows, times how far the plane covers the pixel; `back` maps the scene onto the
+/// plane's units.
+fn on_plane(
+    place: &PlanePlace,
+    back: &Homography<Framebuffer, Framebuffer>,
+    p: Point<f64, Framebuffer>,
+    shade: &impl Fn((f64, f64)) -> [f64; 4],
+) -> [f64; 4] {
+    let (Ok(local), Ok(j)) = (back.map(p), back.jacobian(p)) else {
+        return [0.0; 4];
+    };
+    let plane = place.plane;
+    let d = shapes::rounded_rect([local.x(), local.y()], &plane, place.radii);
+    let cover = coverage(d, [j[0][0], j[1][0]], [j[0][1], j[1][1]]);
+    if cover == 0.0 {
+        return [0.0; 4];
+    }
+    let at = (
+        (local.x() - plane.left()) / plane.width(),
+        (local.y() - plane.top()) / plane.height(),
+    );
+    shade(at).map(|c| c * cover)
+}
+
+/// What the plane `draw` of `tex` shows at its fraction `at`, uncovered.
+fn plane_color(tex: &RefTexture, draw: &PlaneDraw, at: (f64, f64)) -> [f64; 4] {
+    if draw.sampling.src.is_empty() || tex.is_empty() || draw.color.ycbcr().is_some() {
+        return [0.0; 4];
+    }
+    let c = colored(
+        &draw.color,
+        tex.sample_plane(&draw.sampling, at, draw.filter),
+    );
+    std::array::from_fn(|i| c[i] * f64::from(draw.tint.0[i]))
+}
+
+/// What `fill` filled by `paint` within `clip` leaves at the scene's pixel center `p`; `back`
+/// maps the scene onto the shape's units.
+fn painted(
+    fill: &SdfShape,
+    paint: &Paint<RefTexture>,
+    clip: Option<&Rect<f64, Framebuffer>>,
+    back: &Homography<Framebuffer, Framebuffer>,
+    p: Point<f64, Framebuffer>,
+) -> [f64; 4] {
+    if paint.texture().is_some_and(RefTexture::is_empty) {
+        return [0.0; 4];
+    }
+    let cover = shapes::sdf_color_mapped(fill, back, clip, p)[3];
+    let (Ok(local), Ok([[a, b], [c, d]])) = (back.map(p), back.jacobian(p)) else {
+        return [0.0; 4];
+    };
+    // An image fixed to the target is read where the pixel lies.
+    let color = match paint {
+        Paint::Image { image, .. } if image.anchor == ImageAnchor::Target => {
+            paint_color(paint, p, [1.0, 0.0], [0.0, 1.0])
+        }
+        _ => paint_color(paint, local, [a, c], [b, d]),
+    };
+    color.map(|v| v * cover)
+}
+
+/// Whether the convex quadrilateral of `corners` (in a triangle strip's order) holds `p`; of
+/// two that share an edge, one alone holds a point on it.
+fn within([a, b, c, d]: [Point<f64, Framebuffer>; 4], p: Point<f64, Framebuffer>) -> bool {
+    let round = [a, b, d, c];
+    let across = |from: Point<f64, _>, to: Point<f64, _>, p: Point<f64, _>| {
+        (to.x() - from.x()) * (p.y() - from.y()) - (to.y() - from.y()) * (p.x() - from.x())
+    };
+    let turn = across(a, b, d) + across(a, d, c);
+    (0..4).all(|i| {
+        let (from, to) = if turn > 0.0 {
+            (round[i], round[(i + 1) % 4])
+        } else {
+            (round[(i + 1) % 4], round[i])
+        };
+        let side = across(from, to, p);
+        let (dx, dy) = (to.x() - from.x(), to.y() - from.y());
+        from == to || side > 0.0 || (side == 0.0 && (dy > 0.0 || (dy == 0.0 && dx > 0.0)))
+    })
 }
 
 /// The blend-space color of a texture's premultiplied `sample` (what texture_color.frag,

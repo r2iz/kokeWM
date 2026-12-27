@@ -31,6 +31,7 @@ use super::check::{Checked, DeclaredMode, MAX_ITEMS};
 use super::mode::Input;
 use super::mode::{ItemId, Symbol, Template, View};
 use super::values::DrivenValues;
+use crate::elements::fold::Fold;
 use crate::fx::CpuMeter;
 use crate::fx::cpu_watch::WatchKind;
 
@@ -82,7 +83,7 @@ pub(crate) struct Tint {
 }
 
 /// One node of an evaluated frame.
-#[derive(Copy, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Node {
     /// Its template's place.
     pub(crate) template: usize,
@@ -104,15 +105,32 @@ pub(crate) struct Node {
     pub(crate) quad: koke_geom::ProjectedQuad<OutputPhysical>,
     pub(crate) depth: f64,
     pub(crate) tint: Tint,
+    /// A bent face of the cube, in place of the map.
+    pub(crate) fold: Option<Rc<Fold>>,
     back: Homography<OutputPhysical, OutputPhysical>,
 }
 
 impl Node {
+    /// The node on the bent face `fold`, `dimmed` below its light.
+    pub(crate) fn bent(self, fold: Fold, dimmed: f64) -> Self {
+        Self {
+            tint: Tint {
+                brightness: (fold.brightest() * dimmed).clamp(0.0, 1.0),
+                ..self.tint
+            },
+            fold: Some(Rc::new(fold)),
+            ..self
+        }
+    }
+
     /// The point of its clip rectangle drawn at output point `p`, if it draws one there.
     pub(crate) fn drawn_at(
         &self,
         p: Point<f64, OutputPhysical>,
     ) -> Option<Point<f64, OutputPhysical>> {
+        if let Some(fold) = &self.fold {
+            return fold.at(p).filter(|&at| self.clip.contains_point(at));
+        }
         // A point drawn from the clip maps back at w = 1 / (its w forward): above 0, but
         // below the near plane's line when the outputs' scale is large, so that line (which
         // `Homography::map` applies) is not this map's.
@@ -689,6 +707,7 @@ fn node(
         quad,
         depth,
         tint,
+        fold: None,
         back,
     })
 }

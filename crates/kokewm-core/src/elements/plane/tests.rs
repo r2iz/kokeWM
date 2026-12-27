@@ -364,7 +364,7 @@ fn a_projected_clipped_shapes_element_reaches_its_clipped_image() {
 /// is, a quarter turn and a flip, and cut fractionally.
 #[test]
 fn a_surface_cut_off_samples_the_part_of_its_buffer_left() {
-    let geometry = rect(10, 10, 100, 50);
+    let geometry = rect(10, 10, 100, 50).to_f64();
     let left = Rect::<f64, OutputPhysical>::from_edges(10.0, 10.0, 60.0, 60.0).expect("left");
     let right = Rect::<f64, OutputPhysical>::from_edges(60.0, 10.0, 110.0, 60.0).expect("right");
     let src = |x: f64, y: f64, w: f64, h: f64| {

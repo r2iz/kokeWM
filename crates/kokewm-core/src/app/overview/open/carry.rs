@@ -129,15 +129,15 @@ impl State {
 
     /// Where `flight`'s window's tile draws it in `open`'s frame evaluated last, and the
     /// window's frame (before the map).
-    fn flight_target(
+    fn flight_target<'a>(
         &self,
-        open: &OpenDeclared,
+        open: &'a OpenDeclared,
         flight: &Flight,
-    ) -> Option<(Corners, Rect<f64, OutputPhysical>, Node)> {
+    ) -> Option<(Corners, Rect<f64, OutputPhysical>, &'a Node)> {
         let id = flight.window();
         let rect = self.window_on(open.output, id)?;
         let group = self.windows.group(id)?;
-        let node = *tile(open, Some(flight.template()), ItemId::Group(group))?;
+        let node = tile(open, Some(flight.template()), ItemId::Group(group))?;
         Some((corners_of(&node.map, rect)?, rect, node))
     }
 

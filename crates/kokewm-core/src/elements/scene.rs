@@ -55,6 +55,7 @@ use super::effect::{
     ThumbnailKey,
 };
 use super::effect::{MeshEffect, MeshPart, MeshShape, Radii, UserBinding, UserShade};
+use super::folded::{FoldedElement, Lying, SceneFold, ShadeElement};
 use super::ghost::{GhostElement, GhostGlass};
 use super::image::ImageElement;
 use super::layer::{ClientClip, layer_geometry};
@@ -63,6 +64,7 @@ use super::plane::{
     MeshElement, PlaneElement, Sampled, ShapeElement, cropped_src, rounded_coverage, surely_opaque,
 };
 use super::scanout::{ScanoutElement, ScanoutShapeElement};
+use super::sky::{SceneSky, SkyElement};
 use super::ui::aero::GlassMap;
 use super::ui::{UiElement, UiPiece, UiUnder, ui_elements};
 use crate::fx::{ShaderSecond, Squeeze, VisualState};
@@ -141,6 +143,9 @@ pub(crate) struct SceneSnapshot {
     /// While a declared overview mode shows on the output: what it draws
     /// ([`SceneLayer::Overview`]; `elements::declared`).
     pub(crate) declared: Option<super::declared::SceneDeclared>,
+    /// The sky behind the cube shown (the built-in one or a declared mode's), over its
+    /// background.
+    pub(crate) sky: Option<SceneSky>,
     /// The surfaces the planes may scan out, once the plane policy tried the frame's
     /// candidates ([`SceneSnapshot::scanout_facts`]); `None`: no surface is offered to a plane.
     pub(crate) scanout: Option<ScanoutTarget>,
@@ -623,6 +628,8 @@ pub(crate) struct SceneFace {
     /// ([`EffectNamespace::overview`]): one per face.
     pub(crate) part: usize,
     pub(crate) map: koke_geom::Homography<OutputPhysical, OutputPhysical>,
+    /// How it is bent, in place of `map`; `None`: flat.
+    pub(crate) fold: Option<SceneFold>,
     /// In (0, 1]: multiplies its colors (not their alpha).
     pub(crate) brightness: f32,
     /// The element of its black keeps this id.
@@ -1676,6 +1683,8 @@ render_elements! {
     Image = ImageElement<<R as RendererSuper>::TextureId>,
     Solid = SolidColorRenderElement,
     Shape = ShapeElement,
+    /// The image behind a cube.
+    Sky = SkyElement<<R as RendererSuper>::TextureId>,
     Cursor = CursorElement<R>,
     Ghost = GhostElement<<R as RendererSuper>::TextureId>,
     Plane = SurfacePlane<R>,
@@ -1690,6 +1699,10 @@ render_elements! {
     Scanout = ScanoutElement<<R as RendererSuper>::TextureId>,
     /// The image of another output, on its mirror (ADR-041).
     Mirrored = MirroredElement<<R as RendererSuper>::TextureId>,
+    /// An element of a cube's bent face.
+    Folded = FoldedElement<R>,
+    /// The shade over a cube's bent face.
+    Shade = ShadeElement,
 }
 
 impl<R: EffectRenderer + ImportAll> OutputElement<R> {
@@ -1701,6 +1714,10 @@ impl<R: EffectRenderer + ImportAll> OutputElement<R> {
             Self::ColorSurface(e) => (Some(e.buffer()), None),
             Self::Effect(e) => (Some(e.surface.buffer()), None),
             Self::Plane(e) => (Some(&e.buffer), None),
+            Self::Folded(e) => match e.lying() {
+                Lying::Surface(e) => (Some(&e.buffer), None),
+                Lying::Picture(_) | Lying::Shape(_) => (None, None),
+            },
             Self::Mesh(e) => (e.buffer.as_ref(), None),
             Self::Cursor(c) => (None, Some(c.client_buffers())),
             _ => (None, None),
@@ -1755,10 +1772,13 @@ impl<R: EffectRenderer + ImportAll> OutputElement<R> {
             | Self::Image(_)
             | Self::Solid(_)
             | Self::Shape(_)
+            | Self::Sky(_)
             | Self::Cursor(_)
             | Self::Ghost(_)
             | Self::Scanout(_)
-            | Self::Mirrored(_) => false,
+            | Self::Mirrored(_)
+            | Self::Folded(_)
+            | Self::Shade(_) => false,
             Self::_GenericCatcher((_, never)) => match *never {},
         }
     }
@@ -3565,6 +3585,14 @@ impl<R: Renderer> SurfacePlane<R> {
         self.plane.clip_to(place);
     }
 
+    /// [`PlaneElement::over`] of its plane.
+    pub(super) fn over(self, part: Rect<f64, OutputPhysical>) -> Self {
+        Self {
+            plane: self.plane.over(part),
+            ..self
+        }
+    }
+
     /// `plane`, which samples the client buffer `buffer`.
     pub(super) fn new(plane: PlaneElement<R>, buffer: Buffer) -> Self {
         Self {
@@ -3585,7 +3613,6 @@ impl<R: Renderer> std::fmt::Debug for SurfacePlane<R> {
     }
 }
 
-#[cfg(test)]
 impl<R: Renderer> SurfacePlane<R> {
     /// How its plane draws.
     pub(crate) fn effect(&self) -> &super::effect::PlaneEffect {
@@ -3884,7 +3911,12 @@ impl SurfaceCrop {
         let place = rect_from_smithay(geometry)
             .ok()?
             .intersection(&rect_from_smithay(clip).ok()?)?;
-        let src = cropped_src(surface.src(), surface.transform(), geometry, place.to_f64());
+        let src = cropped_src(
+            surface.src(),
+            surface.transform(),
+            geometry.to_f64(),
+            place.to_f64(),
+        );
         Some(Self { place, src })
     }
 }

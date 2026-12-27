@@ -839,6 +839,9 @@ impl State {
         snapshot.post = self.scene_post(id, target);
         snapshot.cube = self.scene_cube(id, target);
         snapshot.declared = declared;
+        if snapshot.cube.is_some() || snapshot.declared.is_some() {
+            snapshot.sky = self.scene_sky(id, target);
+        }
         snapshot.cursor = self.scene_cursor(id);
         snapshot.indicator = self.scene_indicator(id);
         snapshot.scanout_panels = self.agent_panels_at(id, target);

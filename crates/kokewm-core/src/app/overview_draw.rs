@@ -46,6 +46,7 @@ mod measure;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 use koke_time::MonoTime;
 use smithay::backend::renderer::Color32F;
@@ -61,6 +62,7 @@ use super::overview::declared::mode::View;
 use super::thumbnails::{Resolved, geometry_corner_on};
 use crate::config::Rgba8;
 use crate::elements::declared::{NodeContent, SceneDeclared, SceneNode, SceneNodeWindow};
+use crate::elements::folded::SceneFold;
 use crate::elements::layer::layer_geometry;
 use crate::elements::scene::{OVERVIEW_PARTS, SceneCover, SceneWindow};
 use crate::fx::InPlace;
@@ -93,8 +95,9 @@ struct Drawn {
 }
 
 /// The element ids of a mode's drawing, kept across its frames: each node's namespace, its
-/// windows' thumbnails, its black, and the background. Only those of what the drawing shows
-/// stay, however long it stays open while windows come and go (F3-5 of the m8 R2 review).
+/// windows' thumbnails, its black and its shade, and the background. Only those of what the
+/// drawing shows stay, however long it stays open while windows come and go (F3-5 of the m8 R2
+/// review).
 #[derive(Debug)]
 struct Ids {
     parts: HashMap<NodeKey, usize>,
@@ -102,6 +105,7 @@ struct Ids {
     /// The thumbnails' ids the frame asked for.
     asked: HashSet<(NodeKey, WindowId)>,
     fills: HashMap<NodeKey, Id>,
+    shades: HashMap<NodeKey, Id>,
     background: Id,
 }
 
@@ -112,6 +116,7 @@ impl Default for Ids {
             thumbnails: HashMap::new(),
             asked: HashSet::new(),
             fills: HashMap::new(),
+            shades: HashMap::new(),
             background: Id::new(),
         }
     }
@@ -143,6 +148,10 @@ impl Ids {
         self.fills.entry(key).or_insert_with(Id::new).clone()
     }
 
+    fn shade(&mut self, key: NodeKey) -> Id {
+        self.shades.entry(key).or_insert_with(Id::new).clone()
+    }
+
     /// A frame of the drawing begins, of the nodes `kept`: the ids of the other nodes go
     /// (their namespaces free for new ones), and so do the thumbnails' ids the last frame did
     /// not ask for (a node's windows gone).
@@ -151,6 +160,7 @@ impl Ids {
         self.parts.retain(|key, _| kept.contains(key));
         (self.thumbnails).retain(|pair, _| kept.contains(&pair.0) && asked.contains(pair));
         self.fills.retain(|key, _| kept.contains(key));
+        self.shades.retain(|key, _| kept.contains(key));
     }
 }
 
@@ -298,6 +308,10 @@ impl State {
                 windows: self.face_windows(id, group),
                 panels: planned.panels,
                 fill: ids.fill(key),
+                fold: planned.fold.as_ref().map(|fold| SceneFold {
+                    fold: Rc::clone(fold),
+                    shade: ids.shade(key),
+                }),
             },
             (_, shows) => NodeContent::Thumbnails {
                 windows: (self.node_windows(id, shows).into_iter())

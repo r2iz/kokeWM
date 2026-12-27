@@ -60,13 +60,13 @@ fn whole(w: u32, h: u32) -> Sampling {
 }
 
 /// The renderer and the textures of the tests, on the GPU and as the reference sees them.
-struct Fixture {
+pub(super) struct Fixture {
     renderer: Renderer,
     textures: Vec<(Texture, RefTexture)>,
 }
 
 impl Fixture {
-    fn new(env: &GpuTestEnv, images: &[Image8]) -> Self {
+    pub(super) fn new(env: &GpuTestEnv, images: &[Image8]) -> Self {
         let mut renderer = Renderer::new(env.device()).expect("a renderer");
         let textures = images
             .iter()
@@ -91,9 +91,14 @@ impl Fixture {
         Self { renderer, textures }
     }
 
+    /// The GPU texture of image `i`.
+    pub(super) fn texture(&self, i: usize) -> Texture {
+        self.textures[i].0.clone()
+    }
+
     /// The `w`x`h` ARGB8888 image of `ops` drawn on the GPU, read back by the independent
     /// device.
-    fn draw(
+    pub(super) fn draw(
         &mut self,
         env: &GpuTestEnv,
         second: &SecondDevice,
@@ -123,7 +128,7 @@ impl Fixture {
 
     /// Draws the ops `scene` makes of the fixture's textures on the GPU and on the CPU, and
     /// compares them within `tol`.
-    fn check<F>(
+    pub(super) fn check<F>(
         &mut self,
         env: &GpuTestEnv,
         second: &SecondDevice,
@@ -229,6 +234,10 @@ fn map_op<T, U>(op: DrawOp<T>, f: &dyn Fn(T) -> U) -> DrawOp<U> {
                 clip,
                 damage,
             },
+            DrawOp::Pieces { op, pieces } => DrawOp::Pieces {
+                op: Box::new(map_op(*op, f)),
+                pieces,
+            },
             DrawOp::Blended { blend, op } => DrawOp::Blended {
                 blend,
                 op: Box::new(map_op(*op, f)),
@@ -293,6 +302,11 @@ fn map_op<T, U>(op: DrawOp<T>, f: &dyn Fn(T) -> U) -> DrawOp<U> {
                 clip,
                 damage,
             },
+            DrawOp::Sky { tex, draw, damage } => DrawOp::Sky {
+                tex: f(tex),
+                draw,
+                damage,
+            },
             DrawOp::Mesh { tex, draw, damage } => DrawOp::Mesh {
                 tex: f(tex),
                 draw,
@@ -323,7 +337,7 @@ fn reference((w, h): (i32, i32), ops: Vec<DrawOp<RefTexture>>) -> Image8 {
 }
 
 /// The opaque background of every scene.
-fn background<T>(size: (i32, i32)) -> DrawOp<T> {
+pub(super) fn background<T>(size: (i32, i32)) -> DrawOp<T> {
     DrawOp::Clear {
         color: CLEAR_8BIT,
         at: vec![full(size.0, size.1)],
