@@ -6,15 +6,20 @@
 
 use koke_dbus::Reply;
 use koke_dbus::mutter::{CastId, CastRequest, CastSource, CursorMode};
+use koke_geom::Point;
 use koke_gpu::testing::{GpuTestEnv, SecondDevice};
 use koke_pipewire::{BufferId, Memory, VideoFormat, XRGB8888};
 
 use super::hidden::{HIDE_SECRET, configure, map_secret, place};
 use super::locked::{lock, unlock};
+use super::losses::first_output;
 use super::{MAX_ITERATIONS, Session, WINDOW};
+use crate::app::input;
 use crate::app::screencast::switchable::{SWITCHABLE, ShareTarget, SwitchShareError};
+use crate::input::InputEvent;
 use crate::testkit::client::{ClientToplevel, ShmContents, TestClient};
 use crate::testkit::fake_cast_stream::{FakeCastStreams, FakeStream};
+use crate::testkit::input_codes::BTN_LEFT;
 use crate::vk_smithay::testing::read_image;
 use crate::wm::WindowId;
 
@@ -282,6 +287,16 @@ fn started<'a>(
     desk: &Desk,
     reader: Option<&'a SecondDevice>,
 ) -> Share<'a> {
+    started_with(s, client, desk.drawing, (reader, CursorMode::Hidden))
+}
+
+/// As [`started`], with the windows `drawing` and the cursor shown as told.
+fn started_with<'a>(
+    s: &mut Session,
+    client: &mut TestClient,
+    drawing: [ClientToplevel; 2],
+    (reader, cursor): (Option<&'a SecondDevice>, CursorMode),
+) -> Share<'a> {
     let streams = FakeCastStreams::default();
     let state = s.app.runtime.state_mut();
     state.serve_casts(Box::new(streams.clone()));
@@ -289,7 +304,7 @@ fn started<'a>(
     let request = CastRequest {
         id: CastId::from_raw(1),
         source: CastSource::Window { id: SWITCHABLE },
-        cursor: CursorMode::Hidden,
+        cursor,
     };
     state.start_cast(request, answer);
     let stream = streams.opened()[0].clone();
@@ -298,7 +313,7 @@ fn started<'a>(
         stream,
         reader,
         taken: 0,
-        drawing: desk.drawing,
+        drawing,
     };
     share.negotiate(s);
     assert_eq!(share.size(), (1280, 720));
@@ -401,5 +416,107 @@ fn a_switchable_share_is_black_while_the_session_is_locked() {
     drop(share);
     drop((client, locker));
     s.end();
+    env.finish();
+}
+
+/// An icon dragged out of a window before a rule hides that is in no frame of a share turned to
+/// its output, which shows both; without the rule the share shows both too.
+#[test]
+fn a_rule_saved_during_a_drag_hides_its_icon_from_a_share_turned_to_the_output() {
+    const PLACE: (i32, i32) = (10, 10);
+    const WINDOW_COLOR: [u8; 3] = [0x20, 0xd0, 0x30];
+    const ICON_COLOR: [u8; 3] = [0xc0, 0x20, 0x90];
+    let opaque = |[b, g, r]: [u8; 3]| [b, g, r, 0xff];
+    let env = GpuTestEnv::new("a_rule_saved_during_a_drag_hides_its_icon_from_a_share");
+    let second = env.second_device();
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut s = Session::start(&env, &[]);
+    configure(&mut s, &dir, "");
+    let mut client = s.connect();
+    client.create_data_device().expect("a data device");
+    let toplevel = map_secret(&mut s, &mut client, PLACE);
+    let all = [0, 0, WINDOW.0, WINDOW.1];
+    let painted = client.fill(toplevel, opaque(WINDOW_COLOR), all);
+    painted.expect("the window's color");
+
+    let output = first_output(&s);
+    let point = |s: &mut Session, x: f64, y: f64| {
+        let event = InputEvent::PointerMotionAbsolute {
+            output,
+            at: Point::new(x, y),
+            time_us: 1,
+        };
+        input::handle(s.app.runtime.state_mut(), event);
+    };
+    let told = |s: &mut Session, client: &mut TestClient| {
+        let told = client.sync();
+        s.until(client, "the client is told", |_, c| c.is_synced(told));
+    };
+    point(&mut s, 20.0, 20.0);
+    let press = InputEvent::PointerButton {
+        button: BTN_LEFT,
+        pressed: true,
+        time_us: 2,
+    };
+    input::handle(s.app.runtime.state_mut(), press);
+    told(&mut s, &mut client);
+    client
+        .start_drag(toplevel, "text/plain", b"secret", true)
+        .expect("a drag");
+    client.fill_drag_icon(opaque(ICON_COLOR)).expect("an icon");
+    told(&mut s, &mut client);
+    point(&mut s, 200.0, 120.0);
+
+    let drawing = [toplevel; 2];
+    let casting = (None, CursorMode::Embedded);
+    let mut share = started_with(&mut s, &mut client, drawing, casting);
+    configure(&mut s, &dir, HIDE_SECRET);
+    let state = s.app.runtime.state_mut();
+    let turned = state.switch_shares(ShareTarget::Output(output));
+    turned.expect("switched");
+    share.turns(&mut s, &mut client, Shown::Output, "to the output");
+
+    let shows = |pixels: &[u8], color: [u8; 3]| {
+        let pixels = pixels.as_chunks::<4>().0.iter();
+        pixels.filter(|pixel| pixel[..3] == color).count()
+    };
+    let both = [WINDOW_COLOR, ICON_COLOR];
+    // The frames to come, each with how much of it shows the window and the icon.
+    let next = |s: &mut Session, client: &mut TestClient| {
+        for _ in 0..MAX_ITERATIONS {
+            share.redraw(client);
+            s.app.runtime.state_mut().dispatch_casts();
+            let frame = share.stream.take_queued().pop();
+            share.stream.consume();
+            if let Some(frame) = frame {
+                let pixels = share.pixels(frame.buffer);
+                return both.map(|color| shows(&pixels, color));
+            }
+            s.iterate(Some(client));
+        }
+        panic!("no frame within {MAX_ITERATIONS} iterations");
+    };
+    for n in 0..2 * BUFFERS {
+        assert_eq!(next(&mut s, &mut client), [0, 0], "frame {n}");
+    }
+    let screen = s.screen(0, &second);
+    for color in both {
+        assert!(
+            shows(&screen.bytes, color) > 0,
+            "the output shows {color:?}"
+        );
+    }
+
+    configure(&mut s, &dir, "");
+    let shown = (0..MAX_ITERATIONS).any(|_| {
+        let [window, icon] = next(&mut s, &mut client);
+        window > 0 && icon > 0
+    });
+    assert!(shown, "nothing hides them any more");
+    s.app.runtime.state_mut().stop_cast(CastId::from_raw(1));
+    drop(share);
+    drop(client);
+    s.end();
+    drop(second);
     env.finish();
 }

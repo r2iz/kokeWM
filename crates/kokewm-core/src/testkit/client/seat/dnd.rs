@@ -4,6 +4,8 @@
 //! type (or not at all) and takes the data of when they are dropped.
 
 use std::os::fd::{AsFd, OwnedFd};
+#[cfg(all(test, feature = "gpu-tests"))]
+use std::os::unix::fs::FileExt as _;
 
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_data_device;
@@ -199,6 +201,24 @@ impl TestClient {
         }
         surface.damage(0, 0, BUFFER_WIDTH, BUFFER_HEIGHT);
         surface.commit();
+        Ok(())
+    }
+
+    /// Fills the icon of the client's latest drag with `pixel` (its B, G, R and A bytes) and
+    /// commits it.
+    #[cfg(all(test, feature = "gpu-tests"))]
+    pub(crate) fn fill_drag_icon(&mut self, pixel: [u8; 4]) -> Result<(), ClientError> {
+        let (surface, buffer) = self
+            .events
+            .seat_devices
+            .drags
+            .icon
+            .as_ref()
+            .ok_or(ClientError::MissingGlobal("a drag icon"))?;
+        let bytes = buffer.file.metadata().map_err(ClientError::Buffer)?.len();
+        let pixels = pixel.repeat(usize::try_from(bytes / 4).unwrap_or(0));
+        (buffer.file.write_all_at(&pixels, 0)).map_err(ClientError::Buffer)?;
+        commit_buffer(surface, &buffer.buffer);
         Ok(())
     }
 
