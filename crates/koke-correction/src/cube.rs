@@ -21,7 +21,7 @@ pub struct CubeLut {
     size: usize,
     /// The inputs of the first node and of the last, a channel each.
     domain: [[f64; 3]; 2],
-    /// Red's steps fastest, then green's, then blue's.
+    /// Within the signal ([0, 1]); red's steps fastest, then green's, then blue's.
     nodes: Vec<[f32; 3]>,
 }
 
@@ -74,7 +74,8 @@ pub enum CubeLineProblem {
 
 impl CubeLut {
     /// Reads the file in `bytes`. Its text may be in any encoding that contains ASCII: only
-    /// its title and its comments can have other characters, and they are not read.
+    /// its title and its comments can have other characters, and they are not read. Colors past
+    /// the ends of the signal are cut there.
     pub fn parse(bytes: &[u8]) -> Result<Self, CubeError> {
         let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
         let mut size = None;
@@ -96,7 +97,7 @@ impl CubeLut {
                 found += 1;
                 if found <= needed {
                     #[expect(clippy::cast_possible_truncation, reason = "far finer than a signal")]
-                    nodes.push(color.map(|v| v as f32));
+                    nodes.push(color.map(|v| v.clamp(0.0, 1.0) as f32));
                 }
                 continue;
             }
