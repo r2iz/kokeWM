@@ -53,8 +53,9 @@ const ROOMY: OffscreenUse = OffscreenUse {
 /// The size of a shot's layer the driver gives: the window's 64 × 48 with 4 px around.
 pub(crate) const EXTENT: (i32, i32) = (72, 56);
 
-/// A fixture of one output (two if `two`), whose window shots' spool is in a new directory:
-/// the fixture, that directory and the spool's path.
+/// A fixture of one output (two if `two`), whose window shots' spool is in a new directory in
+/// memory, as a session's is (a file synced on a busy disk takes seconds): the fixture, that
+/// directory and the spool's path.
 pub(crate) fn rig(two: bool) -> (Fixture, tempfile::TempDir, PathBuf) {
     let mut fixture = if two {
         Fixture::two_outputs()
@@ -62,7 +63,7 @@ pub(crate) fn rig(two: bool) -> (Fixture, tempfile::TempDir, PathBuf) {
         Fixture::new()
     }
     .expect("a fixture");
-    let base = tempfile::tempdir().expect("a directory");
+    let base = tempfile::tempdir_in("/dev/shm").expect("a directory");
     let spool = base.path().join("kokewm-t-shots");
     fixture.state_mut().open_window_shot_spool(&spool);
     (fixture, base, spool)

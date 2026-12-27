@@ -22,6 +22,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
 
 use super::Abort;
 use super::limits::PictureSize;
+use super::tests::{SMALL_DESKTOP, with_shots_dir};
 use crate::app::clock::MonotonicClock;
 use crate::app::focus::FocusTarget;
 use crate::app::overview::{Mode, Phase as OverviewPhase};
@@ -40,16 +41,17 @@ const WAIT: Duration = Duration::from_secs(10);
 /// A fixture of `outputs` (1 or 2) whose pictures go to a temporary directory, with a
 /// client's window focused.
 fn desk(outputs: usize) -> (Fixture, TestClient, ClientToplevel, tempfile::TempDir) {
-    let mut fixture = if outputs == 1 {
+    let fixture = if outputs == 1 {
         Fixture::new()
     } else {
         Fixture::two_outputs()
-    }
-    .expect("a fixture");
-    let dir = tempfile::tempdir().expect("a directory");
-    fixture
-        .state_mut()
-        .set_screenshot_dir(dir.path().to_owned());
+    };
+    desk_of(fixture.expect("a fixture"))
+}
+
+/// [`desk`] of `fixture`'s outputs.
+fn desk_of(fixture: Fixture) -> (Fixture, TestClient, ClientToplevel, tempfile::TempDir) {
+    let (mut fixture, dir) = with_shots_dir(fixture);
     let mut client = fixture.connect().expect("a client");
     let toplevel = fixture
         .map_toplevel(&mut client)
@@ -254,7 +256,8 @@ fn the_right_click_that_cancels_reaches_no_window() {
 /// frames without the cover; once read back it is written and its file is the answer.
 #[test]
 fn enter_makes_the_picture_without_the_cover() {
-    let (mut fixture, mut client, toplevel, dir) = desk(2);
+    let desktop = Fixture::with_outputs(&SMALL_DESKTOP).expect("a fixture");
+    let (mut fixture, mut client, toplevel, dir) = desk_of(desktop);
     let reply = begin(&mut fixture, 1, PickKind::Screenshot);
     fixture.key_combo(&[KEY_ENTER]);
     fixture.roundtrip(&mut client).expect("a roundtrip");
