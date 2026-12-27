@@ -341,15 +341,17 @@ fn a_hidden_windows_ghost_is_black_in_an_outputs_capture() {
     env.finish();
 }
 
-/// Maps a red window of [`SECRET`] in a clear glass and closes it: the first output's capture
-/// while its ghost, which its close holds still, blurs what is behind it. The window closes under
-/// the rules `closing`; `sharing` are saved before the capture. It closes another when the
+/// Maps a red window of [`SECRET`] in a clear glass, its client left out of it if `around`, and
+/// closes it: the first output's capture while its ghost, which its close holds still, blurs what
+/// is behind it. The window closes under the rules `closing`; `sharing` are saved before the
+/// capture. It closes another when the
 /// simulation jumped, which ends a ghost (a loop slower than `MAX_SIM_ADVANCE`).
 fn capture_of_a_bent_ghost(
     s: &mut Session,
     client: &mut TestClient,
     dir: &tempfile::TempDir,
     [closing, sharing]: [&str; 2],
+    around: bool,
 ) -> Vec<u8> {
     let ghosts = |s: &Session| s.app.runtime.state().fx_under_way().ghosts;
     let jumps = |s: &mut Session| s.app.runtime.state_mut().fx_mut().sim_jumps();
@@ -363,7 +365,11 @@ fn capture_of_a_bent_ghost(
             .expect("a red commit");
         let id = s.app.runtime.state().windows().focus().expect("a window");
         let size = (WINDOW.0 as u32, WINDOW.1 as u32);
-        let glass = barred_glass_decoration(size, 6.0, Color(0), GREEN);
+        let glass = if around {
+            tinted_glass_decoration(size, 6.0, Color(0), Some(false), None)
+        } else {
+            barred_glass_decoration(size, 6.0, Color(0), GREEN)
+        };
         dress(s, client, id, glass);
         client.destroy_toplevel(secret).expect("it goes");
         let gone = client.sync();
@@ -393,7 +399,8 @@ fn capture_of_a_bent_ghost(
 /// A hidden glass window that a policy's own effect bends as it closes leaves nothing of itself
 /// in a capture: no pixel of its contents, and none of what its glass blurs through a mask on
 /// the bent mesh. Each pixel is black, or what it is without the window. So it is when the rule
-/// is saved once the window bends away. Without the rule the same ghost shows in the capture.
+/// is saved once the window bends away, and with a mask that leaves the client out. Without the
+/// rule the same ghost shows in the capture.
 #[test]
 fn a_hidden_windows_bent_ghost_leaves_only_black_in_an_outputs_capture() {
     let env =
@@ -408,12 +415,14 @@ fn a_hidden_windows_bent_ghost_leaves_only_black_in_an_outputs_capture() {
     let bare = captured(&mut s, &mut client, capture);
     client.destroy_capture(capture);
 
-    for (rules, hidden) in [
-        ([HIDE_SECRET; 2], true),
-        (["", HIDE_SECRET], true),
-        (["", ""], false),
+    for (rules, around, hidden) in [
+        ([HIDE_SECRET; 2], false, true),
+        (["", HIDE_SECRET], false, true),
+        (["", ""], false, false),
+        ([HIDE_SECRET; 2], true, true),
+        (["", ""], true, false),
     ] {
-        let pixels = capture_of_a_bent_ghost(&mut s, &mut client, &dir, rules);
+        let pixels = capture_of_a_bent_ghost(&mut s, &mut client, &dir, rules, around);
         let of = |takes: fn([u8; 3], [u8; 3]) -> bool| {
             within([0, 0, OUTPUT.0, OUTPUT.1])
                 .filter(|&at| takes(bgr_of(&pixels, at), bgr_of(&bare, at)))
@@ -422,13 +431,13 @@ fn a_hidden_windows_bent_ghost_leaves_only_black_in_an_outputs_capture() {
         let black = of(|got, bare| got == [0; 3] && bare != [0; 3]);
         let shown = of(|got, bare| got != [0; 3] && got != bare);
         if hidden {
-            assert_eq!(shown, 0, "{rules:?}: pixels of the ghost's");
+            assert_eq!(shown, 0, "{rules:?}, {around}: pixels of the ghost's");
             assert!(
                 black > 100,
-                "{rules:?}: black over the other window: {black}"
+                "{rules:?}, {around}: black over the other window: {black}"
             );
         } else {
-            assert!(shown > 1000, "the ghost shows: {shown}");
+            assert!(shown > 1000, "the ghost shows, {around}: {shown}");
         }
         s.app.runtime.state_mut().end_ghosts();
         s.until(&mut client, "the outputs settle", |s, _| {

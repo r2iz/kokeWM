@@ -3,6 +3,7 @@
 //! window is hidden: nothing of a hidden window shows through one, nor as one.
 
 use super::*;
+use crate::fx::Tilt;
 
 /// How far a window is turned, about its frame's middle.
 const TURN: f64 = 0.2;
@@ -109,6 +110,73 @@ fn a_hidden_turned_glass_window_leaves_only_black() {
     }
     assert!(black > 1000, "over the other window: {black}");
     assert!(red > 2000, "the output shows it: {red}");
+    drop(client);
+    s.end();
+    drop(second);
+    env.finish();
+}
+
+/// A hidden glass window closes as the user turned it, in its plane or in depth: each pixel of
+/// the capture is black, or what it is without the window, while the output shows it fade.
+#[test]
+fn a_hidden_window_closing_as_it_was_turned_leaves_only_black() {
+    let env = GpuTestEnv::new("a_hidden_window_closing_as_it_was_turned_leaves_only_black");
+    let second = env.second_device();
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut s = Session::start(&env, &[]);
+    configure(&mut s, &dir, &[SLOW_FADES, HIDE_SECRET].concat());
+    let mut client = s.connect();
+    s.map_white_window(&mut client);
+    place(&mut s, &mut client, AT_FRAME);
+    let capture = capture_output(&mut s, &mut client);
+    let bare = captured(&mut s, &mut client, capture);
+    client.destroy_capture(capture);
+
+    let tilt = Tilt::default().rotated(0.6, -0.4);
+    for (name, rotation, tilt) in [("turned", 0.3, Tilt::default()), ("tilted", 0.2, tilt)] {
+        let secret = map_decorated_window(&mut s, &mut client);
+        client.set_app_id(secret, SECRET).expect("an app ID");
+        client
+            .fill(secret, [0, 0, 255, 255], [0, 0, WINDOW.0, WINDOW.1])
+            .expect("a red commit");
+        let id = s.app.runtime.state().windows().focus().expect("a window");
+        let size = (WINDOW.0 as u32, WINDOW.1 as u32);
+        let glass = barred_glass_decoration(size, 6.0, Color(0), GREEN);
+        dress(&mut s, &mut client, id, glass);
+        let state = s.app.runtime.state_mut();
+        state.fx_mut().set_rotation(id, rotation);
+        state.fx_mut().set_tilt(id, tilt);
+        state.redraw_scene();
+        settle(&mut s, &mut client);
+
+        s.app.runtime.state_mut().animate_as_configured();
+        client.destroy_toplevel(secret).expect("it goes");
+        let gone = client.sync();
+        let ghosts = |s: &Session| s.app.runtime.state().fx_under_way().ghosts;
+        s.until(&mut client, "its ghost shows", |s, c| {
+            c.is_synced(gone) && ghosts(s) == 1
+        });
+        let capture = capture_output(&mut s, &mut client);
+        let pixels = captured(&mut s, &mut client, capture);
+        client.destroy_capture(capture);
+        assert_eq!(ghosts(&s), 1, "{name}: it fades still");
+        let screen = s.screen(0, &second);
+        let (mut black, mut red) = (0, 0);
+        for at in within([0, 0, OUTPUT.0, OUTPUT.1]) {
+            let (got, was) = (bgr_of(&pixels, at), bgr_of(&bare, at));
+            assert!(
+                got == [0; 3] || got == was,
+                "{name}: {at:?}: {got:?} for {was:?}"
+            );
+            black += u32::from(got != was);
+            let [b, g, r] = bgr(&screen, (at.0 as usize, at.1 as usize));
+            red += u32::from(r > 100 && b < r / 2 && g < r / 2);
+        }
+        assert!(black > 500, "{name}: over the other window: {black}");
+        assert!(red > 1000, "{name}: the output shows it: {red}");
+        s.app.runtime.state_mut().end_ghosts();
+        settle(&mut s, &mut client);
+    }
     drop(client);
     s.end();
     drop(second);
