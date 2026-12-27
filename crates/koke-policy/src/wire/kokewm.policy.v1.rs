@@ -339,13 +339,13 @@ pub struct RefusedBinding {
     pub spec: ::prost::alloc::string::String,
     #[prost(enumeration = "BindingRefusal", tag = "2")]
     pub reason: i32,
-    /// kokeWM's words for why, for the log.
+    /// kokeWM's words for why, for the log. Empty where the message has no room for them.
     #[prost(string, tag = "3")]
     pub detail: ::prost::alloc::string::String,
 }
 /// kokeWM read the policy's declarations (after its SetBindings, and again when the
 /// configuration's bindings change) and refused these; it bound the others. Empty when it
-/// bound them all.
+/// bound them all. Always one message, however many they are.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct BindingsRefused {
     #[prost(message, repeated, tag = "1")]
@@ -359,7 +359,7 @@ pub struct RefusedDeclaration {
     /// a DeclareImage, 0.
     #[prost(uint32, tag = "2")]
     pub index: u32,
-    /// kokeWM's words for why, for the log.
+    /// kokeWM's words for why, for the log. Empty for the later ones of very many.
     #[prost(string, tag = "3")]
     pub detail: ::prost::alloc::string::String,
     /// Why, for the host to act on. Absent: version 2 (the detail alone). Version 3.
@@ -382,7 +382,7 @@ pub struct RefusedDeclaration {
     pub shader: ::prost::alloc::vec::Vec<u8>,
 }
 /// kokeWM read a declaration of the policy and refused these parts of it (it took the
-/// others). Version 2.
+/// others). More than a frame holds are told in several of these, in order. Version 2.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct DeclarationsRefused {
     #[prost(message, repeated, tag = "1")]
@@ -2305,13 +2305,14 @@ pub struct OverlayId {
 }
 /// Shows an overlay for a time: a small UI tree kokeWM draws above everything of one output, on
 /// that output alone (no capture, mirror or agent sees it), and takes away by itself. It takes no
-/// input and no focus and keeps no place from the windows. No declaration: nothing keeps it for
-/// a later host, and ResetDeclarations leaves the ones shown to their time. An overlay of the
-/// same id shown again takes the tree, the place and the time of the last one, its nodes moving
-/// on as a decoration's do; kokeWM fades it in as it comes and out as it goes. Shown again and
-/// again without a pause it still goes after 60 s, and a later one starts anew. While the session
-/// is locked none is shown, and the ones shown go. Refused (OVERLAY, its id in declared_id): a
-/// fifth overlay at once (BUDGET); an image kokeWM does not hold (UNKNOWN_IMAGE); INVALID: a
+/// input and no focus and keeps no place from the windows. No declaration: nothing keeps it for a
+/// later host, and ResetDeclarations leaves the ones shown to their time. An overlay of the same
+/// id shown again takes the tree, the place and the time of the last one, its nodes moving on as a
+/// decoration's do; kokeWM fades it in as it comes and out as it goes. Shown again and again
+/// without a pause it still goes after 60 s, and a later one starts anew. While the session is
+/// locked none is shown, and the ones shown go. Only the first 64 of these in one Commands are
+/// read, those with no tree among them. Refused (OVERLAY, its id in declared_id): one past the 64,
+/// and a fifth overlay at once (BUDGET); an image kokeWM does not hold (UNKNOWN_IMAGE); INVALID: a
 /// tree past a cap of the UI's (64 nodes for an overlay), whose root's width and height are not
 /// each 1 to 640 px, or with a client area, a role, resize edges, a hover or pressed style, a
 /// binding, a track of another trigger than APPEAR, a backdrop, a shader fill, or a window's

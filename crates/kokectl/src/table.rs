@@ -323,7 +323,8 @@ pub(crate) const COMMANDS: &[Spec] = &[
         flags: &[],
         about: "send the policy the message NAME (up to 64 bytes) with the text BODY (up to 4096 \
                 bytes, empty if left out), whose meaning is the policy's own; an error if no \
-                policy process that takes messages decides now, or after 64 in a second",
+                policy process that takes messages decides now, or after 64 in a second; to \
+                send --help or -h, put -- before policy",
         example: "policy message volume 42",
     },
     Spec {

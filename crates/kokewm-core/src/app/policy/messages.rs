@@ -35,22 +35,23 @@ pub(crate) enum NotSent {
 pub(super) struct Messages(VecDeque<MonoTime>);
 
 impl Messages {
-    /// Whether one more may go at `now`, which counts it.
-    fn admit(&mut self, now: MonoTime) -> bool {
+    /// Whether one more may go at `now`.
+    fn has_room(&mut self, now: MonoTime) -> bool {
         while (self.0.front()).is_some_and(|&at| now.saturating_duration_since(at) >= PER) {
             self.0.pop_front();
         }
-        let admitted = self.0.len() < MOST;
-        if admitted {
-            self.0.push_back(now);
-        }
-        admitted
+        self.0.len() < MOST
+    }
+
+    /// One went at `now`.
+    fn went(&mut self, now: MonoTime) {
+        self.0.push_back(now);
     }
 }
 
 impl State {
     /// Passes the message `name`, with `body`, on to the policy. Sent is not handled: the
-    /// policy may know no message of the name.
+    /// policy may know no message of the name, or go before it reads this one.
     pub(crate) fn send_policy_message(
         &mut self,
         name: String,
@@ -71,10 +72,14 @@ impl State {
             return Err(NotSent::OldHost(version));
         }
         let now = self.policy.now();
-        if !self.policy.messages.admit(now) {
+        if !self.policy.messages.has_room(now) {
             return Err(NotSent::TooMany);
         }
-        self.tell_policy_event(Event::Message(message));
+        if !self.tell_policy_event(Event::Message(message)) {
+            let why = "the connection to the policy process broke";
+            return Err(NotSent::NoHost(why));
+        }
+        self.policy.messages.went(now);
         Ok(())
     }
 }

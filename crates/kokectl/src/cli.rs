@@ -69,6 +69,8 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, UsageError> {
     let own = |words: &[&str]| words.iter().map(|&w| w.to_owned()).collect::<Vec<_>>();
     let request = match words.as_slice() {
         ["__complete", "--", typed @ ..] => return Ok(Command::Complete(own(typed))),
+        ["--", "policy", "message", name] => policy_message(name, ""),
+        ["--", "policy", "message", name, body] => policy_message(name, body),
         ["help" | "--help" | "-h"] => return Ok(Command::Help(vec![])),
         ["help", topic @ ..] | [topic @ .., "--help" | "-h"] => {
             if table::topic(topic).is_empty() {
@@ -139,7 +141,8 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, UsageError> {
     Ok(Command::Request(request))
 }
 
-/// `policy message`: any text goes as it is, `-5` too; kokeWM says what is too long.
+/// `policy message`: any text goes as it is, `-5` too; kokeWM says what is too long. After a
+/// first `--` so do `--help` and `-h`, which ask for the help otherwise.
 fn policy_message(name: &str, body: &str) -> Request {
     Request::PolicyMessage {
         name: name.to_owned(),
@@ -1090,6 +1093,35 @@ mod tests {
         // The shells pass an empty word being typed.
         let typed = [OsString::from("__complete"), "--".into(), "".into()];
         assert_eq!(parse(&typed), Ok(Command::Complete(vec![String::new()])));
+    }
+
+    /// After a first `--` a message's name and body are only that, `--help` too; without it the
+    /// last word asks for the help as after any command.
+    #[test]
+    fn a_message_of_any_text_goes_after_two_dashes() {
+        for (line, name, body) in [
+            ("-- policy message volume --help", "volume", "--help"),
+            ("-- policy message volume -h", "volume", "-h"),
+            ("-- policy message --help", "--help", ""),
+            ("-- policy message -h", "-h", ""),
+            ("-- policy message -- --", "--", "--"),
+            ("-- policy message volume 42", "volume", "42"),
+        ] {
+            assert_eq!(request(line), message(name, body), "{line:?}");
+        }
+        let help = Command::Help(vec!["policy".into(), "message".into()]);
+        for line in ["policy message --help", "policy message -h"] {
+            assert_eq!(parse(&args(line)).as_ref(), Ok(&help), "{line:?}");
+        }
+        for line in [
+            "-- policy message",
+            "-- policy message volume 4 2",
+            "-- policy restart",
+            "-- outputs",
+            "--",
+        ] {
+            assert!(parse(&args(line)).is_err(), "{line:?}");
+        }
     }
 
     fn change(output: &str) -> OutputTestChange {

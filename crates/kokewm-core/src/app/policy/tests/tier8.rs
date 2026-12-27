@@ -15,6 +15,7 @@ use super::Hosted;
 use crate::app::census_keys::OSD_OVERLAYS;
 use crate::app::policy::messages::NotSent;
 use crate::app::policy::remote::RemoteLimits;
+use crate::testkit::fake_policy::FakePolicy;
 use crate::testkit::fixture::Fixture;
 
 fn hosted(version: u32) -> Hosted {
@@ -120,6 +121,51 @@ fn a_message_is_refused_without_a_host_that_can_take_it() {
     assert!(bodies(&mut hosted).is_empty());
     assert_eq!(message(&mut hosted, "42"), Ok(()));
     assert_eq!(bodies(&mut hosted), ["42"]);
+}
+
+/// Sent means that the host's connection took it.
+#[test]
+fn a_message_the_connection_does_not_take_is_refused() {
+    let mut hosted = hosted(8);
+    // The host goes, which no loop has seen yet.
+    let (_, other) = FakePolicy::pair().expect("a socket pair");
+    drop(std::mem::replace(&mut hosted.host, other));
+    let refused = message(&mut hosted, "42");
+    assert!(matches!(refused, Err(NotSent::NoHost(_))), "{refused:?}");
+
+    // It does not count: the next host gets as many as if none had been sent.
+    let (ours, host) = FakePolicy::pair().expect("a socket pair");
+    hosted.host = host;
+    hosted.connect(ours);
+    for _ in 0..MOST {
+        assert_eq!(message(&mut hosted, "43"), Ok(()));
+    }
+    assert_eq!(message(&mut hosted, "44"), Err(NotSent::TooMany));
+}
+
+/// A host that reads nothing has its messages taken for it to read, until they are too many.
+#[test]
+fn a_message_that_breaks_the_connection_is_refused() {
+    let limits = RemoteLimits {
+        unread: 16 * 1024,
+        ..RemoteLimits::default()
+    };
+    let fixture = Fixture::new().expect("a fixture");
+    let mut hosted = Hosted::opened(fixture, limits, 8, true);
+    let body = "x".repeat(4096);
+    let mut sent = 0;
+    let refused = loop {
+        match message(&mut hosted, &body) {
+            Ok(()) => sent += 1,
+            Err(refused) => break refused,
+        }
+    };
+    assert!((3..20).contains(&sent), "{sent} waited");
+    let NotSent::NoHost(why) = refused else {
+        panic!("not for its connection: {refused:?}");
+    };
+    assert!(why.contains("broke"), "the first it did not take: {why}");
+    assert!(hosted.host.is_closed());
 }
 
 #[test]

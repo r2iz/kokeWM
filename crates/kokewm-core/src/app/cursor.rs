@@ -496,20 +496,25 @@ impl State {
             .policy_cursor_shown()
             .map(|c| (c.id, c.hotspot, c.form, c.brightness))?;
         let frame = self.outputs.get(id)?.frame;
-        let output = frame.logical_rect().to_f64();
         // On the output's pixel grid as the plain cursor is ([`Self::scene_cursor`]): the two are
         // the same pixels apart wherever the pointer is.
         let tip = frame.snap(self.pointer_location()).ok()?;
         let px = |logical: f64| frame.scale().logical_to_physical_f64(logical).round() as i32;
-        let corner = frame.physical_to_global(Point::new(
+        let corner = Point::new(
             tip.x().checked_sub(px(hotspot.x))?,
             tip.y().checked_sub(px(hotspot.y))?,
-        ));
+        );
+        // By the pixels it covers: the output's logical size may end before its last pixel.
+        let shows = |size| {
+            SceneCursorDecoration::size_on(frame.scale(), size)
+                .and_then(|size| Rect::new(corner, size))
+                .is_ok_and(|drawn| drawn.intersects(&Rect::from_size(frame.physical_size())))
+        };
         let (picture, animating) = match self.cursor.declared.live_size(cursor) {
             Some((w, h)) => {
                 // Off this output it asks for no picture and no frame.
                 let size = Size::new(f64::from(w), f64::from(h)).ok()?;
-                if !Rect::new(corner, size).ok()?.intersects(&output) {
+                if !shows(size) {
                     return None;
                 }
                 let live = self.cursor.declared.live_picture(
@@ -539,13 +544,12 @@ impl State {
         };
         let (w, h) = picture.logical_size();
         let size = Size::new(w, h).ok()?;
-        let shows = Rect::new(corner, size).ok()?.intersects(&output);
         let pixels = Size::new(
             i32::try_from(picture.width).ok()?,
             i32::try_from(picture.height).ok()?,
         )
         .ok()?;
-        let drawn = shows.then(|| SceneCursorDecoration {
+        let drawn = shows(size).then(|| SceneCursorDecoration {
             size,
             replaces: form == CursorForm::Replace,
             brightness,
@@ -553,7 +557,7 @@ impl State {
                 key: POLICY_CURSOR,
                 size: pixels,
                 pixels: picture.pixels,
-                loc: corner,
+                loc: frame.physical_to_global(corner),
             },
         });
         if drawn.is_some() && animating {

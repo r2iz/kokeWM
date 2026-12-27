@@ -1586,6 +1586,7 @@ mod tests {
         ColorOverrides, ConfigureError, DesiredColor, HeadId, PlanError, Power,
     };
     use crate::output::vrr::VrrMode;
+    use crate::testkit::fake_policy::FakePolicy;
     use crate::testkit::fixture::Fixture;
 
     /// A loop data around a fixture's state: it records what the requests that act ask of
@@ -3364,6 +3365,28 @@ mod tests {
         assert!(why.contains("gave up"), "{why}");
         assert_eq!(answered(&mut target, "").0, ErrorCode::BadRequest);
         assert_eq!(answered(&mut target, "a\nb").0, ErrorCode::BadRequest);
+    }
+
+    /// A message is answered for once the connection to the policy process took it, so
+    /// `kokectl` ends with an error where that broke.
+    #[test]
+    fn a_message_the_connection_does_not_take_is_refused() {
+        let mut target = Target::with_one_output();
+        let (ours, mut host) = FakePolicy::pair().expect("a socket pair");
+        let conn = target.state_mut().connect_policy(ours).expect("connected");
+        host.hello_in(8);
+        assert!(target.state_mut().policy_readable(conn));
+        let message = || Request::PolicyMessage {
+            name: "volume".into(),
+            body: "42".into(),
+        };
+        assert_eq!(target.answer(message()), Response::Ok(Value::Null));
+
+        // The host goes, which no loop has seen yet.
+        drop(host);
+        let (code, why) = error(target.answer(message()));
+        assert_eq!(code, ErrorCode::Refused);
+        assert!(why.contains("connection to the policy process"), "{why}");
     }
 
     /// m2-plan 4.8 (O3 with I5): `ime restart` whose start check refuses (another fcitx5

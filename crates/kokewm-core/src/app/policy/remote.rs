@@ -421,21 +421,26 @@ impl Remote {
 
     /// Sends `msg` as the session's version has it (nothing if it has no such message), to
     /// a host that answers, after `world` (as the version sends it) when the host has not
-    /// been sent it (but for its serial); cuts the connection when it cannot.
-    fn send_with(&mut self, world: &World, msg: ToPolicy) {
+    /// been sent it (but for its serial); cuts the connection when it cannot. Returns whether
+    /// the connection took `msg`: the host may not have read it yet.
+    fn send_with(&mut self, world: &World, msg: ToPolicy) -> bool {
         if self.arbiter.link() != Link::Ready {
-            return;
+            return false;
         }
         let version = self.arbiter.version().unwrap_or(1);
         let Some(msg) = tier::outgoing(msg, version) else {
-            return;
+            return false;
         };
         let Some(connection) = &mut self.connection else {
-            return;
+            return false;
         };
         let sent = send_world(connection, world, version);
-        if let Err(e) = sent.and_then(|()| connection.channel.send(msg)) {
-            self.cut(&e);
+        match sent.and_then(|()| connection.channel.send(msg)) {
+            Ok(()) => true,
+            Err(e) => {
+                self.cut(&e);
+                false
+            }
         }
     }
 
@@ -593,8 +598,8 @@ impl PolicyPort for Remote {
     }
 
     /// The event goes to a host that answers (another gets the whole world later).
-    fn notify(&mut self, ev: Event, world: &World) {
-        self.send_with(world, ToPolicy::Event(ev));
+    fn notify(&mut self, ev: Event, world: &World) -> bool {
+        self.send_with(world, ToPolicy::Event(ev))
     }
 
     fn poll(&mut self, now: MonoTime, out: &mut Vec<Decision>) {

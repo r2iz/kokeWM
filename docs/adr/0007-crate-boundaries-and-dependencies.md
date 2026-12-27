@@ -61,6 +61,8 @@
 - `wayland-protocols-plasma` 0.3.12 からは KDE の blur だけを使う([ADR-040](0040-client-background-blur.md))。`blur.xml` は LGPL-2.1-or-later なので、ライセンス本文を[ライセンスのバンドル](../../data/licenses/README.md)に含める。
 - `wayland-scanner` 0.31.11 は、バインディングを提供する crate がないプロトコルの XML からコードを生成する。対象は `xdg-session-management-v1`([ADR-038](0038-session-restore.md))。
 
+2026-12-27 に、`koke-text` の依存に `unicode-segmentation` 1.13.3 を加えた。cosmic-text は、これで分けた文字の先頭でだけ、続きを組むフォントを読む。`koke-text` も同じ区切りでフォントを選ばないと、1 つの文字の途中で変えたフォントが無視される。cosmic-text が以前から使っている crate なので、`Cargo.lock` の版は 1 つのまま変わらない。cosmic-text を更新するときは、区切り方が変わっていないことも確かめる。
+
 ### 6. 公開 API とエラー型を限定する
 
 通常は `pub(crate)` にし、crate の外で必要な型と操作だけを `pub` にする。L0 と L1 には `#![warn(missing_docs)]` を指定する。ライブラリごとに `thiserror` でエラー型を定義し、`anyhow` は実行ファイルに限定する。外部ライブラリのエラー型を直接公開しない。

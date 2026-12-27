@@ -5,7 +5,7 @@
 //!
 //! | When | What |
 //! |---|---|
-//! | the policy shows one ([`State::show_overlays`]) | checked (`koke_policy::overlay`) and kept to be laid out; one shown already stays as long as the new one is to |
+//! | the policy shows one ([`State::show_overlays`]) | dropped if the session is locked or its output is not lit; else checked (`koke_policy::overlay`) and kept to be laid out; one shown already stays as long as the new one is to |
 //! | once a loop ([`State::run_overlays`]) | the new ones are laid out, and shown once their texts are measured ([`PATIENCE`] at most: until then the overlay shows what it showed); those whose time is over, whose output went, and all while the session is locked go |
 //! | an output's frame ([`State::overlays_on`], [`State::overlay_pieces`]) | what it shows of them at its target time; [`layer`] draws them |
 //! | the policy is handed over to FloatingPolicy ([`State::clear_overlays`]) | all go at once |
@@ -32,7 +32,9 @@ use koke_policy::contract::ui::{UiDecoration, UiVec2};
 use koke_policy::contract::{
     Overlay, OverlayAnchor, OverlayId, PolicyOutputId, RefusedDeclaration, ShowOverlay,
 };
-use koke_policy::overlay::{self, CheckedOverlay, MAX_OVERLAYS, OverlayChange, OverlayRefusal};
+use koke_policy::overlay::{
+    self, CheckedOverlay, MAX_OVERLAYS, MAX_PER_BATCH, OverlayChange, OverlayRefusal,
+};
 use koke_policy::ui::limits::MAX_OVERLAY_NODES;
 use koke_resource::census::Tracked;
 use koke_time::{Clock, MonoTime};
@@ -158,10 +160,14 @@ impl Shown {
         now.chain(self.next.iter().map(|(look, _)| look.output))
     }
 
-    /// What of it is of an output that is `gone` goes.
-    fn leave(&mut self, gone: impl Fn(OutputId) -> bool) {
+    /// What of it is of an output that is `gone` goes at `t`. One that was to go to such an
+    /// output from another fades there: the time it has now was for the output that is gone.
+    fn leave(&mut self, gone: impl Fn(OutputId) -> bool, t: MonoTime) {
         self.now.take_if(|drawn| gone(drawn.look.output));
-        self.next.take_if(|(look, _)| gone(look.output));
+        let next = self.next.take_if(|(look, _)| gone(look.output));
+        if let (Some(_), Some(drawn)) = (next, &mut self.now) {
+            drawn.span.end(t);
+        }
     }
 
     /// Whether nothing of it is left at `t`.
@@ -203,13 +209,17 @@ impl State {
     pub(super) fn show_overlays(&mut self, changes: Vec<OverlayChange>) -> Vec<RefusedDeclaration> {
         let now = self.clock.now();
         let mut refused = Vec::new();
-        for OverlayChange { index, show } in changes {
+        for (place, OverlayChange { index, show }) in changes.into_iter().enumerate() {
             let ShowOverlay { id, overlay } = *show;
-            let Some(overlay) = overlay else {
-                self.end_overlay(id, now);
-                continue;
+            let taken = match overlay {
+                _ if place >= MAX_PER_BATCH => Err(OverlayRefusal::PastBatch),
+                Some(overlay) => self.show_overlay(id, overlay, now),
+                None => {
+                    self.end_overlay(id, now);
+                    Ok(())
+                }
             };
-            if let Err(why) = self.show_overlay(id, overlay, now) {
+            if let Err(why) = taken {
                 tracing::debug!(%why, overlay = id.0, "refusing an overlay of the policy's");
                 refused.push(why.told(index, id));
             }
@@ -223,19 +233,20 @@ impl State {
         overlay: Overlay,
         now: MonoTime,
     ) -> Result<(), OverlayRefusal> {
+        if self.session_locked() {
+            return Ok(());
+        }
+        let Some(output) = self.overlay_output(overlay.output) else {
+            return Ok(());
+        };
         let checked = overlay::check(overlay, self.policy.images())?;
+        self.sweep_overlays(now);
         let place = self.osd.overlays.iter().position(|shown| shown.id == id);
         if place.is_none() && self.osd.overlays.len() >= MAX_OVERLAYS {
             return Err(OverlayRefusal::TooMany);
         }
         let time = checked.time;
         let tree = standalone(&checked).map_err(|e| OverlayRefusal::Layout(e.to_string()))?;
-        if self.session_locked() {
-            return Ok(());
-        }
-        let Some(output) = self.overlay_output(checked.output) else {
-            return Ok(());
-        };
         let look = Look {
             _images: self.pin_policy_images(tree.image_keys().iter().map(Vec::as_slice)),
             tree: Arc::new(tree),
@@ -290,6 +301,15 @@ impl State {
         self.overlays_gone(gone);
     }
 
+    /// The overlays of which nothing is left at `now` go.
+    fn sweep_overlays(&mut self, now: MonoTime) {
+        let (gone, stay) = std::mem::take(&mut self.osd.overlays)
+            .into_iter()
+            .partition(|shown| shown.is_over(now));
+        self.osd.overlays = stay;
+        self.overlays_gone(gone);
+    }
+
     fn overlays_gone(&mut self, gone: Vec<Shown>) {
         let mut outputs = BTreeSet::new();
         for shown in &gone {
@@ -322,13 +342,9 @@ impl State {
         }
         let now = self.clock.now();
         for shown in &mut self.osd.overlays {
-            shown.leave(|id| self.outputs.get(id).is_none());
+            shown.leave(|id| self.outputs.get(id).is_none(), now);
         }
-        let (gone, stay) = std::mem::take(&mut self.osd.overlays)
-            .into_iter()
-            .partition(|shown| shown.is_over(now));
-        self.osd.overlays = stay;
-        self.overlays_gone(gone);
+        self.sweep_overlays(now);
         self.lay_out_overlays(now);
         for key in self.osd.motion.settle(now) {
             self.publish_overlay(key, now);

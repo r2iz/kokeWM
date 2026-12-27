@@ -15,6 +15,7 @@ swash.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 unicode-script.workspace = true
+unicode-segmentation.workspace = true
 
 [dev-dependencies]
 # The thread's CPU time of the main loop's share (tests/loop_budget.rs).

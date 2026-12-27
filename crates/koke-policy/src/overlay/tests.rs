@@ -253,7 +253,7 @@ fn a_margin_is_clamped_and_one_that_is_not_finite_is_refused() {
 }
 
 /// The refusals the host acts on: an image it has to send again, by its key, and an overlay
-/// past the ones shown at once.
+/// past the ones shown at once or read of a batch.
 #[test]
 fn a_refusal_names_the_overlay_and_what_is_missing() {
     let image = |key: Vec<u8>| with_child(|n| n.content = UiContent::ImageKey(key));
@@ -264,8 +264,10 @@ fn a_refusal_names_the_overlay_and_what_is_missing() {
     assert_eq!((told.index, told.declared_id), (3, Some(9)));
     assert_eq!(told.reason, Some(DeclarationRefusal::UnknownImage));
     assert_eq!(told.image, vec![1; 32]);
-    let past = OverlayRefusal::TooMany.told(0, OverlayId(5));
-    assert_eq!(past.reason, Some(DeclarationRefusal::Budget));
+    for past in [OverlayRefusal::TooMany, OverlayRefusal::PastBatch] {
+        let told = past.told(0, OverlayId(5));
+        assert_eq!(told.reason, Some(DeclarationRefusal::Budget), "{past}");
+    }
 }
 
 fn shader_fill() -> UiShaderFill {

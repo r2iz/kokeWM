@@ -57,22 +57,35 @@ fn message(name: &str, body: &str) -> ToPolicy {
     }))
 }
 
-/// A message with a body, one without, one of several lines; an overlay refused for an image.
+/// A message with a body, one without, one of several lines; an overlay refused for an image, one
+/// refused without a word.
 fn to_the_policy() -> Vec<ToPolicy> {
     vec![
         message("volume", "42"),
         message("mute", ""),
         message("note", "音量\n42 %"),
-        ToPolicy::Event(Event::DeclarationsRefused(vec![RefusedDeclaration {
-            kind: DeclarationKind::Overlay,
-            index: 1,
-            detail: "an image kokeWM does not hold".into(),
-            reason: Some(DeclarationRefusal::UnknownImage),
-            image: vec![9; 32],
-            slot: None,
-            declared_id: Some(7),
-            shader: Vec::new(),
-        }])),
+        ToPolicy::Event(Event::DeclarationsRefused(vec![
+            RefusedDeclaration {
+                kind: DeclarationKind::Overlay,
+                index: 1,
+                detail: "an image kokeWM does not hold".into(),
+                reason: Some(DeclarationRefusal::UnknownImage),
+                image: vec![9; 32],
+                slot: None,
+                declared_id: Some(7),
+                shader: Vec::new(),
+            },
+            RefusedDeclaration {
+                kind: DeclarationKind::Overlay,
+                index: 64,
+                detail: String::new(),
+                reason: Some(DeclarationRefusal::Budget),
+                image: Vec::new(),
+                slot: None,
+                declared_id: Some(8),
+                shader: Vec::new(),
+            },
+        ])),
     ]
 }
 

@@ -1645,14 +1645,23 @@ impl SceneCursorDecoration {
         })
     }
 
-    /// The size it shows at on an output of `scale`, in physical pixels: at least one a side
-    /// (a replacement never hides the plain cursor with nothing drawn).
+    /// The size it shows at on an output of `scale`, in physical pixels ([`Self::size_on`]).
     pub(crate) fn shown_size(
         &self,
         scale: Scale120,
     ) -> Result<Size<i32, OutputPhysical>, GeomError> {
+        Self::size_on(scale, self.size)
+    }
+
+    /// The size one of `size` on the desktop shows at on an output of `scale`, in physical
+    /// pixels: at least one a side (a replacement never hides the plain cursor with nothing
+    /// drawn).
+    pub(crate) fn size_on(
+        scale: Scale120,
+        size: Size<f64, GlobalLogical>,
+    ) -> Result<Size<i32, OutputPhysical>, GeomError> {
         let side = |logical: f64| (logical * scale.as_f64()).round().max(1.0) as i32;
-        Size::new(side(self.size.w()), side(self.size.h()))
+        Size::new(side(size.w()), side(size.h()))
     }
 }
 
