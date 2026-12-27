@@ -161,6 +161,16 @@ impl State {
         };
         on.map_or_else(|| self.desktop(), |area| vec![area])
     }
+
+    /// Whether the pointer may have hold of a window: it drags one, or a button is down, with
+    /// which a client can have its window follow the pointer at any time. A program puts the
+    /// pointer nowhere but on its own side meanwhile, the monitors or a virtual output: to take a
+    /// window to one, which shows it to others, is the user's to do (ADR-051).
+    pub(super) fn pointer_may_hold_a_window(&self) -> bool {
+        !self.input.buttons.is_empty()
+            || self.interactive.is_active()
+            || self.dragged_window().is_some()
+    }
 }
 
 /// Where a constraint with `region` holds on `surface`, whose (0, 0) is at `origin`: none

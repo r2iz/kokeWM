@@ -637,20 +637,20 @@ fn key(
 ) {
     let keyboard = state.seat.keyboard.clone();
     let physical = source == KeyboardSource::MAIN;
+    // The modifiers the user holds, for a key they press.
+    let by_hand = (physical && pressed).then(|| {
+        held_mods.unwrap_or_else(|| {
+            let withheld = state.input.control.physical_keys();
+            let down: Vec<_> = state.input.physical_keys().chain(withheld).collect();
+            physical_mods(state, &down).unwrap_or_default()
+        })
+    });
     // Virtual modifiers must neither authorize nor disable physical emergencies.
-    let physical_override = if !physical || !pressed {
-        None
-    } else if held_mods.is_some() {
-        held_mods
-    } else if keyboard.pressed_keys().len() > state.input.physical_keys().count()
-        || state.input.control.withholds_a_key()
-    {
-        let withheld = state.input.control.physical_keys();
-        let down: Vec<_> = state.input.physical_keys().chain(withheld).collect();
-        Some(physical_mods(state, &down).unwrap_or_default())
-    } else {
-        None
-    };
+    let physical_override = by_hand.filter(|_| {
+        held_mods.is_some()
+            || keyboard.pressed_keys().len() > state.input.physical_keys().count()
+            || state.input.control.withholds_a_key()
+    });
     if pressed {
         if state.input.keys.contains(&(source, code)) {
             return;
@@ -746,6 +746,16 @@ fn key(
                 | KeyRoute::Swallow
                 | KeyRoute::Overview
                 | KeyRoute::CancelDrag => FilterResult::Intercept(None),
+                KeyRoute::Action(action)
+                    if action.widens_a_share()
+                        && !by_hand.is_some_and(|held| key.mods.within(held)) =>
+                {
+                    tracing::info!(
+                        ?action,
+                        "not done: it was not pressed on the user's keyboard"
+                    );
+                    FilterResult::Intercept(None)
+                }
                 KeyRoute::Action(action) => FilterResult::Intercept(Some(action)),
             }
         },

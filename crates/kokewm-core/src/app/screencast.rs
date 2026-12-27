@@ -89,7 +89,7 @@ use crate::capture::{CursorMode, Due, Pacing, SinkId};
 use crate::elements::scene::CaptureContent;
 use crate::input::OutputId;
 use crate::output::capture::CaptureEncode;
-use crate::wm::WindowId;
+use crate::wm::{Desk, WindowId};
 
 /// The variable that names the PipeWire socket to the app.
 pub(crate) const PIPEWIRE_REMOTE_ENV: &str = "PIPEWIRE_REMOTE";
@@ -404,11 +404,18 @@ impl State {
         key.map(|key| (Subject::Fixed, Some(key)))
     }
 
-    /// Where what the screen cast `id` shows is on the desktop; `None` while it is not there.
-    pub(super) fn cast_rect(&self, id: CastId) -> Option<Rect<f64, GlobalLogical>> {
+    /// Where what the screen cast `id` shows is on the desktop, and whose outputs show it
+    /// there; `None` while it is not there.
+    pub(super) fn cast_rect(&self, id: CastId) -> Option<(Rect<f64, GlobalLogical>, Desk)> {
         match self.screencast.casts.iter().find(|c| c.id == id)?.shows? {
-            SourceKey::Output(output) => Some(self.output_frame(output)?.logical_rect().to_f64()),
-            key @ SourceKey::Toplevel(_) => self.share_rect(self.source_window(key)?),
+            SourceKey::Output(output) => {
+                let frame = self.output_frame(output)?;
+                Some((frame.logical_rect().to_f64(), self.outputs.desk_of(output)))
+            }
+            key @ SourceKey::Toplevel(_) => {
+                let window = self.source_window(key)?;
+                Some((self.share_rect(window)?, self.windows.desk(window)))
+            }
         }
     }
 

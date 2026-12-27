@@ -801,7 +801,7 @@ fn the_badge_is_amber_while_a_remote_desktop_session_may_act() {
 
     let id = RemoteId::from_raw(1);
     let (answer, _started) = Reply::channel();
-    let [b, g, r] = after(&mut s, RemoteRequest::Start(id, answer));
+    let [b, g, r] = after(&mut s, RemoteRequest::Start(id, Vec::new(), answer));
     assert!(
         r > 200 && (120..200).contains(&g) && b < 50,
         "amber: {r} {g} {b}"

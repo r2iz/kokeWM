@@ -15,6 +15,7 @@ use super::{DEFAULT_FPS, Subject};
 use crate::app::State;
 use crate::app::capture::SourceKey;
 use crate::app::virtual_outputs::{self, SIDE, VirtualId, VirtualOutputError};
+use crate::input::OutputId;
 
 /// The size a consumer that takes any gets.
 const SIZE: (u32, u32) = (1920, 1080);
@@ -85,6 +86,24 @@ impl State {
             }
             None => self.want_virtual_output(mode),
         }
+    }
+
+    /// The virtual outputs the casts `of` show: the one made for a cast while that waits for it
+    /// to have another size, too.
+    pub(in crate::app) fn virtual_outputs_of(&self, of: &[CastId]) -> Vec<OutputId> {
+        let casts = (self.screencast.casts.iter()).filter(|cast| of.contains(&cast.id));
+        let shown = casts.filter_map(|cast| match (cast.subject, cast.shows) {
+            (Subject::Virtual(made), _) => {
+                let (id, _) = self.outputs.virtual_output(made?.get())?;
+                Some(id)
+            }
+            (_, Some(SourceKey::Output(id))) => (!self.is_monitor(id)).then_some(id),
+            (_, Some(SourceKey::Toplevel(_)) | None) => None,
+        });
+        let mut outputs: Vec<OutputId> = shown.collect();
+        outputs.sort_unstable();
+        outputs.dedup();
+        outputs
     }
 
     /// Each cast of a virtual monitor shows its output while that has the size its consumer

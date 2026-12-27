@@ -257,6 +257,17 @@ pub(crate) enum Action {
     Cross(Crossing),
 }
 
+impl Action {
+    /// Whether it may show more to those the screen is shared with: such an action is done by
+    /// the user's own keys alone (ADR-051).
+    pub(crate) fn widens_a_share(&self) -> bool {
+        matches!(
+            self,
+            Self::Share(Shared::FocusedWindow | Shared::FocusedOutput) | Self::Cross(_)
+        )
+    }
+}
+
 /// What a binding takes over to a virtual output, or back from one.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Crossing {

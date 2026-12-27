@@ -67,6 +67,13 @@ pub(super) fn motion_absolute(
 pub(super) fn motion(source: Origin, state: &mut State, motion: Motion, time_us: u64) {
     let at = state.pointer_location();
     let held = state.settle_constraint(at);
+    let motion = match motion {
+        Motion::To(to) if source == Origin::VirtualPointer && state.pointer_may_hold_a_window() => {
+            let side = state.desktop_for(at, Motion::To(at));
+            Motion::To(onto_desktop(to, &side).unwrap_or(at))
+        }
+        _ => motion,
+    };
     let desktop = state.desktop_for(at, motion);
     let gate = ConstraintGate {
         constraint: held.as_ref().map(|held| &held.constraint),
@@ -749,6 +756,7 @@ impl State {
             return Some(Hit::Cover);
         }
         let dragged = self.dragged_window();
+        let desk = self.outputs.desk_at(at);
         SceneLayer::FRONT_TO_BACK
             .into_iter()
             .filter(|layer| layer.hittable())
@@ -768,7 +776,7 @@ impl State {
                 // Each window with its popups, in front of it; not the one a drag takes along,
                 // whose target is what is behind.
                 SceneLayer::Windows => self.windows.shown().find_map(|(id, _, _)| {
-                    if Some(id) == dragged {
+                    if Some(id) == dragged || self.windows.desk(id) != desk {
                         return None;
                     }
                     let Some((surface, origin)) = self.surface_under(id, at) else {
