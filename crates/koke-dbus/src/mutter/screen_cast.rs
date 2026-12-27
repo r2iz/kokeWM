@@ -36,8 +36,8 @@ use zbus::{Connection, fdo};
 use super::cast_table::{CastTable, TableError};
 use super::remote_desktop::Remotes;
 use super::{
-    CastId, CastRequest, CastSource, CursorMode, DisplayState, MutterBackend, MutterHandle,
-    Transform, call_error,
+    CastId, CastRequest, CastSource, CursorMode, DisplayState, Monitor, MutterBackend,
+    MutterHandle, Transform, call_error,
 };
 use crate::caller::require_portal_backend;
 
@@ -300,7 +300,9 @@ impl SessionFace {
             .wait(self.casts.deadline)
             .await
             .map_err(call_error)?;
-        let Some((x, y, w, h)) = monitor_area(&state, &connector) else {
+        let monitor = state.monitors.iter().find(|m| m.id.connector == connector);
+        let area = monitor.and_then(|m| Some((m.instance, monitor_area(&state, m)?)));
+        let Some((instance, (x, y, w, h))) = area else {
             return Err(fdo::Error::InvalidArgs(format!(
                 "no monitor on {connector}"
             )));
@@ -318,7 +320,10 @@ impl SessionFace {
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v))
         .collect();
-        let source = CastSource::Monitor { connector };
+        let source = CastSource::Monitor {
+            connector,
+            instance,
+        };
         self.record(conn, caller.as_deref(), source, cursor, parameters)
             .await
     }
@@ -498,13 +503,9 @@ fn cursor_mode(properties: &Props) -> fdo::Result<CursorMode> {
     }
 }
 
-/// Where the monitor on `connector` is in the desktop: its logical monitor's position and
-/// its size in logical pixels (its current mode in its scale, turned by its transform).
-fn monitor_area(state: &DisplayState, connector: &str) -> Option<(i32, i32, i32, i32)> {
-    let monitor = state
-        .monitors
-        .iter()
-        .find(|m| m.id.connector == connector)?;
+/// Where `monitor` is in the desktop: its logical monitor's position and its size in logical
+/// pixels (its current mode in its scale, turned by its transform).
+fn monitor_area(state: &DisplayState, monitor: &Monitor) -> Option<(i32, i32, i32, i32)> {
     let logical = state
         .logical_monitors
         .iter()
@@ -557,6 +558,7 @@ mod tests {
         let state = DisplayState {
             monitors: vec![Monitor {
                 id: id.clone(),
+                instance: 1,
                 display_name: "GSM 27GN950".into(),
                 builtin: false,
                 modes: vec![MonitorMode {
@@ -578,7 +580,10 @@ mod tests {
                 monitors: vec![id],
             }],
         };
-        assert_eq!(monitor_area(&state, "DP-2"), Some((1280, 0, 1440, 2560)));
-        assert_eq!(monitor_area(&state, "DP-3"), None);
+        let shown = &state.monitors[0];
+        assert_eq!(monitor_area(&state, shown), Some((1280, 0, 1440, 2560)));
+        let mut elsewhere = shown.clone();
+        elsewhere.id.connector = "DP-3".into();
+        assert_eq!(monitor_area(&state, &elsewhere), None);
     }
 }

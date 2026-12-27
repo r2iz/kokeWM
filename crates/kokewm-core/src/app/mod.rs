@@ -485,7 +485,7 @@ impl State {
             portal: portal::PortalLink::default(),
             global_shortcuts: global_shortcuts::GlobalShortcuts::default(),
             screencast,
-            virtual_outputs: virtual_outputs::VirtualOutputs::default(),
+            virtual_outputs: virtual_outputs::VirtualOutputs::new(),
             remote_desktops: remote_desktop::RemoteDesktops::default(),
             input_captures: input_capture::InputCaptures::default(),
             session_clipboard: session_clipboard::SessionClipboard::default(),

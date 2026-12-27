@@ -376,15 +376,16 @@ impl State {
             CastSource::Window { id: SWITCHABLE } if self.offers_switchable_share() => {
                 return Some((Subject::Switchable, None));
             }
-            CastSource::Monitor { connector } => {
-                let output = self
-                    .outputs
-                    .iter()
-                    .find(|(_, e)| e.output.name() == *connector);
+            CastSource::Monitor {
+                connector,
+                instance,
+            } => {
+                let mut outputs = self.outputs.iter().map(|(id, _)| id);
+                let output = outputs.find(|id| u64::from(id.0) == *instance);
                 if output.is_none() {
-                    tracing::warn!(connector, "a screen cast of no output is refused");
+                    tracing::warn!(connector, "a screen cast of an output that went is refused");
                 }
-                output.map(|(id, _)| SourceKey::Output(id))
+                output.map(SourceKey::Output)
             }
             CastSource::Window { id } => {
                 let toplevel = self

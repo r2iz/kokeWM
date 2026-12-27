@@ -10,8 +10,8 @@
 //!   motion never enters it, and leaves it by its left edge (`State::desktop_for`).
 //! - The monitors do not move for one, and nothing goes to one by itself: the windows, the
 //!   panels and the primary output choose among the monitors (`Outputs::monitors`).
-//! - When one goes, its windows go to the nearest monitor, and are not taken back to a later
-//!   one of its name.
+//! - When one goes, its windows go to the nearest monitor, and none goes to a later one by
+//!   itself. No later one has its name, its serial or its id.
 
 #[cfg(all(test, feature = "testkit"))]
 mod belonging_tests;
@@ -21,6 +21,7 @@ mod desk_tests;
 use std::collections::BTreeMap;
 
 use koke_geom::{Framebuffer, GlobalLogical, OutputFrame, Point, Rect, Scale120, Size, Transform};
+use rustix::rand::{GetRandomFlags, getrandom};
 use smithay::output::{Output, PhysicalProperties, Subpixel};
 
 use super::State;
@@ -41,7 +42,7 @@ pub(crate) const FPS: (u32, u32) = (30, 60);
 const AROUND: i32 = 512;
 /// The widest window that is counted with at least.
 const WIDE: i32 = 4096;
-/// `VIRTUAL-n`, the lowest free number.
+/// `VIRTUAL-n`, each number once: what names one names no other after it.
 const NAME_PREFIX: &str = "VIRTUAL-";
 
 /// Names a virtual output from when it is wanted; never reused.
@@ -69,12 +70,15 @@ pub(crate) enum VirtualOutputError {
 pub(crate) struct Wanted {
     /// Its name.
     pub(crate) name: String,
+    /// What no other has, of this session of kokeWM or another: a program that was allowed to
+    /// show this one, and asks for it again by its serial, gets none for it.
+    serial: String,
     pub(crate) mode: Mode,
 }
 
 impl Wanted {
-    /// Its Smithay output, in no mode yet: no monitor's, so without a size or a serial, and
-    /// known by its make and model (`HeadIdentity::is_virtual`).
+    /// Its Smithay output, in no mode yet: no monitor's, so without a size, and known by its
+    /// make and model (`HeadIdentity::is_virtual`).
     pub(crate) fn output(&self) -> Output {
         Output::new(
             self.name.clone(),
@@ -83,21 +87,36 @@ impl Wanted {
                 subpixel: Subpixel::Unknown,
                 make: "kokeWM".into(),
                 model: "Virtual".into(),
-                serial_number: String::new(),
+                serial_number: self.serial.clone(),
             },
         )
     }
 }
 
 /// The virtual outputs that are wanted, the first wanted first.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct VirtualOutputs {
     wanted: BTreeMap<VirtualId, Wanted>,
     /// The number the next one gets.
     next: u32,
+    /// Tells this session of kokeWM from the others in the serials.
+    session: u64,
 }
 
 impl VirtualOutputs {
+    /// None wanted yet.
+    pub(crate) fn new() -> Self {
+        let mut random = [0; 8];
+        if let Err(e) = getrandom(&mut random, GetRandomFlags::empty()) {
+            tracing::warn!(%e, "no randomness: the virtual outputs of two sessions look the same");
+        }
+        Self {
+            wanted: BTreeMap::new(),
+            next: 0,
+            session: u64::from_ne_bytes(random),
+        }
+    }
+
     /// The virtual outputs wanted now.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (VirtualId, &Wanted)> {
         self.wanted.iter().map(|(of, wanted)| (*of, wanted))
@@ -112,13 +131,14 @@ impl VirtualOutputs {
         if self.wanted.len() >= MOST {
             return Err(VirtualOutputError::TooMany);
         }
-        let name = (1..)
-            .map(|n| format!("{NAME_PREFIX}{n}"))
-            .find(|name| self.wanted.values().all(|w| w.name != *name))
-            .expect("a free number");
         let of = VirtualId(self.next);
         self.next += 1;
-        self.wanted.insert(of, Wanted { name, mode });
+        let wanted = Wanted {
+            name: format!("{NAME_PREFIX}{}", self.next),
+            serial: format!("{:016x}-{}", self.session, self.next),
+            mode,
+        };
+        self.wanted.insert(of, wanted);
         Ok(of)
     }
 }
@@ -289,8 +309,8 @@ mod tests {
     }
 
     #[test]
-    fn a_name_is_the_lowest_free_one_and_an_id_is_never_reused() {
-        let mut outputs = VirtualOutputs::default();
+    fn neither_a_name_nor_an_id_is_used_again() {
+        let mut outputs = VirtualOutputs::new();
         let hd = mode(1280, 720, 60).expect("a mode");
         let ids: Vec<_> = (0..MOST).map(|_| outputs.want(hd).expect("room")).collect();
         assert_eq!(outputs.want(hd), Err(VirtualOutputError::TooMany));
@@ -299,7 +319,18 @@ mod tests {
         let again = outputs.want(hd).expect("room again");
 
         assert!(!ids.contains(&again));
-        assert_eq!(outputs.wanted[&again].name, "VIRTUAL-2");
+        assert_eq!(outputs.wanted[&again].name, format!("VIRTUAL-{}", MOST + 1));
+        let serials = |of: &VirtualOutputs| -> Vec<_> {
+            of.iter()
+                .map(|(_, wanted)| wanted.output().physical_properties().serial_number)
+                .collect()
+        };
+        let mut other = VirtualOutputs::new();
+        other.want(hd).expect("room");
+        let mut all = [serials(&outputs), serials(&other)].concat();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), MOST + 1, "{all:?}");
         assert_eq!(outputs.iter().last().map(|(of, _)| of), Some(again));
     }
 

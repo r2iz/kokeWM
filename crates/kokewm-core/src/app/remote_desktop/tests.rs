@@ -713,9 +713,7 @@ fn an_absolute_motion_is_in_its_casts_picture() {
     let window = state.portal_windows()[0].id;
     let mut replies = Vec::new();
     for (id, source) in [
-        CastSource::Monitor {
-            connector: "fixture-2".into(),
-        },
+        crate::app::portal::recorded(&state.outputs, "fixture-2"),
         CastSource::Window { id: window },
     ]
     .into_iter()

@@ -825,6 +825,7 @@ mod tests {
         let id = d.remotes.table().create(":1.4").unwrap();
         let monitor = || CastSource::Monitor {
             connector: "DP-2".into(),
+            instance: 1,
         };
         let stream = |n| {
             d.casts

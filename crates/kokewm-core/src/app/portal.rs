@@ -38,6 +38,7 @@ use super::global_shortcuts::ShortcutsQuery;
 use super::outputs::{OutputEntry, Outputs};
 use super::screencast::switchable;
 use crate::config::PortalConfig;
+use crate::input::OutputId;
 use crate::output::configure::HeadIdentity;
 
 /// The variable that names the session bus to the app.
@@ -254,17 +255,29 @@ fn bus_address(value: Option<&OsStr>, var: &str) -> Option<BusAddress> {
 /// offered: the configuration is not changed through D-Bus (m3-plan 3 の 19).
 pub(crate) fn display_state(outputs: &Outputs) -> DisplayState {
     let mut state = DisplayState::default();
-    for (n, (_, entry)) in outputs.iter().enumerate() {
+    for (n, (output, entry)) in outputs.iter().enumerate() {
         let id = monitor_id(&entry.identity);
         state
             .logical_monitors
             .push(logical_monitor(entry, n == 0, id.clone()));
-        state.monitors.push(monitor(entry, id));
+        state.monitors.push(monitor(output, entry, id));
     }
     state
 }
 
-fn monitor(entry: &OutputEntry, id: MonitorId) -> Monitor {
+/// The source the ScreenCast face records of the monitor `connector`, as it is told of it.
+#[cfg(test)]
+pub(super) fn recorded(outputs: &Outputs, connector: &str) -> koke_dbus::mutter::CastSource {
+    let mut told = display_state(outputs).monitors.into_iter();
+    let monitor = told.find(|monitor| monitor.id.connector == connector);
+    let monitor = monitor.expect("a monitor of that name");
+    koke_dbus::mutter::CastSource::Monitor {
+        connector: monitor.id.connector,
+        instance: monitor.instance,
+    }
+}
+
+fn monitor(output: OutputId, entry: &OutputEntry, id: MonitorId) -> Monitor {
     let size = entry.frame.mode_size();
     let scale = entry.frame.scale().as_f64();
     let refresh_mhz = entry
@@ -273,6 +286,7 @@ fn monitor(entry: &OutputEntry, id: MonitorId) -> Monitor {
         .and_then(|mode| u32::try_from(mode.refresh).ok())
         .unwrap_or(0);
     Monitor {
+        instance: u64::from(output.0),
         display_name: display_name(&entry.identity),
         builtin: is_builtin(&entry.identity.connector),
         modes: vec![MonitorMode {

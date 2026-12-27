@@ -142,6 +142,9 @@ pub enum CastSource {
     Monitor {
         /// Its connector (`DP-2`), as `DisplayConfig` names it.
         connector: String,
+        /// [`Monitor::instance`] as it was recorded: another one on the connector when the
+        /// cast starts is not shown in its place.
+        instance: u64,
     },
     /// The window of this id (`RecordWindow`), as `Introspect.GetWindows` names it.
     Window {
@@ -232,6 +235,9 @@ pub struct DisplayState {
 pub struct Monitor {
     /// Which monitor it is.
     pub id: MonitorId,
+    /// Its presence, never the same for two: one that went and came, or another one put on its
+    /// connector, has a new one. It is not told on the bus.
+    pub instance: u64,
     /// Its name for people.
     pub display_name: String,
     /// It is part of the machine (a laptop's panel).

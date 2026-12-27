@@ -233,6 +233,7 @@ mod tests {
                 product: "27GN950".into(),
                 serial: serial.into(),
             },
+            instance: 1,
             display_name: "GSM 27GN950".into(),
             builtin,
             modes: vec![MonitorMode {

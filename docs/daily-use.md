@@ -1094,8 +1094,11 @@ AUR 版の `/usr/share` の設定をそのまま使っている場合、この�
 
   ```sh
   kokectl toplevel list                                # ウィンドウの ID を調べる
+  kokectl outputs                                      # 仮想モニターの名前を調べる
   kokectl toplevel send <ID> --output VIRTUAL-1        # そのウィンドウを仮想モニターへ送る
   ```
+
+名前の番号は、共有を始めるたびに増えます（2 回目は `VIRTUAL-2`）。`--output` を付けずに `toplevel move` で座標だけを指定しても、仮想モニターには入りません。
 
 キーで行き来するには、次のように割り当てます。最初からは割り当てていません。
 

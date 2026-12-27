@@ -481,7 +481,7 @@ fn deep_scanout_unchanged_pq_video_enters_and_leaves_an_xr30_pipewire_cast() {
     use crate::testkit::{fake_capture::FakeCaptureDrawer, fake_cast_stream::FakeCastStreams};
     use koke_dbus::{
         Reply,
-        mutter::{CastId, CastRequest, CastSource, CursorMode},
+        mutter::{CastId, CastRequest, CursorMode},
     };
     use koke_pipewire::{Memory, VideoFormat, XRGB2101010};
     use std::os::unix::fs::FileExt;
@@ -517,16 +517,8 @@ fn deep_scanout_unchanged_pq_video_enters_and_leaves_an_xr30_pipewire_cast() {
         let state = rig.fixture.state_mut();
         state.serve_casts(Box::new(streams.clone()));
         let (answer, reply) = Reply::channel();
-        state.start_cast(
-            CastRequest {
-                id,
-                source: CastSource::Monitor {
-                    connector: "fixture-1".into(),
-                },
-                cursor,
-            },
-            answer,
-        );
+        let source = crate::app::portal::recorded(&state.outputs, "fixture-1");
+        state.start_cast(CastRequest { id, source, cursor }, answer);
         let stream = streams.opened()[0].clone();
         assert_eq!(stream.offers()[0].formats[0].fourcc, XRGB2101010);
         stream.ready(42);

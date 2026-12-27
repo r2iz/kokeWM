@@ -243,6 +243,7 @@ mod tests {
     fn monitor() -> CastSource {
         CastSource::Monitor {
             connector: "DP-2".into(),
+            instance: 1,
         }
     }
 

@@ -922,6 +922,7 @@ fn a_face_whose_name_another_process_owns_is_not_published() {
     let other_state = DisplayState {
         monitors: vec![Monitor {
             id: id("OTHER-1", "OTH", "other", "9"),
+            instance: 1,
             display_name: "other".into(),
             builtin: false,
             modes: Vec::new(),
@@ -1359,6 +1360,7 @@ fn dp2_state() -> DisplayState {
     DisplayState {
         monitors: vec![Monitor {
             id: dp2.clone(),
+            instance: 5,
             display_name: "GSM 27GN950".into(),
             builtin: false,
             modes: vec![MonitorMode {
@@ -1530,7 +1532,8 @@ fn only_the_portal_backend_casts_and_a_session_answers_its_owner_on_a_private_bu
     assert_eq!(
         cast.source,
         CastSource::Monitor {
-            connector: "DP-2".into()
+            connector: "DP-2".into(),
+            instance: 5
         }
     );
     assert_eq!(cast.cursor, CursorMode::Metadata);

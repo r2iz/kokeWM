@@ -73,9 +73,13 @@ fn request_with(id: u64, source: CastSource, cursor: CursorMode) -> CastRequest 
     }
 }
 
+/// The monitor `connector` as the face records it: the fixture's are numbered as they come.
 fn monitor(connector: &str) -> CastSource {
+    let number = connector.strip_prefix("fixture-");
+    let nth: Option<u64> = number.and_then(|n| n.parse().ok());
     CastSource::Monitor {
         connector: connector.into(),
+        instance: nth.map_or(u64::MAX, |nth| nth - 1),
     }
 }
 

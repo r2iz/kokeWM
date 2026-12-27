@@ -8,8 +8,10 @@ use koke_pipewire::SizeRange;
 
 use super::*;
 use crate::app::census_keys::SCREENCAST_CASTS;
-use crate::app::virtual_outputs::MOST;
+use crate::app::portal::recorded;
+use crate::app::virtual_outputs::{MOST, mode};
 use crate::input::OutputId;
+use crate::output::configure::HeadId;
 
 /// What the consumers here take.
 const TAKEN: VideoFormat = VideoFormat {
@@ -167,4 +169,55 @@ fn a_cast_ends_with_its_virtual_output() {
     fixture.state_mut().stop_cast(CastId::from_raw(10));
     assert!(starts(&mut fixture, 21), "room again");
     assert_eq!(fixture.census().count(SCREENCAST_CASTS), MOST as u64);
+}
+
+/// The source the face records of output `id`.
+fn chosen(fixture: &Fixture, id: OutputId) -> CastSource {
+    let outputs = &fixture.state().outputs;
+    let entry = outputs.get(id).expect("an output");
+    recorded(outputs, &entry.output.name())
+}
+
+/// A choice is of the output there was then: a monitor put on its connector, or a virtual
+/// output made, before the cast starts is another, and is not shown in its place.
+#[test]
+fn a_cast_shows_no_other_output_than_was_chosen() {
+    let mut fixture = Fixture::two_outputs().expect("a fixture");
+    let streams = FakeCastStreams::default();
+    fixture.state_mut().serve_casts(Box::new(streams.clone()));
+    let mut ids = 1..;
+    let mut starts = |fixture: &mut Fixture, source: &CastSource| {
+        let before = streams.opened().len();
+        let (answer, reply) = Reply::channel();
+        let id = ids.next().expect("a number");
+        let state = fixture.state_mut();
+        state.start_cast(request(id, source.clone()), answer);
+        let opened = streams.opened().len() > before;
+        assert!(opened || reply.wait_blocking(LONG) == Err(ReplyError::Dropped));
+        opened
+    };
+    let second = fixture.output_ids()[1];
+    let frame = fixture.state().output_frame(second).expect("a frame");
+    let monitor = chosen(&fixture, second);
+    assert!(starts(&mut fixture, &monitor), "it is there");
+    fixture.remove_output(second);
+    assert!(!starts(&mut fixture, &monitor), "it went");
+    let next = fixture.plug_output("fixture-2", frame, HeadId(7));
+    assert!(!starts(&mut fixture, &monitor), "another on its connector");
+    let monitor = chosen(&fixture, next);
+    assert!(starts(&mut fixture, &monitor), "that one, chosen");
+
+    let come = |fixture: &mut Fixture| {
+        let mode = mode(1280, 720, 60).expect("a mode");
+        let of = fixture.state_mut().want_virtual_output(mode).expect("room");
+        let ids = fixture.follow_virtual_outputs();
+        (of, *ids.last().expect("an output"))
+    };
+    let (first, made) = come(&mut fixture);
+    let shared = chosen(&fixture, made);
+    fixture.state_mut().drop_virtual_output(first);
+    fixture.follow_virtual_outputs();
+    let (_, other) = come(&mut fixture);
+    assert_ne!(chosen(&fixture, other), shared, "another is another source");
+    assert!(!starts(&mut fixture, &shared), "another virtual output");
 }

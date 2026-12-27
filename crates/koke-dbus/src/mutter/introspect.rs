@@ -206,6 +206,7 @@ mod tests {
                 product: "P".into(),
                 serial: String::new(),
             },
+            instance: 1,
             display_name: connector.into(),
             builtin: false,
             modes: vec![MonitorMode {
