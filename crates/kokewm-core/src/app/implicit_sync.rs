@@ -874,6 +874,7 @@ mod bound_tests;
 #[cfg(test)]
 mod client_tests {
     use std::os::fd::OwnedFd;
+    use std::time::Duration;
 
     use koke_resource::census::CensusSnapshot;
 
@@ -966,6 +967,29 @@ mod client_tests {
             is_mapped(&fixture),
             "applied at once: the import check judges the buffer"
         );
+    }
+
+    /// The fixture's wait for a fence that signals in its own time, as the GPU's does.
+    #[test]
+    fn a_fence_that_signals_later_is_awaited() {
+        let mut fixture = Fixture::new().expect("a fixture");
+        let mut client = fixture.connect().expect("a client");
+        let toplevel = configured(&mut fixture, &mut client);
+        let written = PipeBuffer::new(&mut client);
+        client
+            .ack_configure_and_attach_buffer(toplevel, written.buffer)
+            .expect("the buffer commit");
+        fixture.roundtrip(&mut client).expect("a roundtrip");
+        assert!(!is_mapped(&fixture), "it waits");
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(50));
+                written.signal();
+            });
+            fixture.await_fences(&mut client).expect("it signals");
+        });
+        assert!(is_mapped(&fixture), "applied");
     }
 
     #[test]

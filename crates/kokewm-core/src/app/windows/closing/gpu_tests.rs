@@ -26,7 +26,6 @@ use wayland_protocols::wp::color_management::v1::client::wp_color_manager_v1::{
     Primaries, TransferFunction,
 };
 
-use crate::app::census_keys::FENCE_WAITS;
 use crate::app::clock::MonotonicClock;
 use crate::app::gpu_tests::assert_matches;
 use crate::app::policy::bridge::Effect;
@@ -1299,7 +1298,7 @@ fn painted(
 fn applied(gpu: &mut GpuFixture, client: &mut TestClient) {
     gpu.fixture().roundtrip(client).expect("a roundtrip");
     gpu.fixture()
-        .pump_until(&mut [client], |f, _| f.census().count(FENCE_WAITS) == 0)
+        .await_fences(client)
         .expect("the commit applies");
 }
 
