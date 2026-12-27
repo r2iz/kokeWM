@@ -43,7 +43,9 @@
 ##   send_events = "enabled"
 
 ## Finger scrolling and desktop gestures. By default every gesture goes to the
-## application. Swipe and hold use at least three fingers. Pinch uses at least two.
+## application. Swipe and hold use at least three fingers. Pinch uses at least two. A gesture
+## takes spawn, vt or an action of [bindings] too (all but the switchers), once, as the
+## fingers lift; when_inhibited = true keeps it while an application inhibits shortcuts.
 ##   [input.gestures]
 ##   scroll_factor = 1.0
 ##   distance = 240
@@ -54,6 +56,8 @@
 ##     { fingers = 3, gesture = "swipe-up", action = "expo" },
 ##     { fingers = 4, gesture = "swipe-left", action = "cube" },
 ##     { fingers = 4, gesture = "swipe-right", action = "cube" },
+##     { fingers = 4, gesture = "swipe-up", spawn = ["alacritty"] },
+##     { fingers = 4, gesture = "hold", action = "wrot-reset-one" },
 ##   ]
 
 ## The drawing tablets: what they span ("auto" (a pen display its own monitor, if kokeWM is

@@ -596,6 +596,13 @@ impl State {
         self.activations.latest_press = None;
     }
 
+    /// A touchpad gesture did what a binding does: neither the keys typed before nor the
+    /// seat's latest press are its latest input any more.
+    pub(crate) fn activation_gesture_acted(&mut self) {
+        self.activations.latest_press = None;
+        self.activations.typed = None;
+    }
+
     /// The press `data`'s serial names at `now`: one of its seat that went to the client
     /// asking for the token, recent enough ([`press`]).
     fn press_named(

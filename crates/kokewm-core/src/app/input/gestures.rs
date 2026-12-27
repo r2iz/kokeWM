@@ -2,8 +2,11 @@
 //! Decide ownership once a direction emerges. A client gets the complete buffered prefix
 //! or none of it. Never send a delayed begin to a different surface.
 
-use super::{State, pointer};
-use crate::config::gestures::{Action, Binding, Gesture};
+#[cfg(all(test, feature = "testkit"))]
+mod tests;
+
+use super::{State, pointer, run};
+use crate::config::gestures::{Action, Binding, Follow, Gesture};
 use crate::input::{DeviceId, GestureEvent as Event, OutputId, gesture::Travel};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
@@ -105,9 +108,12 @@ struct Drive {
 
 impl Drive {
     fn start(state: &mut State, binding: Binding, start_us: u64, inertia_ms: u16) -> Option<Self> {
-        let opened = match binding.action {
-            Action::Expo => state.begin_pad_expo(),
-            _ => state.begin_pad_cube(),
+        let opened = match &binding.action {
+            Action::Follow(Follow::Expo) => state.begin_pad_expo(),
+            Action::Follow(Follow::Cube | Follow::PreviousGroup | Follow::NextGroup) => {
+                state.begin_pad_cube()
+            }
+            Action::Once(_) => true,
         };
         opened.then(|| Self {
             binding,
@@ -115,43 +121,49 @@ impl Drive {
         })
     }
 
+    /// Whether it goes several steps, either way.
+    fn turns_freely(&self) -> bool {
+        self.binding.action == Action::Follow(Follow::Cube)
+    }
+
     fn update(&mut self, state: &mut State, motion: &Motion, time_us: u64) {
         let mut progress = motion.progress(self.binding.gesture).clamp(-32., 32.);
-        if self.binding.action == Action::Cube
-            && matches!(
+        if self.turns_freely() {
+            if matches!(
                 self.binding.gesture,
                 Gesture::SwipeRight | Gesture::SwipeDown | Gesture::PinchIn
-            )
-        {
-            progress = -progress;
-        }
-        if self.binding.action == Action::Cube {
+            ) {
+                progress = -progress;
+            }
             self.travel.update(progress, time_us);
         } else {
             progress = self.travel.one_way(progress, time_us);
         }
-        match self.binding.action {
-            Action::Expo => state.update_pad_expo(progress),
-            Action::Cube => state.update_pad_cube(
+        match &self.binding.action {
+            Action::Follow(Follow::Expo) => state.update_pad_expo(progress),
+            Action::Follow(Follow::Cube) => state.update_pad_cube(
                 progress,
                 -motion.y.clamp(-1., 1.) * 0.4,
                 -motion.spread.clamp(-1., 1.),
             ),
-            action => {
-                let sign = if action == Action::NextGroup { 1. } else { -1. };
-                state.update_pad_cube(sign * progress, 0., 0.);
-            }
+            Action::Follow(Follow::NextGroup) => state.update_pad_cube(progress, 0., 0.),
+            Action::Follow(Follow::PreviousGroup) => state.update_pad_cube(-progress, 0., 0.),
+            Action::Once(_) => {}
         }
     }
 
     fn finish(self, state: &mut State, cancelled: bool, time_us: u64) {
-        let target = self
-            .travel
-            .target(time_us, cancelled, self.binding.action == Action::Cube);
+        let target = self.travel.target(time_us, cancelled, self.turns_freely());
         match self.binding.action {
-            Action::Expo => state.end_pad_expo(target.is_some()),
-            Action::PreviousGroup => state.end_pad_cube(target.map(|step| -step)),
-            _ => state.end_pad_cube(target),
+            Action::Follow(Follow::Expo) => state.end_pad_expo(target.is_some()),
+            Action::Follow(Follow::PreviousGroup) => state.end_pad_cube(target.map(|step| -step)),
+            Action::Follow(Follow::Cube | Follow::NextGroup) => state.end_pad_cube(target),
+            Action::Once(action) => {
+                if target.is_some() {
+                    state.activation_gesture_acted();
+                    run(state, action);
+                }
+            }
         }
     }
 }
@@ -183,10 +195,14 @@ pub(super) struct Stream {
 fn can_start(state: &State) -> bool {
     !state.session_locked()
         && !state.mode_owns_pointer()
-        && !state.shortcuts_inhibited()
         && state.input.buttons.is_empty()
         && !state.seat.pointer.is_grabbed()
         && !state.pointer_constrained()
+}
+
+/// Whether the desktop may take `binding`'s gesture as far as the shortcuts go.
+fn is_allowed(state: &State, binding: &Binding) -> bool {
+    binding.when_inhibited || !state.shortcuts_inhibited()
 }
 
 fn candidate(state: &State, kind: Kind, fingers: u32, start_us: u64) -> Option<Candidate> {
@@ -194,8 +210,8 @@ fn candidate(state: &State, kind: Kind, fingers: u32, start_us: u64) -> Option<C
     let bindings: Vec<_> = config
         .bindings
         .iter()
-        .copied()
-        .filter(|b| b.fingers == fingers && Kind::of(b.gesture) == kind)
+        .filter(|b| b.fingers == fingers && Kind::of(b.gesture) == kind && is_allowed(state, b))
+        .cloned()
         .collect();
     if bindings.is_empty() || !can_start(state) {
         return None;
@@ -250,8 +266,12 @@ pub(super) fn handle(state: &mut State, source: Option<DeviceId>, event: Event) 
             }
             // Holds have no updates. Decide now so a client can react while fingers are down.
             Some(pending)
-                if let Some(mut drive) =
-                    Drive::start(state, pending.bindings[0], time_us, pending.inertia_ms) =>
+                if let Some(mut drive) = Drive::start(
+                    state,
+                    pending.bindings[0].clone(),
+                    time_us,
+                    pending.inertia_ms,
+                ) =>
             {
                 drive.update(state, &Motion::default(), time_us);
                 Owner::Desktop(drive, pending.distance)
@@ -300,9 +320,9 @@ pub(super) fn handle(state: &mut State, source: Option<DeviceId>, event: Event) 
                 && let Some(binding) = pending
                     .bindings
                     .iter()
-                    .find(|b| Some(b.gesture) == direction)
+                    .find(|b| Some(b.gesture) == direction && is_allowed(state, b))
                 && let Some(mut drive) =
-                    Drive::start(state, *binding, pending.start_us, pending.inertia_ms)
+                    Drive::start(state, binding.clone(), pending.start_us, pending.inertia_ms)
             {
                 drive.update(state, &stream.motion, time_us);
                 stream.owner = Owner::Desktop(drive, pending.distance);
@@ -316,7 +336,7 @@ pub(super) fn handle(state: &mut State, source: Option<DeviceId>, event: Event) 
         Owner::Desktop(mut drive, distance) => {
             if state.session_locked()
                 || state.seat.pointer.is_grabbed()
-                || state.shortcuts_inhibited()
+                || !is_allowed(state, &drive.binding)
             {
                 drive.finish(state, true, time_us);
                 return;

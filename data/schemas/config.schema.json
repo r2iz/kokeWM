@@ -97,15 +97,6 @@
         "flat"
       ]
     },
-    "Action": {
-      "type": "string",
-      "enum": [
-        "previous-group",
-        "next-group",
-        "expo",
-        "cube"
-      ]
-    },
     "AgentConfig": {
       "description": "`[agent]`: the programs that ask to see and operate windows for the user (kokectl agent).",
       "type": "object",
@@ -260,28 +251,6 @@
         }
       },
       "additionalProperties": false
-    },
-    "Binding": {
-      "type": "object",
-      "properties": {
-        "action": {
-          "$ref": "#/definitions/Action"
-        },
-        "fingers": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
-        "gesture": {
-          "$ref": "#/definitions/Gesture"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "gesture",
-        "fingers",
-        "action"
-      ]
     },
     "BindingSettings": {
       "description": "A modifier setting and bindings keyed by shortcuts such as `Mod+Return`.",
@@ -769,13 +738,94 @@
         "hold"
       ]
     },
+    "GestureAction": {
+      "description": "The actions of `[bindings]` but the switchers, which last while a key is held, and those\nthat follow the fingers.",
+      "type": "string",
+      "enum": [
+        "previous-group",
+        "next-group",
+        "expo",
+        "cube",
+        "exit",
+        "reload-config",
+        "wrot-reset",
+        "wrot-reset-one",
+        "annotate-clear",
+        "fisheye-toggle"
+      ]
+    },
+    "GestureBinding": {
+      "description": "A gesture, and what it does: exactly one of spawn, vt and action.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "description": "Built-in action to invoke. previous-group, next-group, expo and cube follow the fingers;\nthe others run once, as the fingers lift beyond half the distance.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/GestureAction"
+            }
+          ]
+        },
+        "fingers": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "gesture": {
+          "$ref": "#/definitions/Gesture"
+        },
+        "spawn": {
+          "description": "Program and arguments to start, without a shell.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "vt": {
+          "description": "Virtual terminal to switch to.",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 63,
+          "minimum": 1
+        },
+        "when_inhibited": {
+          "description": "Take the gesture while a client inhibits shortcuts too.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "spawn"
+          ]
+        },
+        {
+          "required": [
+            "vt"
+          ]
+        },
+        {
+          "required": [
+            "action"
+          ]
+        }
+      ],
+      "required": [
+        "gesture",
+        "fingers"
+      ]
+    },
     "Gestures": {
+      "description": "`[input.gestures]` as written.",
       "type": "object",
       "properties": {
         "bindings": {
           "type": "array",
           "items": {
-            "$ref": "#/definitions/Binding"
+            "$ref": "#/definitions/GestureBinding"
           }
         },
         "distance": {

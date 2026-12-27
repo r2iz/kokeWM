@@ -110,7 +110,7 @@ pub(super) struct Settings {
 #[serde(default, deny_unknown_fields)]
 struct Input {
     #[serde(deserialize_with = "table")]
-    gestures: gestures::Gestures,
+    gestures: gestures::Settings,
     #[serde(deserialize_with = "optional_table")]
     keyboard: Option<Keyboard>,
     #[serde(deserialize_with = "table")]
@@ -361,13 +361,12 @@ impl From<Power> for PowerConfig {
 
 impl Input {
     fn into_config(self, problems: &mut Vec<Problem>) -> InputConfig {
-        self.gestures.validate(problems);
         self.tablet.validate(problems);
         for (index, rule) in self.device.iter().enumerate() {
             rule.check(index, problems);
         }
         InputConfig {
-            gestures: self.gestures,
+            gestures: self.gestures.into_config(problems),
             pointer: self.pointer,
             touchpad: self.touchpad,
             tablet: self.tablet,

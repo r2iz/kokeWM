@@ -406,12 +406,27 @@ bindings = [
 | 項目 | 指定できる値 |
 |---|---|
 | `gesture` | `swipe-left`・`swipe-right`・`swipe-up`・`swipe-down` は 3 本以上、`pinch-in`・`pinch-out` は 2 本以上、`hold` は 3 本以上。上限は 10 本で、機器の対応範囲に限ります。 |
-| `action` | `previous-group`、`next-group`、`expo`、`cube`。ホールドは指を置いている間にプレビューし、離すと確定します。ホールドに `cube` は割り当てられません。 |
+| `action` | `previous-group`、`next-group`、`expo`、`cube` は指の動きに追従します。ホールドは指を置いている間にプレビューし、離すと確定します。ホールドに `cube` は割り当てられません。`[bindings]` の `exit`、`reload-config`、`wrot-reset`、`wrot-reset-one`、`annotate-clear`、`fisheye-toggle` も指定できます。 |
+| `spawn` | 起動するプログラムと引数です。`[bindings]` と同じ形で、`action` の代わりに書きます。 |
+| `vt` | 切り替える仮想端末の番号です。`action` の代わりに書きます。 |
+| `when_inhibited` | `true` で、アプリがショートカットを抑止している間も使えます。既定は `false` で、その間のジェスチャーはアプリに渡します。 |
 | `scroll_factor` | 指スクロールの倍率。0.1〜10、既定は 1。ホイールには影響しません。 |
 | `distance` | スワイプで 1 面分を動かす距離。40〜2000 論理ピクセル、既定は 240。ピンチは倍率が 2 倍または半分で 1 面分です。 |
 | `inertia_ms` | 離したときの速度から移動先を予測する時間。0〜300 ミリ秒、既定は 90。0 で慣性を無効にできます。 |
 
-同じ指の本数とジェスチャーの組には 1 つの操作だけを指定します。例えば 4 本指のピンチで Expo を開くには `{ fingers = 4, gesture = "pinch-in", action = "expo" }` を配列に追加します。
+次のように、キーに割り当てられる操作とコマンドをジェスチャーにも割り当てられます。
+
+```toml
+[input.gestures]
+bindings = [
+  { fingers = 4, gesture = "swipe-up", spawn = ["alacritty"] },
+  { fingers = 4, gesture = "hold", action = "wrot-reset-one" },
+]
+```
+
+追従しない操作は、指を離したときに 1 回だけ動きます。スワイプとピンチは半分を越えて離したとき、ホールドは指を動かさずに離したときです。途中で戻すか、画面をロックすると動きません。`exit` はキーと同じく 2 秒以内に 2 回必要です。`switcher` と `fast-switcher` は、キーを押している間だけ続く操作なので割り当てられません。
+
+割り当てはすべてのトラックパッドに共通です。同じ指の本数とジェスチャーの組には 1 つの操作だけを指定します。例えば 4 本指のピンチで Expo を開くには `{ fingers = 4, gesture = "pinch-in", action = "expo" }` を配列に追加します。
 
 `[input.touchpad]` はすべてのタッチパッドの設定です。1 台だけ変えるには[入力機器ごとの設定](#入力機器ごとの設定)を使います。タップ、ドラッグ、クリック方法、外付けマウス接続時の無効化は[機器設定の一覧](design/touchpad-settings.md)を参照してください。Nested モードではホスト側で機器を設定します。ホストが転送するジェスチャーだけが kokeWM に届きます。
 
