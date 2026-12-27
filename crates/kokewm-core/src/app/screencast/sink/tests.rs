@@ -33,9 +33,7 @@ impl CastStream for Consumer {
         Ok(0)
     }
 
-    fn take_back(&mut self) -> Result<(), StreamError> {
-        Ok(())
-    }
+    fn take_back(&mut self) {}
 
     fn recycle(&mut self) {}
 
@@ -44,9 +42,7 @@ impl CastStream for Consumer {
         Ok(())
     }
 
-    fn renegotiate(&mut self) -> Result<(), StreamError> {
-        Ok(())
-    }
+    fn renegotiate(&mut self) {}
 }
 
 impl Consumer {

@@ -58,6 +58,8 @@ struct Inner {
     format: Option<VideoFormat>,
     /// The stream refuses the later offers (PipeWire fails to update its parameters).
     refuses_offers: bool,
+    /// The stream can neither take frames back nor negotiate again: it ends instead.
+    ends_instead: bool,
     /// The cast dropped the stream.
     dropped: bool,
 }
@@ -153,13 +155,16 @@ impl FakeStream {
 
     /// The consumer pauses: it takes no frame until [`Self::resume`].
     pub(crate) fn pause(&self) {
-        self.inner().paused = true;
+        let mut inner = self.inner();
+        inner.paused = true;
+        inner.events.push(StreamEvent::Paused);
     }
 
     /// The consumer goes on, with the frames that waited for it.
     pub(crate) fn resume(&self) {
         let mut inner = self.inner();
         inner.paused = false;
+        inner.events.push(StreamEvent::Streaming);
         for frame in std::mem::take(&mut inner.waiting) {
             inner.consumer.push(frame.buffer);
             inner.queued.push(frame);
@@ -172,9 +177,23 @@ impl FakeStream {
         self.inner().refuses_offers = true;
     }
 
+    /// The stream ends instead of taking frames back or negotiating again from now on, as one
+    /// PipeWire fails.
+    pub(crate) fn end_instead(&self) {
+        self.inner().ends_instead = true;
+    }
+
     /// The stream ends.
     pub(crate) fn end(&self, why: &str) {
         self.inner().events.push(StreamEvent::Ended(why.to_owned()));
+    }
+
+    fn ended_instead(&self) -> bool {
+        let ends = self.0.borrow().ends_instead;
+        if ends {
+            self.end("the test failed it");
+        }
+        ends
     }
 
     /// The frames the consumer got since the last call.
@@ -292,13 +311,15 @@ impl CastStream for FakeCastStream {
         Ok(seq)
     }
 
-    fn take_back(&mut self) -> Result<(), StreamError> {
+    fn take_back(&mut self) {
+        if self.0.ended_instead() {
+            return;
+        }
         let mut inner = self.0.inner();
         // What waits, waits for a paused consumer: it negotiates again.
         if !std::mem::take(&mut inner.waiting).is_empty() && inner.format.take().is_some() {
             inner.events.push(StreamEvent::FormatLost);
         }
-        Ok(())
     }
 
     fn recycle(&mut self) {
@@ -317,9 +338,10 @@ impl CastStream for FakeCastStream {
         Ok(())
     }
 
-    fn renegotiate(&mut self) -> Result<(), StreamError> {
-        self.0.inner().renegotiations += 1;
-        Ok(())
+    fn renegotiate(&mut self) {
+        if !self.0.ended_instead() {
+            self.0.inner().renegotiations += 1;
+        }
     }
 }
 

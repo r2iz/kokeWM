@@ -490,11 +490,11 @@ impl State {
         }
     }
 
-    /// Ends every screen cast (the exit): the face's sessions close.
-    pub(crate) fn end_casts(&mut self) {
+    /// Ends every screen cast because of `why`: the face's sessions close.
+    pub(crate) fn end_casts(&mut self, why: &str) {
         let ids: Vec<CastId> = self.screencast.casts.iter().map(|c| c.id).collect();
         for id in ids {
-            self.end_cast(id, "kokeWM ends");
+            self.end_cast(id, why);
         }
     }
 
@@ -536,7 +536,7 @@ impl State {
         };
         if let Err(e) = streams.dispatch() {
             tracing::warn!(%e, "the PipeWire connection broke: the screen casts end");
-            self.end_casts();
+            self.end_casts("the PipeWire connection broke");
             return false;
         }
         self.follow_cast_streams();
@@ -804,6 +804,8 @@ impl State {
             self.capture.scheduler_mut().restart(cast.sink.id, now);
             abandoned += usize::from(cast.sink.device_lost());
         }
+        // One that cannot negotiate again ends.
+        self.follow_cast_streams();
         abandoned
     }
 
@@ -990,7 +992,8 @@ impl State {
     /// When the capture engine's own work is due (a paced sink's deadline, a cast's new size,
     /// a tone's hold's end, the end of a wait since a draw that failed, which stands for the
     /// deadlines of the sinks that wait; [`WAKE_AGAIN`] after a wake that did not move it on):
-    /// the capture deadline but for a shared window's look.
+    /// the capture deadline but for a shared window's look. A cast that waits for its consumer
+    /// has none: nothing can be drawn for it until then.
     fn paced_capture_deadline(&self) -> Option<MonoTime> {
         let offers = self
             .screencast
@@ -1000,7 +1003,7 @@ impl State {
         let next = self
             .capture
             .scheduler()
-            .next_deadline(|key| self.shares_wait(key))
+            .next_deadline(|sink, key| self.shares_wait(key) || self.waits_for_consumer(sink))
             .into_iter()
             .chain(offers)
             .chain(self.capture.tones().deadline())
@@ -1010,6 +1013,12 @@ impl State {
             Some(woken) if next <= woken => woken.checked_add(WAKE_AGAIN).unwrap_or(woken),
             _ => next,
         })
+    }
+
+    /// Whether `sink` is a cast's that waits for its consumer ([`CastSink::waits_for_consumer`]).
+    fn waits_for_consumer(&self, sink: SinkId) -> bool {
+        let cast = (self.screencast.casts.iter()).find(|cast| cast.sink.id == sink);
+        cast.is_some_and(|cast| cast.sink.waits_for_consumer())
     }
 
     /// The capture deadline came: the outputs draw what is due (or encode their scenes as

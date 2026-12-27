@@ -117,6 +117,8 @@ pub(super) struct CastSink {
     slots: Vec<(BufferId, Lease)>,
     /// The free buffers the ring does not hold yet.
     fresh: VecDeque<BufferId>,
+    /// The consumer is paused: it gives no buffer back.
+    paused: bool,
     /// The cast's own image (the memfd path's).
     image: CaptureImageKey,
     /// What the stream's last frame showed.
@@ -295,6 +297,7 @@ impl CastSink {
             ring: BufferRing::new(RING),
             slots: Vec::new(),
             fresh: VecDeque::new(),
+            paused: false,
             image: CaptureImageKey::new(),
             last: None,
             shown_since: None,
@@ -403,6 +406,13 @@ impl CastSink {
         if let Some(pointer) = &mut self.pointer {
             pointer.forget_image();
         }
+    }
+
+    /// Whether no frame can be drawn until the consumer does something: it has taken no format,
+    /// or lost it, or it paused and no buffer is free.
+    pub(super) fn waits_for_consumer(&self) -> bool {
+        self.format.is_none()
+            || (self.paused && self.fresh.is_empty() && !self.ring.has_free_target())
     }
 
     /// The stream, to offer it something new.
@@ -519,7 +529,8 @@ impl CastSink {
                     news.push(CastNews::Freed);
                 }
                 StreamEvent::Removed(id) => self.removed(id),
-                StreamEvent::Streaming | StreamEvent::Paused => {}
+                StreamEvent::Streaming => self.paused = false,
+                StreamEvent::Paused => self.paused = true,
                 StreamEvent::Ended(why) => news.push(CastNews::Ended(why)),
             }
         }
@@ -783,17 +794,15 @@ impl CastSink {
         if let Some(pointer) = &mut self.pointer {
             pointer.device_lost();
         }
-        if let Err(e) = self.stream.renegotiate() {
-            tracing::warn!(%e, "a cast's stream does not negotiate again");
-        }
+        self.stream.renegotiate();
         ended
     }
 
     /// What its source showed until now is not to be seen any more: the frames that ride or
     /// are drawn are not queued, those queued that the consumer has not got yet are taken back
     /// (their buffers are free once the stream is followed, a dmabuf not before the GPU is done
-    /// with it), and a cursor's image asked for before is not told. Every buffer is drawn whole from now on. What the consumer got stays
-    /// its own.
+    /// with it; a stream that cannot do so ends), and a cursor's image asked for before is not
+    /// told. Every buffer is drawn whole from now on. What the consumer got stays its own.
     pub(super) fn withdraw(&mut self) {
         let riding = (self.riding.take()).map(|r| (r.buffer, Draw::Asked(r.receipt)));
         let drawn = std::mem::take(&mut self.drawn).into_iter();
@@ -809,9 +818,7 @@ impl CastSink {
             }
         }
         self.free_withdrawn();
-        if let Err(e) = self.stream.take_back() {
-            tracing::warn!(%e, "a cast's consumer may still get a frame of before");
-        }
+        self.stream.take_back();
         for buffer in &mut self.buffers {
             buffer.shows = None;
         }

@@ -10,10 +10,13 @@
 //! the damage covers what changed). Safe pipewire-rs only.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
+use pipewire::core::CoreRc;
 use pipewire::link::Link;
 use pipewire::properties::properties;
+use pipewire::registry::RegistryRc;
 use pipewire::spa::buffer::meta::{MetaCursor, MetaHeader, MetaVideoDamage, Metadata};
 use pipewire::spa::buffer::{ChunkFlags, Data};
 use pipewire::spa::param::ParamType;
@@ -21,6 +24,7 @@ use pipewire::spa::pod::Pod;
 use pipewire::spa::sys as spa_sys;
 use pipewire::spa::utils::Direction;
 use pipewire::stream::{StreamFlags, StreamListener, StreamRc, StreamState};
+use pipewire::types::ObjectType;
 
 use crate::format::{self, Memory, Negotiated, StreamOffer, VideoFormat};
 use crate::{PipeWire, StreamError};
@@ -101,10 +105,61 @@ impl Metadata for VideoTransform {
     const META_TYPE: u32 = spa_sys::SPA_META_VideoTransform;
 }
 
+/// Asks the daemon, over `pipewire`, to remove the object `id`, another client's.
+///
+/// # Errors
+/// PipeWire cannot send it.
+pub fn remove_global(pipewire: &PipeWire, id: u32) -> Result<(), StreamError> {
+    let registry = (pipewire.core().get_registry())
+        .map_err(|e| StreamError::pipewire("make a registry", e))?;
+    (registry.destroy_global(id).into_result())
+        .map(drop)
+        .map_err(|e| StreamError::pipewire("remove an object", e.into()))
+}
+
+/// The output ports the daemon has, by the nodes they are on.
+struct OutputPorts {
+    by_node: Rc<RefCell<HashMap<u32, u32>>>,
+    // Dropped before the registry it listens to.
+    _listener: pipewire::registry::Listener,
+    _registry: RegistryRc,
+}
+
+impl OutputPorts {
+    fn follow(core: &CoreRc) -> Result<Self, StreamError> {
+        let registry =
+            (core.get_registry_rc()).map_err(|e| StreamError::pipewire("make a registry", e))?;
+        let by_node: Rc<RefCell<HashMap<u32, u32>>> = Rc::default();
+        let (came, went) = (Rc::clone(&by_node), Rc::clone(&by_node));
+        let listener = registry
+            .add_listener_local()
+            .global(move |global| {
+                let Some(props) = global.props.filter(|_| global.type_ == ObjectType::Port) else {
+                    return;
+                };
+                let node = props.get(*pipewire::keys::NODE_ID);
+                if let Some(node) = node.and_then(|node| node.parse().ok())
+                    && props.get(*pipewire::keys::PORT_DIRECTION) == Some("out")
+                {
+                    came.borrow_mut().insert(node, global.id);
+                }
+            })
+            .global_remove(move |id| went.borrow_mut().retain(|_, port| *port != id))
+            .register();
+        Ok(Self {
+            by_node,
+            _listener: listener,
+            _registry: registry,
+        })
+    }
+}
+
 /// What a [`Reader`] saw so far.
 #[derive(Debug, Default)]
 struct Seen {
     frames: Vec<ReadFrame>,
+    /// The frames to read whose buffers do not go back.
+    keeps: usize,
     /// The sampled pixels of the frame read last.
     previous: Option<Grid>,
     format: Option<VideoFormat>,
@@ -117,6 +172,7 @@ struct Seen {
 pub struct Reader {
     seen: Rc<RefCell<Seen>>,
     link: Option<Link>,
+    ports: OutputPorts,
     _listener: StreamListener<Rc<RefCell<Seen>>>,
     stream: StreamRc,
     pipewire: Rc<pipewire::core::CoreRc>,
@@ -242,6 +298,10 @@ impl Reader {
                         changed: compared.map(|c| c.0),
                         uncovered: compared.and_then(|c| c.1),
                     });
+                    if let Some(keeps) = seen.keeps.checked_sub(1) {
+                        seen.keeps = keeps;
+                        std::mem::forget(buffer);
+                    }
                 }
             })
             .register()
@@ -254,6 +314,7 @@ impl Reader {
         Ok(Self {
             seen,
             link: None,
+            ports: OutputPorts::follow(core)?,
             _listener: listener,
             stream,
             pipewire: Rc::new(core.clone()),
@@ -265,7 +326,14 @@ impl Reader {
         self.seen.borrow().node
     }
 
-    /// Links the producer's node `producer` to this reader (its node must be placed).
+    /// Whether the reader's connection was told of an output port of the node `producer`.
+    pub fn knows_port_of(&self, producer: u32) -> bool {
+        self.ports.by_node.borrow().contains_key(&producer)
+    }
+
+    /// Links the producer's node `producer` to this reader (its node must be placed). A
+    /// producer that has a consumer already gets another one only once this reader
+    /// [knows its port](Self::knows_port_of): the daemon picks unlinked ports.
     ///
     /// # Errors
     /// The reader has no node yet, or PipeWire cannot make the link.
@@ -275,16 +343,17 @@ impl Reader {
                 "the reader has no node yet".into(),
             ));
         };
+        let mut properties = properties! {
+            *pipewire::keys::LINK_OUTPUT_NODE => producer.to_string(),
+            *pipewire::keys::LINK_INPUT_NODE => node.to_string(),
+            *pipewire::keys::OBJECT_LINGER => "false",
+        };
+        if let Some(port) = self.ports.by_node.borrow().get(&producer) {
+            properties.insert(*pipewire::keys::LINK_OUTPUT_PORT, port.to_string());
+        }
         let link = self
             .pipewire
-            .create_object::<Link>(
-                "link-factory",
-                &properties! {
-                    *pipewire::keys::LINK_OUTPUT_NODE => producer.to_string(),
-                    *pipewire::keys::LINK_INPUT_NODE => node.to_string(),
-                    *pipewire::keys::OBJECT_LINGER => "false",
-                },
-            )
+            .create_object::<Link>("link-factory", &properties)
             .map_err(|e| StreamError::pipewire("link a reader", e))?;
         self.link = Some(link);
         Ok(())
@@ -298,6 +367,11 @@ impl Reader {
         self.stream
             .set_active(active)
             .map_err(|e| StreamError::pipewire("pause a reader", e))
+    }
+
+    /// Has the reader keep the buffers of the next `count` frames, never to give them back.
+    pub fn keep(&self, count: usize) {
+        self.seen.borrow_mut().keeps = count;
     }
 
     /// The frames read since the last call.

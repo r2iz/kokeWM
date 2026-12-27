@@ -90,6 +90,7 @@ impl State {
     /// Each cast of a virtual monitor shows its output while that has the size its consumer
     /// took, and black else.
     pub(super) fn follow_virtual_casts(&mut self) {
+        let mut turned = false;
         for index in 0..self.screencast.casts.len() {
             let cast = &self.screencast.casts[index];
             let Subject::Virtual(of) = cast.subject else {
@@ -101,7 +102,11 @@ impl State {
                 .map(|(id, _)| SourceKey::Output(id));
             if fits != cast.shows {
                 self.point_cast(index, fits, None);
+                turned = true;
             }
+        }
+        if turned {
+            self.follow_cast_streams();
         }
     }
 

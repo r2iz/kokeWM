@@ -434,7 +434,7 @@ impl State {
     pub(super) fn end_portal_sessions(&mut self) {
         self.end_remote_desktops();
         self.end_input_captures();
-        self.end_casts();
+        self.end_casts("kokeWM ends");
         self.programs_hold_idle(0);
     }
 

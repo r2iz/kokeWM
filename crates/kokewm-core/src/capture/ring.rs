@@ -155,6 +155,11 @@ impl<B, R: ReadFence, G: PartialEq> BufferRing<B, R, G> {
             .collect()
     }
 
+    /// Whether a target it holds is free.
+    pub(crate) fn has_free_target(&self) -> bool {
+        (self.slots.iter()).any(|slot| matches!(slot.state, SlotState::Free(_)))
+    }
+
     /// How many targets the ring holds.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {

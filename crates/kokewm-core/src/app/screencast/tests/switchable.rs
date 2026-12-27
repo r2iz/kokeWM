@@ -800,3 +800,27 @@ fn switches_and_losses_leave_nothing_behind() {
     assert_census_eq!(base, fixture.census());
     assert_eq!(fixture.state().capture_deadline(), None);
 }
+
+/// Its stream can neither take back what it showed nor negotiate again: it ends.
+#[test]
+fn a_share_that_can_keep_nothing_back_ends_at_a_switch() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let mut drawer = FakeCaptureDrawer::new();
+    let (handle, notices) = MutterHandle::recording();
+    fixture.state_mut().link_portal(handle);
+    let stream = switchable(&mut fixture);
+    let output = fixture.output_id();
+    long_black(&mut fixture, &stream, &mut drawer);
+    turn(
+        &mut fixture,
+        &stream,
+        &mut drawer,
+        ShareTarget::Output(output),
+    );
+    stream.end_instead();
+    assert_eq!(notices.casts_closed(), []);
+
+    switch(&mut fixture, ShareTarget::Nothing);
+    assert_eq!(notices.casts_closed(), [CastId::from_raw(7)]);
+    assert!(stream.dropped());
+}

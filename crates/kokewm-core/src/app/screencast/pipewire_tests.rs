@@ -8,6 +8,9 @@
 //! cast. The frames are drawn by the fake capture drawer (no GPU); the e2e draws them for
 //! real.
 
+mod connection;
+mod withdrawn;
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, mpsc};
@@ -526,7 +529,7 @@ fn a_consumer_never_gets_the_frames_taken_back_on_a_private_pipewire() {
             if queue(&mut stream, &mut free).is_none() {
                 stream.recycle();
             } else if n % 3 == 0 {
-                stream.take_back().expect("taken back");
+                stream.take_back();
             }
         }
         seen += reader.take_frames().len();
@@ -547,7 +550,7 @@ fn a_consumer_never_gets_the_frames_taken_back_on_a_private_pipewire() {
                 reader_pw.dispatch().expect("the reader's dispatch");
                 thread::sleep(Duration::from_millis(1));
             }
-            stream.take_back().expect("taken back");
+            stream.take_back();
         } else {
             // Some queue frames after the pause, some leave time for the cycles.
             for _ in 0..round % 5 * 4 {
@@ -563,7 +566,7 @@ fn a_consumer_never_gets_the_frames_taken_back_on_a_private_pipewire() {
         let mut new = None;
         if taken_back {
             if !unheard {
-                stream.take_back().expect("taken back");
+                stream.take_back();
             }
             // Now and then a frame is queued as soon as it can be, before the consumer goes on.
             for _ in 0..round % 3 * 10 {

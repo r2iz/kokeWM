@@ -15,7 +15,9 @@ mod hdr;
 mod hidden;
 mod image;
 mod locked;
+mod refused;
 mod switchable;
+mod unnegotiated;
 mod virtual_monitor;
 
 use std::thread;

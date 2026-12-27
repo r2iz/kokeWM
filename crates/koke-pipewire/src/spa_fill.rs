@@ -3,14 +3,15 @@
 //! M3 P5 addendum; m3-plan 4.1): it gives each buffer PipeWire adds the memory kokeWM made
 //! for it, takes the buffers the consumer gave back, and writes a drawn frame's chunks and
 //! metadata (sequence, time, damage, transform, and the cursor with its image) before it
-//! queues the buffer and starts a graph cycle.
+//! queues the buffer and starts a graph cycle, whose end it hears of.
 //!
 //! pipewire-rs hands a buffer out as a raw `pw_buffer` pointer (its `add_buffer` and
 //! `remove_buffer` events, `dequeue_raw_buffer`), and its safe `Buffer` queues itself when
 //! dropped, which cannot hold a buffer while the GPU draws into it. The pointers never leave
 //! this module: [`BufferTable`] keeps each from its `add_buffer` event to its
 //! `remove_buffer` event, the span PipeWire keeps it valid in, and the rest of the crate
-//! names buffers by [`BufferId`](crate::BufferId).
+//! names buffers by [`BufferId`](crate::BufferId). Nor has pipewire-rs's listener the end of a
+//! cycle ([`CycleEnds`]).
 //!
 //! Each unsafe block does one operation: a whole struct read or written through a raw
 //! pointer (never a Rust reference into PipeWire's memory, which the consumer's process
@@ -18,6 +19,7 @@
 //! pipewire-rs's `extern "C"` functions.
 
 use std::cell::RefCell;
+use std::ffi::c_void;
 use std::os::fd::AsRawFd as _;
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -50,6 +52,8 @@ struct Entry {
     plane_size: u32,
     /// The stream gave it out (it is free to draw into, or being drawn into).
     dequeued: bool,
+    /// The sequence number of the frame it was last queued with.
+    frame: Option<u64>,
 }
 
 /// The id of a cursor that is on the frame (0 is invalid: no cursor; Mutter's is 1 too).
@@ -77,6 +81,11 @@ impl BufferTable {
     /// How many buffers there are.
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    /// The buffers the app has: free, or drawn into.
+    pub(crate) fn out(&self) -> impl Iterator<Item = BufferId> {
+        self.entries.iter().filter(|e| e.dequeued).map(|e| e.id)
     }
 
     /// The memory of the buffer `id`.
@@ -109,6 +118,7 @@ pub(crate) fn listen(
                     memory,
                     plane_size,
                     dequeued: false,
+                    frame: None,
                 });
                 shared.buffer_added(id);
             } else {
@@ -220,34 +230,39 @@ fn data_flags(memory: Memory) -> u32 {
     }
 }
 
-/// Takes every buffer the consumer gave back and `stream` holds: their ids, now free to draw
-/// into.
-pub(crate) fn dequeue_all(stream: &Stream, table: &mut BufferTable) -> Vec<BufferId> {
+/// Takes the buffers that came back to `stream` and no consumer reads any more: their ids, now
+/// free to draw into.
+pub(crate) fn dequeue_all(
+    stream: &Stream,
+    table: &mut BufferTable,
+) -> Vec<(BufferId, Option<u64>)> {
     let mut freed = Vec::new();
-    loop {
+    for _ in 0..table.len() {
         // SAFETY: `stream` is a live stream, on its loop's thread. The pointer returned is a
         // buffer it holds (or null), which this table knows from its `add_buffer` event.
         let raw = unsafe { stream.dequeue_raw_buffer() };
         if raw.is_null() {
-            return freed;
+            // None came back, or a consumer still reads the first: that one is the last now.
+            continue;
         }
         match table.entries.iter_mut().find(|e| e.raw.as_ptr() == raw) {
             Some(entry) => {
                 entry.dequeued = true;
-                freed.push(entry.id);
+                freed.push((entry.id, entry.frame));
             }
             None => {
                 // Not one of ours (it cannot be): give it back as it is.
                 // SAFETY: `raw` was dequeued from `stream` just now.
                 unsafe { stream.queue_raw_buffer(raw) };
-                return freed;
+                break;
             }
         }
     }
+    freed
 }
 
-/// Writes `fill` into the free buffer `id` (its chunks span its planes), queues it and
-/// starts a graph cycle of `stream` (its driver). False if `id` is not a free buffer.
+/// Writes `fill` into the free buffer `id` (its chunks span its planes) and queues it: the
+/// next cycle ([`trigger`]) of `stream` hands it over. False if `id` is not a free buffer.
 pub(crate) fn queue(
     stream: &Stream,
     table: &mut BufferTable,
@@ -315,9 +330,16 @@ pub(crate) fn queue(
         write_cursor(buffer_ptr, cursor);
     }
     entry.dequeued = false;
-    // SAFETY: `raw` is a buffer this stream gave out (`dequeued`) and not queued since.
+    entry.frame = Some(fill.seq);
+    let size = raw
+        .as_ptr()
+        .wrapping_byte_add(std::mem::offset_of!(pw_sys::pw_buffer, size))
+        .cast::<u64>();
+    // SAFETY: the `size` of a buffer this stream gave out (`dequeued`) and not queued since,
+    // which is its producer's to write until then ([`frames_left`] is the sum of them).
+    unsafe { size.write(1) };
+    // SAFETY: the same buffer.
     unsafe { stream.queue_raw_buffer(raw.as_ptr()) };
-    trigger(stream);
     true
 }
 
@@ -485,14 +507,97 @@ fn write_cursor(buffer: *mut spa_sys::spa_buffer, cursor: &CursorMeta) {
     };
 }
 
-/// Starts a graph cycle of `stream` if it drives its graph (its buffers the consumer gave
-/// back come back in it).
-pub(crate) fn trigger(stream: &Stream) {
+/// Whether `stream` drives its graph: its cycles are its own to start.
+pub(crate) fn is_driving(stream: &Stream) -> bool {
     // SAFETY: `stream` is a live stream on its loop's thread; this only reads its state.
-    let driving = unsafe { pw_sys::pw_stream_is_driving(stream.as_raw_ptr()) };
-    if driving {
-        // SAFETY: as above; this schedules a cycle on the stream's loops.
-        unsafe { pw_sys::pw_stream_trigger_process(stream.as_raw_ptr()) };
+    unsafe { pw_sys::pw_stream_is_driving(stream.as_raw_ptr()) }
+}
+
+/// Starts a cycle of the graph `stream` drives: the last frame it handed over gives its buffer
+/// back, and the next one queued is handed over, by the time this returns. The other nodes
+/// follow, and [`CycleEnds`] tells of the end.
+pub(crate) fn trigger(stream: &Stream) {
+    // SAFETY: `stream` is a connected stream on its loop's thread (which is its data loop too:
+    // no `RT_PROCESS`), and nothing its callbacks borrow is borrowed (the callers' part).
+    unsafe { pw_sys::pw_stream_trigger_process(stream.as_raw_ptr()) };
+}
+
+/// How many frames `stream`'s last cycle left queued: more, if none has run since a flush or
+/// that is not known.
+pub(crate) fn frames_left(stream: &Stream) -> u64 {
+    stream.time().map_or(u64::MAX, |time| time.queued())
+}
+
+/// Tells a stream's `Shared` of the end of each cycle ([`trigger`]) while it lives. To be
+/// dropped before the stream is.
+pub(crate) struct CycleEnds {
+    /// In PipeWire's list of the stream's listeners; from a `Box`.
+    hook: NonNull<spa_sys::spa_hook>,
+    /// What the hook's calls read.
+    _events: Box<pw_sys::pw_stream_events>,
+    _shared: Rc<RefCell<Shared>>,
+}
+
+impl CycleEnds {
+    pub(crate) fn listen(stream: &Stream, shared: Rc<RefCell<Shared>>) -> Self {
+        let events = Box::new(pw_sys::pw_stream_events {
+            version: pw_sys::PW_VERSION_STREAM_EVENTS,
+            destroy: None,
+            state_changed: None,
+            control_info: None,
+            io_changed: None,
+            param_changed: None,
+            add_buffer: None,
+            remove_buffer: None,
+            process: None,
+            drained: None,
+            command: None,
+            trigger_done: Some(cycle_ended),
+        });
+        let nowhere = std::ptr::null_mut();
+        let hook = NonNull::from(Box::leak(Box::new(spa_sys::spa_hook {
+            link: spa_sys::spa_list {
+                next: nowhere,
+                prev: nowhere,
+            },
+            cb: spa_sys::spa_callbacks {
+                funcs: std::ptr::null(),
+                data: std::ptr::null_mut(),
+            },
+            removed: None,
+            priv_: std::ptr::null_mut(),
+        })));
+        let data = Rc::as_ptr(&shared).cast_mut().cast::<c_void>();
+        // SAFETY: `stream` is a live stream on its loop's thread. The hook, the events and what
+        // `data` points to live as long as the returned value, whose drop takes the hook out.
+        unsafe {
+            pw_sys::pw_stream_add_listener(stream.as_raw_ptr(), hook.as_ptr(), &*events, data);
+        }
+        Self {
+            hook,
+            _events: events,
+            _shared: shared,
+        }
+    }
+}
+
+impl Drop for CycleEnds {
+    fn drop(&mut self) {
+        // SAFETY: the hook is from a `Box` leaked in `listen`, and freed nowhere else; PipeWire
+        // calls through it on this thread only, so that no call is under way.
+        let hook = unsafe { Box::from_raw(self.hook.as_ptr()) };
+        pipewire::spa::utils::hook::remove(*hook);
+    }
+}
+
+/// PipeWire's `trigger_done` event, on the stream's loop (the stream asks for no call on the
+/// data thread).
+unsafe extern "C" fn cycle_ended(data: *mut c_void) {
+    // SAFETY: `data` is the `RefCell<Shared>` of the `CycleEnds` whose hook this is called
+    // through, which keeps it alive.
+    let shared = unsafe { &*data.cast::<RefCell<Shared>>().cast_const() };
+    if let Ok(mut shared) = shared.try_borrow_mut() {
+        shared.cycle_ended();
     }
 }
 

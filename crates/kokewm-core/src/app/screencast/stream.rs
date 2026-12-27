@@ -19,8 +19,8 @@ pub(crate) trait CastStream {
     fn queue(&mut self, id: BufferId, meta: &FrameMeta) -> Result<u64, StreamError>;
 
     /// Takes back the frames queued that the consumer has not got yet: it never sees them, and
-    /// their buffers are free (the next [`Self::events`] tell so).
-    fn take_back(&mut self) -> Result<(), StreamError>;
+    /// their buffers are free, or the stream ends (the next [`Self::events`] tell so).
+    fn take_back(&mut self);
 
     /// Lets the buffers the consumer is done with come back (after a frame found none).
     fn recycle(&mut self);
@@ -28,8 +28,9 @@ pub(crate) trait CastStream {
     /// Offers `offer` from now on (the source's size changed).
     fn set_offer(&mut self, offer: StreamOffer) -> Result<(), StreamError>;
 
-    /// Offers the formats again (after a device loss: the buffers are made again).
-    fn renegotiate(&mut self) -> Result<(), StreamError>;
+    /// Offers the formats again (after a device loss: the buffers are made again), or the
+    /// stream ends (the next [`Self::events`] tell so).
+    fn renegotiate(&mut self);
 }
 
 impl CastStream for VideoStream {
@@ -41,8 +42,8 @@ impl CastStream for VideoStream {
         VideoStream::queue(self, id, meta)
     }
 
-    fn take_back(&mut self) -> Result<(), StreamError> {
-        VideoStream::take_back(self)
+    fn take_back(&mut self) {
+        VideoStream::take_back(self);
     }
 
     fn recycle(&mut self) {
@@ -53,8 +54,8 @@ impl CastStream for VideoStream {
         VideoStream::set_offer(self, offer)
     }
 
-    fn renegotiate(&mut self) -> Result<(), StreamError> {
-        VideoStream::renegotiate(self)
+    fn renegotiate(&mut self) {
+        VideoStream::renegotiate(self);
     }
 }
 
