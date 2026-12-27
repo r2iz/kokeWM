@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
+use std::collections::BTreeSet;
 use std::fs;
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Condvar, Mutex};
+
+use koke_time::ManualClock;
 
 /// Profiles of made-up monitors.
 const WIDE: &[u8] = include_bytes!("../../../../koke-correction/tests/profiles/matrix-para.icc");
@@ -44,7 +49,7 @@ impl Rig {
         let wanted = wanted
             .iter()
             .map(|(head, monitor, files)| (*head, monitor, files));
-        self.corrections.follow(wanted)
+        self.corrections.follow(wanted, after(0))
     }
 
     /// [`Self::follow`] once the next thread is done.
@@ -54,6 +59,11 @@ impl Rig {
             .expect("a thread is done");
         self.follow(wanted)
     }
+}
+
+/// `ms` after the tests' start.
+fn after(ms: u64) -> MonoTime {
+    MonoTime::from_since_origin(Duration::from_secs(100) + Duration::from_millis(ms))
 }
 
 fn monitor(serial: &str) -> HeadIdentity {
@@ -279,7 +289,12 @@ fn a_check_tells_what_cannot_be_used_and_does_not_wait_long() {
     let dir = tempfile::tempdir().expect("a directory");
     fs::write(dir.path().join("wide.icc"), WIDE).expect("written");
     fs::write(dir.path().join("text.icc"), "not a profile").expect("written");
-    let all = [profile("wide.icc"), profile("text.icc")];
+    let all = [
+        profile("wide.icc"),
+        profile("text.icc"),
+        CorrectionFiles::default(),
+        profile("text.icc"),
+    ];
     let told = |patience| {
         let problems = check(dir.path(), &all, patience).into_iter();
         problems
@@ -288,8 +303,10 @@ fn a_check_tells_what_cannot_be_used_and_does_not_wait_long() {
     };
     let text = dir.path().join("text.icc").display().to_string();
     let refused = format!("{text}: it is not an ICC profile");
-    assert_eq!(told(Duration::from_secs(60)), [None, Some(refused)]);
-    // No LUT is baked in no time.
+    assert_eq!(
+        told(Duration::from_secs(60)),
+        [None, Some(refused.clone()), None, Some(refused)]
+    );
     let late = told(Duration::ZERO).remove(0);
     let path = dir.path().join("wide.icc").display().to_string();
     assert_eq!(late, Some(format!("{path}: not read within 0 s")));
@@ -315,4 +332,247 @@ fn files_that_leave_nothing_to_read_are_named_together() {
             name("wide.icc")
         )
     );
+}
+
+/// Readings that take until the test lets them go.
+#[derive(Default)]
+struct Shelf {
+    state: Mutex<Shelved>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Shelved {
+    /// The profiles that threads began to read, in that order.
+    begun: Vec<String>,
+    reading: usize,
+    /// The most that were read at once.
+    most: usize,
+    let_go: BTreeSet<String>,
+    /// Every one is let go.
+    open: bool,
+}
+
+impl Shelf {
+    fn read(&self, files: &CorrectionFiles) -> Read {
+        let name = files.icc_profile.clone().expect("a profile");
+        let mut state = self.state.lock().unwrap();
+        state.begun.push(name.clone());
+        state.reading += 1;
+        state.most = state.most.max(state.reading);
+        self.changed.notify_all();
+        let held = |state: &mut Shelved| !state.open && !state.let_go.contains(&name);
+        drop(self.changed.wait_while(state, held).unwrap());
+        std::thread::sleep(Duration::from_millis(2));
+        self.state.lock().unwrap().reading -= 1;
+        Ok(Some(
+            Lut3::bake(2, |[r, g, b]| [1.0 - r, g, b]).expect("a LUT"),
+        ))
+    }
+
+    fn change(&self, change: impl FnOnce(&mut Shelved)) {
+        change(&mut self.state.lock().unwrap());
+        self.changed.notify_all();
+    }
+
+    /// The profiles that threads began to read, once `count` were, by name.
+    fn begun(&self, count: usize) -> Vec<String> {
+        let state = self.state.lock().unwrap();
+        let (state, waited) = (self.changed)
+            .wait_timeout_while(state, Duration::from_secs(60), |state| {
+                state.begun.len() < count
+            })
+            .unwrap();
+        let mut begun = state.begun.clone();
+        assert!(!waited.timed_out(), "only {begun:?}");
+        begun.sort();
+        begun
+    }
+}
+
+/// [`Corrections`] that read from a shelf.
+struct Slow {
+    shelf: Arc<Shelf>,
+    corrections: Corrections,
+    woken: Receiver<()>,
+}
+
+impl Slow {
+    fn new() -> Self {
+        let shelf = Arc::new(Shelf::default());
+        let (wake, woken) = channel();
+        let wake: Wake = Arc::new(move || {
+            let _ = wake.send(());
+        });
+        let read = {
+            let shelf = shelf.clone();
+            move |files: &CorrectionFiles| shelf.read(files)
+        };
+        Self {
+            corrections: Corrections::reading_with(read, wake),
+            shelf,
+            woken,
+        }
+    }
+
+    fn follow(&mut self, wanted: &[(HeadId, &str, &str)], now: MonoTime) -> Changes {
+        let wanted: Vec<_> = (wanted.iter())
+            .map(|(head, serial, name)| (*head, monitor(serial), profile(name)))
+            .collect();
+        let wanted = (wanted.iter()).map(|(head, monitor, files)| (*head, monitor, files));
+        self.corrections.follow(wanted, now)
+    }
+}
+
+impl Drop for Slow {
+    fn drop(&mut self) {
+        self.shelf.change(|state| state.open = true);
+    }
+}
+
+/// Files on a dead mount fill the few places there are to read at, and make room after a while
+/// (Codex C1); they themselves are read by one thread each, whatever is reloaded.
+#[test]
+fn files_that_do_not_come_hold_up_no_other_output() {
+    let mut slow = Slow::new();
+    let heads = [
+        (DP1, "a", "stuck-1"),
+        (DP2, "b", "stuck-2"),
+        (HeadId(3), "c", "good"),
+    ];
+    assert_eq!(slow.follow(&heads, after(0)), []);
+    assert_eq!(slow.shelf.begun(2), ["stuck-1", "stuck-2"]);
+    let next = (slow.corrections.next_turn()).expect("a turn for the third");
+    assert!(next > after(0) && next <= after(5000), "{next:?}");
+    assert_eq!(slow.follow(&heads, after(1)), []);
+    assert_eq!(slow.shelf.begun(2).len(), 2);
+
+    slow.shelf.change(|state| {
+        state.let_go.insert("good".into());
+    });
+    assert_eq!(slow.follow(&heads, next), []);
+    let done = slow.woken.recv_timeout(Duration::from_secs(60));
+    done.expect("the third is read");
+    only(slow.follow(&heads, next), HeadId(3));
+    assert_eq!(slow.corrections.next_turn(), None, "nothing waits");
+
+    for s in 10..20 {
+        slow.corrections.read_again();
+        assert_eq!(slow.follow(&heads, after(s * 1000)), []);
+        slow.woken.recv_timeout(Duration::from_secs(60)).unwrap();
+    }
+    let begun = slow.shelf.begun(13);
+    for stuck in ["stuck-1", "stuck-2"] {
+        assert_eq!(begun.iter().filter(|name| *name == stuck).count(), 1);
+    }
+}
+
+/// The user looks for the file that does not come, and names another one again and again: no
+/// thread is started for each, and what is no longer named when its turn comes is not read
+/// (Codex C1).
+#[test]
+fn files_named_one_after_the_other_are_read_by_few_threads() {
+    let mut slow = Slow::new();
+    for n in 0..50 {
+        let name = format!("stuck-{n}");
+        slow.corrections.read_again();
+        assert_eq!(slow.follow(&[(DP1, "a", &name)], after(n)), []);
+    }
+    let begun = slow.shelf.begun(2);
+    assert_eq!(begun, ["stuck-0", "stuck-1"]);
+
+    let next = (slow.corrections.next_turn()).expect("a turn for the last");
+    assert_eq!(slow.follow(&[(DP1, "a", "stuck-49")], next), []);
+    assert_eq!(slow.shelf.begun(3), ["stuck-0", "stuck-1", "stuck-49"]);
+}
+
+/// 32 outputs of the same files, and 12 of others: each file once, few at a time (Codex C1).
+#[test]
+fn a_check_reads_the_same_files_once_and_few_at_a_time() {
+    let shelf = Arc::new(Shelf::default());
+    shelf.change(|state| state.open = true);
+    let read = {
+        let shelf = shelf.clone();
+        move |files: &CorrectionFiles| shelf.read(files)
+    };
+    let mut all = vec![profile("same"); 32];
+    all.extend((0..12).map(|n| profile(&n.to_string())));
+
+    let patience = Duration::from_secs(60);
+    let problems = check_with(read, Path::new("/"), &all, patience, &MonotonicClock);
+
+    assert_eq!(problems.len(), 44);
+    assert!(problems.iter().all(Option::is_none), "{problems:?}");
+    let begun = shelf.begun(13);
+    assert_eq!(begun.iter().filter(|name| *name == "same").count(), 1);
+    assert_eq!(begun.len(), 13);
+    let most = shelf.state.lock().unwrap().most;
+    assert!(most <= 2, "{most} at once");
+}
+
+/// Those that do not come are told of, and the ones after them are read all the same.
+#[test]
+fn a_check_reads_what_comes_after_files_that_do_not_come() {
+    let shelf = Arc::new(Shelf::default());
+    shelf.change(|state| {
+        state.let_go.insert("good".into());
+    });
+    let read = {
+        let shelf = shelf.clone();
+        move |files: &CorrectionFiles| shelf.read(files)
+    };
+    let all = ["stuck-1", "stuck-2", "good"].map(profile);
+
+    let patience = Duration::from_secs(2);
+    let problems = check_with(read, Path::new("/"), &all, patience, &MonotonicClock);
+
+    assert_eq!(
+        told(problems),
+        [late("/stuck-1", 2), late("/stuck-2", 2), None]
+    );
+    shelf.change(|state| state.open = true);
+}
+
+fn told(problems: Vec<Option<Rc<CorrectionError>>>) -> Vec<Option<String>> {
+    (problems.into_iter())
+        .map(|problem| problem.map(|e| e.to_string()))
+        .collect()
+}
+
+fn late(path: &str, patience: u64) -> Option<String> {
+    Some(format!("{path}: not read within {patience} s"))
+}
+
+/// The first files come at once, the others 8 and 12 s after the check began: the login waits
+/// for 5 s in all, whatever came meanwhile (Codex C3).
+#[test]
+fn a_check_waits_no_longer_than_its_patience_in_all() {
+    let clock = Arc::new(ManualClock::new(after(0)));
+    let shelf = Arc::new(Shelf::default());
+    let read = {
+        let (clock, shelf) = (clock.clone(), shelf.clone());
+        move |files: &CorrectionFiles| {
+            let name = files.icc_profile.clone().expect("a profile");
+            let mut state = shelf.state.lock().unwrap();
+            state.begun.push(name.clone());
+            shelf.changed.notify_all();
+            // The third begins once the check took the first.
+            let early = |state: &mut Shelved| match &*name {
+                "0" => false,
+                "8" => !state.begun.contains(&"12".into()),
+                _ => !state.let_go.contains("8"),
+            };
+            let mut state = shelf.changed.wait_while(state, early).unwrap();
+            clock.set(after(1000 * name.parse::<u64>().expect("seconds")));
+            state.let_go.insert(name);
+            shelf.changed.notify_all();
+            Ok(None)
+        }
+    };
+    let all = ["0", "8", "12"].map(profile);
+
+    let patience = Duration::from_secs(5);
+    let problems = check_with(read, Path::new("/"), &all, patience, &clock);
+
+    assert_eq!(told(problems), [None, late("/8", 5), late("/12", 5)]);
 }

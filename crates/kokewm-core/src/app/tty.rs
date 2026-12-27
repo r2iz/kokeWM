@@ -226,6 +226,8 @@ pub(crate) struct TtyApp<C: ScanoutChain, K: KmsSession + ConnectorColors, V: Vt
     leases: Leases,
     /// The LUTs of the files that `wishes` corrects the monitors' colors with.
     corrections: Corrections,
+    /// Wakes the loop for the files that wait for their turn to be read.
+    corrections_timer: DeadlineTimer<Self>,
     /// `outputs.toml` asked for a monitor no CRTC is left for while a lease has one: it is read
     /// again once a lease gave one back.
     reload_waits_for_lease: bool,
@@ -564,6 +566,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             vrr_policies: vrr::HeadPolicies::default(),
             vrr_timer: DeadlineTimer::new(handle.clone(), Self::on_vrr_timer),
             ramp_timer: DeadlineTimer::new(handle.clone(), Self::on_ramp_timer),
+            corrections_timer: DeadlineTimer::new(handle.clone(), Self::on_corrections_timer),
             leaving_until: None,
             auto_hdr_timer: DeadlineTimer::new(handle.clone(), Self::on_auto_hdr_timer),
             auto_hdr: auto_hdr::Policies::new(color.manual_hdr),
