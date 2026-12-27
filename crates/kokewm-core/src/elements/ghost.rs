@@ -70,8 +70,9 @@ impl GhostGlass {
             .glass(drawn, &[None], frame, || self.id.clone())
     }
 
-    /// Its whole shape in the image, in the colors `image` (the ghost's own, where it lies)
-    /// shows there over opaque black: what its mask holds ([`GhostMask`]), front to back.
+    /// Its shape in the image, but the client it leaves out, in the colors `image` (the ghost's
+    /// own, where it lies) shows there over opaque black: what its mask holds ([`GhostMask`]),
+    /// front to back.
     pub(crate) fn coverage_showing<T: Clone>(&self, image: &LyingImage<T>) -> Vec<UiPiece<T>> {
         self.lie.coverage_showing(image)
     }

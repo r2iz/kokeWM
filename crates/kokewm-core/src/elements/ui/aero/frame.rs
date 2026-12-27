@@ -33,8 +33,9 @@ pub(crate) struct ClientBlur {
 /// The most glasses one [`GlassHolder`]'s clients blur; any after them are left out.
 pub(crate) const MAX_CLIENT_GLASSES: usize = 8;
 
-/// The most glasses all clients blur in one frame, and the most rectangles these draw on (one
-/// draw each for each rectangle of the damage); any past either are left out.
+/// The most glasses all clients blur in one frame, and the most rectangles these draw on the output
+/// (one draw each for each rectangle of the damage) or in their masks
+/// ([`super::GlassElement::rects_drawn`]); any past either are left out.
 const MAX_FRAME_CLIENT_GLASSES: usize = 32;
 const MAX_FRAME_CLIENT_RECTS: usize = 2048;
 
@@ -573,7 +574,7 @@ impl AeroFrame {
         Admission::KeptOnly
     }
 
-    /// As [`Self::admit`], of a glass a client of `holder` asked for, that draws on `rects`
+    /// As [`Self::admit`], of a glass a client of `holder` asked for, that draws `rects`
     /// rectangles: from the same area, but [`MAX_CLIENT_GLASSES`] a holder, apart from its
     /// decoration's, within [`MAX_FRAME_CLIENT_GLASSES`] and [`MAX_FRAME_CLIENT_RECTS`].
     pub(crate) fn admit_client(

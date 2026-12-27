@@ -317,6 +317,10 @@ pub(super) struct Settings {
 #[cfg(test)]
 const COLOR_PATTERN: &str = "^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$";
 
+/// None, an absolute path, or one from the home directory.
+#[cfg(test)]
+const SKYDOME_PATTERN: &str = "^(?:$|/|~/)";
+
 #[derive(Default, Deserialize, Validate)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -422,6 +426,7 @@ struct CubeSettings {
     deform: Option<Deform>,
     /// PNG image shown as the sky behind the cube: an absolute path, or one that starts with ~/.
     /// Empty shows only the background color.
+    #[cfg_attr(test, schemars(pattern(SKYDOME_PATTERN)))]
     #[garde(skip)]
     skydome_texture: Option<String>,
     /// Mirror the sky's image behind the viewer, so that any image joins. Otherwise the image

@@ -670,6 +670,13 @@ fn mesh_cases() -> Vec<(String, MeshDraw)> {
             draw(squeeze, (96.0, 64.0), CornerRadii::SQUARE, opaque),
         ));
     }
+    // Its rows above go first, as the reference has it: no f32 tells the target from the
+    // window's middle, 40.
+    let beside = MeshSurface::squeeze(window, frect(120.0, 40.0 - 1e-6, 120.0, 40.0 - 1e-6), 0.25);
+    cases.push((
+        "a squeeze to a target a hair above its middle".to_owned(),
+        draw(beside, (96.0, 64.0), CornerRadii::SQUARE, opaque),
+    ));
     // m4-plan E3: a window's subsurface (a part of its frame's squeeze, past it at the left)
     // on an output turned by 90° (the squeeze computed in the output's space and mapped onto
     // the framebuffer).

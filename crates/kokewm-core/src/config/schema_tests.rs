@@ -270,6 +270,32 @@ fn what_does_not_go_with_another_key_is_told_beside_other_mistakes() {
 }
 
 #[test]
+fn a_skydomes_path_matches_the_editor_schema() {
+    let schema =
+        serde_json::from_str(include_str!("../../../../data/schemas/config.schema.json")).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    for (path, valid) in [
+        ("", true),
+        ("/srv/sky.png", true),
+        ("~/sky.png", true),
+        ("Pictures/sky.png", false),
+        ("sky.png", false),
+        ("./sky.png", false),
+        ("~sky.png", false),
+        ("~", false),
+        ("a\n/sky.png", false),
+    ] {
+        let config = serde_json::json!({ "effects": { "cube": { "skydome_texture": path } } });
+        assert_eq!(validator.is_valid(&config), valid, "{path:?}");
+        assert_eq!(
+            parse(&toml::to_string(&config).unwrap()).is_ok(),
+            valid,
+            "{path:?}"
+        );
+    }
+}
+
+#[test]
 fn editor_suggests_only_toml_values_and_local_references() {
     for schema in [
         include_str!("../../../../data/schemas/config.schema.json"),

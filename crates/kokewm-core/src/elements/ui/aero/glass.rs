@@ -27,7 +27,7 @@ use smithay::backend::renderer::utils::CommitCounter;
 use smithay::utils::{Buffer, Physical, Rectangle, Scale, user_data::UserDataMap};
 
 use super::pieces::{self, ClientHole, reach, read_region};
-use super::region::{GlassRegion, MAX_BOXES, MAX_HOLES, Shown, cut, largest};
+use super::region::{GlassRegion, MAX_BOXES, MAX_HOLES, Shown, cut_into, largest};
 use super::{AeroFrame, Cut, FillElement, GlassDrawn, GlassMap, LyingImage};
 use crate::elements::commit::{DrawnBits, commit_of};
 use crate::elements::effect::{
@@ -241,6 +241,18 @@ impl GlassElement {
         shows.flat_map(|s| s.rects().iter().copied())
     }
 
+    /// How many rectangles of a client's region its frame draws: on the output, or in its mask,
+    /// which a bent window's may draw anew in each frame (a ghost's was drawn as its window
+    /// closed).
+    pub(crate) fn rects_drawn(&self) -> usize {
+        match (&self.drawn, &self.lie.region) {
+            (GlassDrawn::Masked(_), Some(region)) if self.lie.ghost.is_none() => {
+                region.rects().len()
+            }
+            _ => self.shown().count(),
+        }
+    }
+
     /// Where its pieces blur, absolute physical px.
     pub(crate) fn regions(&self) -> impl Iterator<Item = Rectangle<i32, Physical>> + '_ {
         self.pieces.iter().map(|p| p.blur.region)
@@ -272,7 +284,9 @@ impl GlassElement {
     /// request of 2026-11-16): its box on each piece, but `holes` (absolute: what the
     /// window's content surely covers, m6-plan 4.3a's rule) cut out of the pieces of a glass
     /// that lies where its item does (a glass moved by its item's map draws its whole box, as
-    /// its pieces do). A client's glass covers its region but `holes`.
+    /// its pieces do). A client's glass covers its region but `holes`, in no more rectangles than
+    /// were counted of it ([`Self::rects_drawn`]): a hole that would make more is left in, under
+    /// what covers it.
     pub(crate) fn coverage<T>(&self, holes: &[Rectangle<i32, Physical>]) -> Vec<UiPiece<T>> {
         let white = Color32F::new(1.0, 1.0, 1.0, 1.0);
         self.covered(holes)
@@ -305,7 +319,7 @@ impl GlassElement {
             // All of it, off the output too: the mesh may bring that onto it.
             Some(region) => {
                 let holes = largest(holes.iter().copied(), MAX_HOLES);
-                let left = cut(region.rects().to_vec(), holes);
+                let left = cut_into(region.rects().len(), region.rects().to_vec(), holes);
                 left.into_iter().map(Some).collect()
             }
             None => self
@@ -675,13 +689,21 @@ impl GlassLie {
         })
     }
 
-    /// Its whole shape where it lies, showing `image` over opaque black
-    /// ([`GlassElement::coverage_showing`]); a client's on its region.
+    /// Its shape where it lies, showing `image` over opaque black
+    /// ([`GlassElement::coverage_showing`]): all of it but the client it leaves out; a client's
+    /// on its region.
     pub(crate) fn coverage_showing<T: Clone>(&self, image: &LyingImage<T>) -> Vec<UiPiece<T>> {
-        let clips = match &self.region {
+        let parts = match (&self.region, &self.hole) {
+            (Some(region), _) => Some(region.rects().to_vec()),
+            (None, Some(hole)) => {
+                (self.whole()).map(|whole| pieces::pieces_around(whole, Some(hole), &[]))
+            }
+            (None, None) => None,
+        };
+        let clips = match parts {
             None => vec![None],
-            Some(region) => (region.rects().iter())
-                .filter_map(|r| Some(Some(rect_from_smithay(*r).ok()?.to_f64())))
+            Some(parts) => (parts.into_iter())
+                .filter_map(|r| Some(Some(rect_from_smithay(r).ok()?.to_f64())))
                 .collect(),
         };
         showing(self.area, self.item_map, clips, image)
@@ -775,7 +797,8 @@ impl GlassLie {
         };
         // The pieces on the output blur; one off it draws nothing (its tint is clipped too).
         let region = match self.around(drawn) {
-            Some(parts) => Some(GlassRegion::new(parts)?),
+            // All that is beside them is under the client.
+            Some(parts) => Some(GlassRegion::new(parts)?.beside(self.whole())),
             None => self.region.clone(),
         };
         let pieces: Rc<[Piece]> = match (region, drawn) {

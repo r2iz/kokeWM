@@ -363,9 +363,16 @@ struct Pace {
     down: f64,
 }
 
+/// Whether the rows of `from` nearer its bottom go to `to` first in a squeeze, else those nearer
+/// its top. The one place that decides it: `mesh.vert` is told (`plan::MeshPush`), as the f32 it
+/// has may put a target beside the window's middle on the other side of it.
+pub(crate) fn bottom_leads(from: &Rect<f64, Framebuffer>, to: &Rect<f64, Framebuffer>) -> bool {
+    to.top() + to.bottom() >= from.top() + from.bottom()
+}
+
 fn pace(from: &Rect<f64, Framebuffer>, to: &Rect<f64, Framebuffer>, t: f64, v: f64) -> Pace {
     let t = t.clamp(0.0, 1.0);
-    let below = to.top() + to.bottom() >= from.top() + from.bottom();
+    let below = bottom_leads(from, to);
     // Past the unit square (a shadow, a popup) a row leads no further than the edge: the part
     // starts from `from` and ends in `to` (CP-M4-4 R1-2).
     let lead = (if below { v } else { 1.0 - v }).clamp(0.0, 1.0);

@@ -5,8 +5,10 @@
 
 use super::*;
 use crate::app::State;
-use crate::app::windows::closing::testing::close_turned;
+use crate::app::windows::closing::testing::{close_turned, mask_waiting_ghosts};
+use crate::elements::ui::aero::GlassDrawn;
 use crate::testkit::input_codes::{BTN_RIGHT, KEY_LEFTCTRL, KEY_LEFTMETA};
+use crate::testkit::user_shaders::thinning;
 
 const TURN: f32 = 0.3;
 
@@ -18,17 +20,23 @@ fn contrast(image: &Image8, y: u32) -> u8 {
 
 /// The row on which [`EDGE`] lies in the middle of the bar of window `id`, which is turned.
 fn bars_row(state: &State, id: WindowId) -> u32 {
+    row_at(state, id, 12.0)
+}
+
+/// The row on which [`EDGE`] lies `down` px below the top of the frame of window `id`, which is
+/// turned.
+fn row_at(state: &State, id: WindowId, down: f64) -> u32 {
     let frame = state.windows().rect(id).expect("a frame");
     let map = state.window_projection(id).expect("a turn");
     let back = map.inverse().expect("a turn back");
     let off = |y: &u32| {
         let at = back.map(Point::new(f64::from(EDGE), f64::from(*y) + 0.5));
-        at.map_or(f64::MAX, |at| (at.y() - frame.top() - 12.0).abs())
+        at.map_or(f64::MAX, |at| (at.y() - frame.top() - down).abs())
     };
     let rows = 0..DESK.1 as u32;
     let row = rows.min_by(|a, b| off(a).total_cmp(&off(b)));
     let row = row.expect("a row");
-    assert!(off(&row) < 1.0, "the bar crosses the edge");
+    assert!(off(&row) < 1.0, "{down} px down crosses the edge");
     row
 }
 
@@ -66,6 +74,59 @@ fn a_ghost_its_close_turns_keeps_the_blur_of_its_glass_on_the_gpu() {
         }
         gpu.assert_corrected_once(&scene, &format!("{what}-corrected"));
         finish(gpu, client, &[toplevel, behind[1], behind[0]]);
+    }
+}
+
+/// A ghost that a user's shader draws on its plane blurs through its glass's mask: the glass
+/// around its translucent client alone leaves what lies behind the client sharp there too, its
+/// window turned by the close effect or by the user.
+#[test]
+fn a_shaded_ghosts_glass_leaves_out_its_client_on_the_gpu() {
+    for (whose, own) in [("the-effects", 0.0), ("the-users", TURN)] {
+        for under_client in [true, false] {
+            let what = format!("closing-shaded-glass-{whose}-{under_client}");
+            let mut gpu = desk(&what, Scale120::ONE);
+            install(&mut gpu);
+            let mut client = gpu.fixture().connect().expect("a client");
+            let behind = map_behind(&mut gpu, &mut client);
+            let size = (WINDOW.0 as u32, WINDOW.1 as u32);
+            let glass = glass_decoration(size, 6.0, Some(under_client), None);
+            let (toplevel, id) = map_decorated(&mut gpu, &mut client, glass, AT);
+            let all = [0, 0, WINDOW.0, WINDOW.1];
+            client.fill(toplevel, [0x40; 4], all).expect("translucent");
+            gpu.fixture().roundtrip(&mut client).expect("a roundtrip");
+            let state = gpu.fixture().state_mut();
+            state.fx_mut().set_rotation(id, f64::from(TURN));
+            let rows = [12.0, 24.0 + f64::from(WINDOW.1) / 2.0].map(|down| row_at(state, id, down));
+            state.fx_mut().set_rotation(id, f64::from(own));
+            // A window no frame has shown closes without a ghost.
+            let scene = scene_of(&mut gpu, MonotonicClock.now(), None);
+            shown(&mut gpu, &scene);
+            let state = gpu.fixture().state_mut();
+            close_turned(state, TURN - own);
+
+            let start = close(&mut gpu, &mut client, toplevel);
+            mask_waiting_ghosts(gpu.fixture().state_mut());
+            let scene = scene_of(&mut gpu, after(start, 40), Some(&thinning(1.0)));
+            let [ghost] = &scene.ghosts[..] else {
+                panic!("{what}: its ghost: {}", scene.ghosts.len());
+            };
+            let masked = matches!(ghost.glass.drawn, Some(GlassDrawn::Masked(_)));
+            assert!(masked, "{what}: {:?}", ghost.glass.drawn);
+            let image = shown(&mut gpu, &scene);
+            let sharp = contrast(&image, 2);
+            let [bar, inside] = rows.map(|row| contrast(&image, row));
+            assert!(sharp > 0x80 && bar < sharp / 4, "{what}: the bar: {bar:#x}");
+            let as_asked = match under_client {
+                true => inside < sharp / 4,
+                false => inside > sharp / 2,
+            };
+            assert!(
+                as_asked,
+                "{what}: behind the client: {inside:#x} of {sharp:#x}"
+            );
+            finish(gpu, client, &[toplevel, behind[1], behind[0]]);
+        }
     }
 }
 

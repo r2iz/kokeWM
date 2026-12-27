@@ -1485,18 +1485,17 @@ fn glass_mask() -> Image8 {
 }
 
 /// The mesh glasses of the L3 (the user's request of 2026-11-16): the busy scene's blur on a
-/// wobbled patch and on a squeeze, where the mask covers it, tinted, the mask's own texture
-/// drawn over it on the same mesh.
-fn mesh_glass_ops<T: Clone>(c: &mut dyn Canvas<T>, mask: &T, squeezed: bool) {
+/// wobbled patch and on a squeeze (into `into`), where the mask covers it, tinted, the mask's own
+/// texture drawn over it on the same mesh.
+fn mesh_glass_ops<T: Clone>(c: &mut dyn Canvas<T>, mask: &T, into: Option<Rect<f64, Framebuffer>>) {
     use koke_render::ops::{MeshDraw, MeshSurface};
     for op in busy(W, H, false) {
         c.record(op);
     }
     let window = frect(60.0, 20.0, 180.0, 110.0);
-    let surface = if squeezed {
-        MeshSurface::squeeze(window, frect(120.0, 124.0, 124.0, 128.0), 0.3)
-    } else {
-        super::effects::wobbled(window, 6.0)
+    let surface = match into {
+        Some(into) => MeshSurface::squeeze(window, into, 0.3),
+        None => super::effects::wobbled(window, 6.0),
     };
     let draw = MeshDraw {
         sampling: Sampling {
@@ -1558,14 +1557,21 @@ fn mesh_glasses_match_the_cpu_reference() {
     renderer.flush_uploads().expect("the upload");
     let reference = RefTexture { image: img };
     let mut failures = Vec::new();
-    for squeezed in [false, true] {
+    // The last lies a hair above the window's middle, 65, from which no f32 tells it.
+    for (name, into) in [
+        ("wobbled", None),
+        ("squeezed", Some(frect(120.0, 124.0, 124.0, 128.0))),
+        (
+            "squeezed-beside",
+            Some(frect(240.0, 65.0 - 2e-6, 240.0, 65.0 - 2e-6)),
+        ),
+    ] {
         let pair = draw_both(&env, &second, &mut renderer, false, |gpu, cpu| {
             let gpu_mask = Either::Gpu(texture.clone());
             let cpu_mask = Either::Cpu(reference.clone());
-            mesh_glass_ops(&mut MappedCanvas(gpu, Either::gpu), &gpu_mask, squeezed);
-            mesh_glass_ops(&mut MappedCanvas(cpu, Either::cpu), &cpu_mask, squeezed);
+            mesh_glass_ops(&mut MappedCanvas(gpu, Either::gpu), &gpu_mask, into);
+            mesh_glass_ops(&mut MappedCanvas(cpu, Either::cpu), &cpu_mask, into);
         });
-        let name = if squeezed { "squeezed" } else { "wobbled" };
         failures.extend(within(&env, name, &pair, Tolerance::EDGED, 2).err());
     }
     drop(texture);
