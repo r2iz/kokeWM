@@ -969,8 +969,8 @@ fn cube_groups(gpu: &mut GpuFixture, windows: &[(WindowId, u32)]) {
 }
 
 /// Opens the cube with Alt, Ctrl and the left button at the output's logical point `at` and
-/// drags it `dx` logical pixels across (the button stays down); the pointer then leaves (no
-/// cursor in the frames: the reference draws none).
+/// drags it `dx` logical pixels across (the button stays down); the cursor is hidden then, as a
+/// finger's is (the reference draws none, and a pointer that left would close the cube).
 fn turn_cube(gpu: &mut GpuFixture, at: (f64, f64), dx: f64) {
     use crate::input::InputEvent;
     use crate::testkit::input_codes::{BTN_LEFT, KEY_LEFTALT, KEY_LEFTCTRL};
@@ -993,7 +993,7 @@ fn turn_cube(gpu: &mut GpuFixture, at: (f64, f64), dx: f64) {
     fixture.key(KEY_LEFTCTRL, true);
     fixture.button(BTN_LEFT, true);
     move_to(fixture, at.0 + dx, at.1);
-    fixture.inject(InputEvent::PointerLeft);
+    fixture.state_mut().touch_cursor(true);
 }
 
 /// m4-plan E12's L3 (6.2: the cube at 30°): plain white 64x48 windows in groups 1 and 2,
@@ -1078,6 +1078,8 @@ fn the_cube_turned_30_degrees_on_the_gpu() {
 
         gpu.fixture().state_mut().effects_device_lost();
         assert!(gpu.fixture().state().overview_shown().is_none());
+        gpu.fixture()
+            .button(crate::testkit::input_codes::BTN_LEFT, false);
         gpu.fixture()
             .inject(crate::input::InputEvent::KeyboardReset { held: Vec::new() });
     }

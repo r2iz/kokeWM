@@ -2774,9 +2774,9 @@ fn a_start_whose_chain_fails_pauses_the_device() {
     assert!(!device.is_active(), "the device is left paused");
 }
 
-/// An HDR start that fails once the HDR state is written (KMS refuses the head's first
-/// frame, also with implicit modifiers) writes the SDR default back before it pauses the
-/// device.
+/// An HDR start that fails once the HDR state is written (KMS refuses every first frame, also
+/// with implicit modifiers, and those of the last head in SDR) leaves the SDR default written
+/// as it pauses the device.
 #[test]
 fn a_start_that_fails_after_writing_hdr_restores_the_sdr_default_before_the_pause() {
     let _slot = GpuSlot::acquire();
@@ -2806,10 +2806,12 @@ fn a_start_that_fails_after_writing_hdr_restores_the_sdr_default_before_the_paus
     let entries = journal.take();
     // After the start's TEST and its chain (m5a-plan X2).
     assert_eq!(entries[2], TtyEntry::ColorApply(hdr()), "{entries:?}");
-    assert_eq!(
-        entries[entries.len() - 2..],
-        [TtyEntry::ColorApply(SDR), TtyEntry::KmsPause]
-    );
+    let last = entries.iter().rev().find_map(|entry| match entry {
+        TtyEntry::ColorApply(color) => Some(color),
+        _ => None,
+    });
+    assert_eq!(last, Some(&SDR), "{entries:?}");
+    assert_eq!(entries.last(), Some(&TtyEntry::KmsPause), "{entries:?}");
     assert!(!device.is_active(), "the device is left paused");
     let color = color.borrow();
     assert_eq!(color.value(dp2::CONNECTOR, dp2::COLORSPACE), Some(0));

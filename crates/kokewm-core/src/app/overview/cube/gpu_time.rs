@@ -112,7 +112,7 @@ fn turned(gpu: &mut GpuFixture, degrees: f64) -> (Duration, usize) {
     fixture.button(BTN_LEFT, true);
     let speed = fixture.state().config().effects.cube.speed_spin_horiz;
     move_to(fixture, 1200.0 + degrees.to_radians() / speed);
-    fixture.inject(InputEvent::PointerLeft);
+    fixture.state_mut().touch_cursor(true);
     assert_eq!(fixture.state().overview_shown(), Some((Mode::Cube, output)));
     let sky = fixture.state().config().effects.skydome.is_some();
     let mut opened = MonotonicClock

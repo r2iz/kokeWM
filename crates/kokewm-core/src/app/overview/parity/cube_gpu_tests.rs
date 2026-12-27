@@ -201,8 +201,8 @@ pub(in crate::app::overview) fn forget_defaults(gpu: &mut GpuFixture) {
 }
 
 /// Alt, Ctrl and the left button at the output's logical point `at`, then a drag of `dx`
-/// logical px across (the button stays down); the pointer then leaves (no cursor in the
-/// frames: the reference draws none).
+/// logical px across (the button stays down); the cursor is hidden then, as a finger's is (the
+/// reference draws none, and a pointer that left would close the cube).
 pub(in crate::app::overview) fn turn_cube(gpu: &mut GpuFixture, at: (f64, f64), dx: f64) {
     let fixture = gpu.fixture();
     let output = fixture.output_id();
@@ -220,7 +220,7 @@ pub(in crate::app::overview) fn turn_cube(gpu: &mut GpuFixture, at: (f64, f64), 
     fixture.key(KEY_LEFTCTRL, true);
     fixture.button(BTN_LEFT, true);
     move_to(fixture, at.0 + dx, at.1);
-    fixture.inject(InputEvent::PointerLeft);
+    fixture.state_mut().touch_cursor(true);
 }
 
 /// The mode ends at once and the input goes back up (no mode owns it then).
