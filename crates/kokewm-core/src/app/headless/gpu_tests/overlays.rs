@@ -28,7 +28,9 @@ use crate::app::cursor::look::Look;
 use crate::app::ipc::IpcTarget as _;
 use crate::app::policy::images::ImageKey;
 use crate::input::InputEvent;
+use crate::output::render_state::InvalidateReason;
 use crate::testkit::client::{CaptureFrameState, TestClient};
+use crate::testkit::through_lut::{assert_through, strong};
 
 /// The overlay's box, logical px, and its margin from the output's bottom.
 const BOX: (u32, u32) = (160, 40);
@@ -317,20 +319,12 @@ fn captured(s: &mut Session, client: &mut TestClient, wanted: [u8; 4]) -> Vec<(u
         .collect()
 }
 
-/// The policy's cursor shows whole in front of an overlay under it, at rest and while the
-/// overlay moves, half on it and half off it; a capture with the cursor shows it and nothing of
-/// the overlay.
-#[test]
-fn the_policys_cursor_shows_in_front_of_an_overlay() {
-    const MAGENTA: [u8; 4] = [255, 0, 255, 255];
-    const SIDE: u32 = 16;
+/// The side of [`magenta_cursor`], and its color.
+const SIDE: u32 = 16;
+const MAGENTA: [u8; 4] = [255, 0, 255, 255];
 
-    let env = GpuTestEnv::new("the_policys_cursor_shows_in_front_of_an_overlay");
-    let second = env.second_device();
-    let mut s = Session::start(&env, &[]);
-    let mut client = s.connect();
-    s.map_white_window(&mut client);
-    let output = s.app.heads[0].id;
+/// The policy shows a magenta square instead of the plain cursor, the pointer in its corner.
+fn magenta_cursor(s: &mut Session) {
     let state = s.app.runtime.state_mut();
     let rgba = MAGENTA.repeat((SIDE * SIDE) as usize);
     let key = ImageKey::of(SIDE, SIDE, 120, &rgba);
@@ -351,6 +345,32 @@ fn the_policys_cursor_shows_in_front_of_an_overlay() {
         live: None,
     };
     state.declare_policy_cursor(cursor).expect("declared");
+}
+
+/// The pointer goes to (`x`, `y`) on the first output.
+fn point_at(s: &mut Session, (x, y): (u32, u32), time_us: u64) {
+    let output = s.app.heads[0].id;
+    crate::app::input::handle(
+        s.app.runtime.state_mut(),
+        InputEvent::PointerMotionAbsolute {
+            output,
+            at: Point::new(f64::from(x), f64::from(y)),
+            time_us,
+        },
+    );
+}
+
+/// The policy's cursor shows whole in front of an overlay under it, at rest and while the
+/// overlay moves, half on it and half off it; a capture with the cursor shows it and nothing of
+/// the overlay.
+#[test]
+fn the_policys_cursor_shows_in_front_of_an_overlay() {
+    let env = GpuTestEnv::new("the_policys_cursor_shows_in_front_of_an_overlay");
+    let second = env.second_device();
+    let mut s = Session::start(&env, &[]);
+    let mut client = s.connect();
+    s.map_white_window(&mut client);
+    magenta_cursor(&mut s);
 
     let magenta = |screen: &Image8| -> Vec<(u32, u32)> {
         (0..screen.height)
@@ -364,14 +384,7 @@ fn the_policys_cursor_shows_in_front_of_an_overlay() {
         (CORNER.0 + LABEL + 40, CORNER.1 - 8),
     ];
     for (step, (left, top)) in places.into_iter().enumerate() {
-        crate::app::input::handle(
-            s.app.runtime.state_mut(),
-            InputEvent::PointerMotionAbsolute {
-                output,
-                at: Point::new(f64::from(left), f64::from(top)),
-                time_us: step as u64 + 1,
-            },
-        );
+        point_at(&mut s, (left, top), step as u64 + 1);
         let whole: Vec<(u32, u32)> = (top..top + SIDE)
             .flat_map(|y| (left..left + SIDE).map(move |x| (x, y)))
             .collect();
@@ -403,6 +416,55 @@ fn the_policys_cursor_shows_in_front_of_an_overlay() {
         assert_eq!(green, [], "nothing of the overlay is captured");
         show(&mut s, 1, None);
     }
+    drop(client);
+    s.end();
+    drop(second);
+    env.finish();
+}
+
+/// On an output with a correction (ADR-048) an overlay, its text and the policy's cursor half
+/// over it and half beside it are what the LUT makes of them, once, as all else is; a capture
+/// with the cursor has none of the LUT.
+#[test]
+fn an_overlay_and_the_cursor_over_it_go_through_the_outputs_lut_once() {
+    let env = GpuTestEnv::new("an_overlay_and_the_cursor_over_it_go_through_the_outputs_lut_once");
+    let second = env.second_device();
+    let mut s = Session::start(&env, &[]);
+    let mut client = s.connect();
+    s.map_white_window(&mut client);
+    magenta_cursor(&mut s);
+    let place = (CORNER.0 + LABEL + 40, CORNER.1 - 8);
+    point_at(&mut s, place, 1);
+    volume(&mut s, "42", 20, LONG);
+    let bottom = (CORNER.0, CORNER.1 + BOX.1 - 1);
+    iterate_until(&mut s, &mut client, "both are shown", |s| {
+        let screen = s.screen(0, &second);
+        near(screen.rgba(place.0, place.1), MAGENTA)
+            && near(screen.rgba(place.0, place.1 + SIDE - 1), MAGENTA)
+            && near(screen.rgba(bottom.0, bottom.1), BACK)
+            && bar(&screen) == 20
+            && lettered(&label(&screen))
+    });
+    rests(&mut s, &mut client, "they rest");
+    let plain = s.screen(0, &second);
+
+    let head = &mut s.app.heads[0];
+    head.output.scene_mut().correct(Some(strong()));
+    (head.output).invalidate_render_state(InvalidateReason::ColorChanged);
+    let id = head.id;
+    (s.app.runtime.state_mut()).redraw_scanout_of([id].into());
+    iterate_until(&mut s, &mut client, "a corrected frame", |s| {
+        colours(&s.screen(0, &second)) != colours(&plain)
+    });
+    rests(&mut s, &mut client, "it rests");
+    let shown = s.screen(0, &second);
+    assert_through(&strong(), &plain, &shown, 2, "the overlay and the cursor");
+
+    let square: Vec<(u32, u32)> = (place.1..place.1 + SIDE)
+        .flat_map(|y| (place.0..place.0 + SIDE).map(move |x| (x, y)))
+        .collect();
+    assert_eq!(captured(&mut s, &mut client, MAGENTA), square);
+    show(&mut s, 1, None);
     drop(client);
     s.end();
     drop(second);

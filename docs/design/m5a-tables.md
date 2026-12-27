@@ -23,7 +23,7 @@
 | `OutputFacts.depth` | `Bits8` / `Bits10` | `ScanoutChain::depth()` |
 | `OutputFacts.transform` | Wayland の 8 種類の変換 | 出力の変換 |
 | `OutputFacts.capture` | `None` / `NoCursor` / `Embedded` | 出力や領域を取得するキャプチャの `CursorMode`。専用レイヤーから取得するウィンドウ共有は除く（J-1333） |
-| `OutputFacts.indicator` | bool | キャプチャのバッジや対象選択時の覆いが出力に見えるか |
+| `OutputFacts.indicator` | bool | 画面にだけ描くものが出力に見えるか。キャプチャのバッジ、対象選択時の覆い、エージェントのパネル、ポリシーのオーバーレイ（ADR-047）。パネルが見える間は `cursor_plane` も `None` にする |
 | `OutputFacts.locked` | bool | `app::lock` |
 | `OutputFacts.cursor_plane` | `Option<Size<i32, OutputPhysical>>` | `ScanoutChain::cursor_plane()` が返す最大寸法。プレーンがなければ `None` |
 | `OutputFacts.cursor_rest` | `Option<NotTakenAt>` | `CursorRest` が記録した休止中の失敗箇所（2.1） |

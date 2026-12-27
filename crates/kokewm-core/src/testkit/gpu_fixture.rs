@@ -482,6 +482,29 @@ impl GpuFixture {
         self.present_scene(snapshot)
     }
 
+    /// Asserts that an output with a correction (ADR-048) shows `snapshot` as its LUT makes it of
+    /// what one without shows, everywhere and once. The output has none after it.
+    ///
+    /// # Panics
+    /// If it does not, or presenting fails.
+    #[cfg(all(test, feature = "gpu-tests"))]
+    pub(crate) fn assert_corrected_once(
+        &mut self,
+        snapshot: &crate::elements::scene::SceneSnapshot,
+        what: &str,
+    ) {
+        let lut = crate::testkit::through_lut::strong();
+        let [plain, shown] = [None, Some(lut.clone())].map(|lut| {
+            self.output.scene_mut().correct(lut);
+            assert!(self.present_scene_in_full(snapshot), "{what}: a frame");
+            self.read_output()
+        });
+        self.output.scene_mut().correct(None);
+        self.output
+            .invalidate_render_state(InvalidateReason::ColorChanged);
+        crate::testkit::through_lut::assert_through(&lut, &plain, &shown, 2, what);
+    }
+
     /// The renderer, shared with the compositor (borrow it only between the fixture's calls).
     #[cfg(all(test, feature = "gpu-tests"))]
     pub(crate) fn renderer(&self) -> Rc<RefCell<VkRenderer>> {

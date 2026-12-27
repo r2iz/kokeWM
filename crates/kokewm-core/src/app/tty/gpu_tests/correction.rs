@@ -27,13 +27,8 @@ use crate::output::render_state::InvalidateReason;
 use crate::testkit::client::{CaptureFrameState, ClientToplevel, ShmContents, TestClient};
 use crate::testkit::fake_cursor::FakeCursorTheme;
 use crate::testkit::fake_scanout::FakePlanes;
+use crate::testkit::through_lut::{assert_through, strong};
 use crate::vk_smithay::testing::{read_image, read_image_10bit};
-
-/// A LUT that moves every color far, black and white among them.
-fn strong() -> Arc<Lut3> {
-    let lut = Lut3::bake(17, |[r, g, b]| [1.0 - b * b, r.powf(0.7), 0.2 + 0.6 * g]);
-    Arc::new(lut.expect("a LUT"))
-}
 
 /// Where nothing covers the black behind the windows.
 const NOTHING: (u32, u32) = (317, 237);
@@ -43,24 +38,6 @@ const BLACK: [u8; 3] = [255, 0, 51];
 fn rgb(image: &Image8, x: u32, y: u32) -> [u8; 3] {
     let [r, g, b, _] = image.rgba(x, y);
     [r, g, b]
-}
-
-/// `shown` is `plain` through `lut`, within the GPU's one code.
-fn assert_through(lut: &Lut3, plain: &Image8, shown: &Image8, what: &str) {
-    assert_eq!((plain.width, plain.height), (shown.width, shown.height));
-    for y in 0..plain.height {
-        for x in 0..plain.width {
-            let own = rgb(plain, x, y);
-            let want = lut
-                .apply(own.map(|v| f64::from(v) / 255.0))
-                .map(|v| (v * 255.0).round() as u8);
-            let got = rgb(shown, x, y);
-            assert!(
-                got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 1),
-                "{what}: ({x}, {y}) of {own:?} shows {got:?}, not {want:?}"
-            );
-        }
-    }
 }
 
 impl Session {
@@ -144,7 +121,7 @@ fn a_heads_frames_go_through_its_lut() {
 
     s.show_through(DP2, Some(strong()));
     let shown = s.resting(&mut client, DP2, &second);
-    assert_through(&strong(), &plain, &shown, "the whole frame");
+    assert_through(&strong(), &plain, &shown, 1, "the whole frame");
     let queued = s.queued();
     s.show_through(DP2, Some(strong()));
     for _ in 0..20 {
@@ -158,7 +135,7 @@ fn a_heads_frames_go_through_its_lut() {
     let part = s.resting(&mut client, DP2, &second);
     s.show_through(DP2, None);
     let plain_part = s.resting(&mut client, DP2, &second);
-    assert_through(&strong(), &plain_part, &part, "a part of the frame");
+    assert_through(&strong(), &plain_part, &part, 1, "a part of the frame");
     assert_ne!(plain_part.bytes, plain.bytes, "the window changed");
 
     client
@@ -231,7 +208,7 @@ fn a_corrected_head_scans_no_client_buffer_out() {
         bytes: vec![0; shown.bytes.len()],
         ..shown.clone()
     };
-    assert_through(&strong(), &black, &shown, "the buffer, zeroed");
+    assert_through(&strong(), &black, &shown, 1, "the buffer, zeroed");
 
     s.show_through(DP2, None);
     s.until(&mut client, "the buffer is scanned out again", |s, _| {
@@ -262,7 +239,7 @@ fn the_cursor_of_a_corrected_head_is_on_its_plane_or_in_the_frame() {
     assert_eq!(s.chain().on_screen_cursor(), None);
     s.show_through(DP2, Some(strong()));
     let shown = s.resting(&mut client, DP2, &second);
-    assert_through(&strong(), &drawn, &shown, "a cursor in the frame");
+    assert_through(&strong(), &drawn, &shown, 1, "a cursor in the frame");
 
     s.chain().set_planes(FakePlanes {
         cursor: true,
@@ -281,7 +258,7 @@ fn the_cursor_of_a_corrected_head_is_on_its_plane_or_in_the_frame() {
         bytes: vec![0; shown.bytes.len()],
         ..shown.clone()
     };
-    assert_through(&strong(), &nothing, &shown, "a frame without its cursor");
+    assert_through(&strong(), &nothing, &shown, 1, "a frame without its cursor");
     s.end();
 }
 
@@ -318,7 +295,7 @@ fn an_hdr_head_keeps_its_lut_for_sdr() {
         !s.head().hdr.held() && s.screen_format() == Fourcc::Xrgb8888
     });
     let shown = s.resting(&mut client, DP2, &second);
-    assert_through(&strong(), &plain, &shown, "back in SDR");
+    assert_through(&strong(), &plain, &shown, 1, "back in SDR");
     s.end();
 }
 
@@ -350,7 +327,7 @@ fn no_frame_after_a_lost_device_is_uncorrected() {
     });
     assert!(blacks.iter().all(|&black| black == BLACK), "{blacks:?}");
     let shown = s.resting(&mut client, DP2, &second);
-    assert_through(&strong(), &plain, &shown, "on the new device");
+    assert_through(&strong(), &plain, &shown, 1, "on the new device");
     s.end();
 }
 
@@ -424,14 +401,14 @@ fn a_mirror_goes_through_its_own_lut_alone() {
 
     s.show_through(DP2, Some(strong()));
     let shown = s.resting(&mut client, DP2, &second);
-    assert_through(&strong(), &source, &shown, "the source");
+    assert_through(&strong(), &source, &shown, 1, "the source");
     let shown = s.picture(DP4, &second);
     assert_eq!(shown.bytes, mirror.bytes, "the mirror of a corrected head");
 
     s.show_through(DP2, None);
     s.show_through(DP4, Some(strong()));
     let shown = s.resting(&mut client, DP4, &second);
-    assert_through(&strong(), &mirror, &shown, "a corrected mirror");
+    assert_through(&strong(), &mirror, &shown, 1, "a corrected mirror");
     let shown = s.picture(DP2, &second);
     assert_eq!(shown.bytes, source.bytes, "its source");
     s.end();
@@ -488,7 +465,7 @@ fn a_reload_puts_a_monitors_profile_on_and_takes_it_off() {
     s.until(&mut client, "the profile is read", |s, _| corrected(s));
     let shown = s.resting(&mut client, DP4, &second);
     let profile = tinted(None);
-    assert_through(&profile, &plain, &shown, "DP-4 with its profile");
+    assert_through(&profile, &plain, &shown, 1, "DP-4 with its profile");
     let shown = s.picture(DP2, &second);
     assert_eq!(shown.bytes, other.bytes, "DP-2 has none");
 
@@ -506,7 +483,7 @@ fn a_reload_puts_a_monitors_profile_on_and_takes_it_off() {
     s.until(&mut client, "both files are read", |s, _| corrected(s));
     let shown = s.resting(&mut client, DP4, &second);
     let both = tinted(Some(SWAP));
-    assert_through(&both, &plain, &shown, "DP-4 with a look too");
+    assert_through(&both, &plain, &shown, 1, "DP-4 with a look too");
 
     write("outputs.toml", DESK.as_bytes());
     s.app.reload_outputs();

@@ -180,7 +180,8 @@ fn finish(mut gpu: GpuFixture, mut client: TestClient, open: &[ClientToplevel]) 
 /// ghost's frame is the live window's at the same squeeze, of a rounded frame with a shadow and
 /// of a clear glass whose blur is all there is of it around the client, at the scales 1 and
 /// 1.5; the ghost's glass blurs through its mask on the mesh. A user's shader that clears the
-/// window's dark parts and thins the rest does so with its ghost and the ghost's glass.
+/// window's dark parts and thins the rest does so with its ghost and the ghost's glass. Each
+/// ghost goes through an output's LUT (ADR-048) once.
 #[test]
 fn a_policys_own_close_bends_the_ghost_as_it_bends_the_live_window_on_the_gpu() {
     for (wire, decoration) in [
@@ -236,6 +237,7 @@ fn bends_as_the_live_window(wire: u32, decoration: &str) {
         assert_eq!(ghost.glass.masks.len(), masks, "{what}: its glass's mask");
         let ghost = shown(&mut gpu, &scene);
         assert_lies_as(&mut gpu, &format!("{what}{name}"), live, &ghost);
+        gpu.assert_corrected_once(&scene, &format!("{what}{name}-corrected"));
     }
     finish(gpu, client, &[toplevel, behind[1], behind[0]]);
 }

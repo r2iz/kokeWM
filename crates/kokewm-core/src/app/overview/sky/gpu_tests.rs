@@ -112,7 +112,7 @@ fn edges_aside(expected: &Image8, drawn: &Image8) -> Image8 {
 
 /// The sky of the cube open now, turned right by `spin`: the plain background first, then
 /// the image where the directions put it. The faces' edges are within `edges` of the
-/// reference, all else as a filtered draw is.
+/// reference, all else as a filtered draw is. All of it goes through an output's LUT once.
 fn check_sky(gpu: &mut GpuFixture, what: &str, spin: f64, sky: &Image8, edges: u8) {
     let target = after(MonotonicClock.now(), 400);
     assert!(gpu.present_at(target), "{what}: the plain cube");
@@ -142,6 +142,9 @@ fn check_sky(gpu: &mut GpuFixture, what: &str, spin: f64, sky: &Image8, edges: u
             drawn.rgba(x, y)
         );
     }
+    let scene = gpu.prepared_scene_at(target);
+    assert!(scene.sky.is_some(), "{what}");
+    gpu.assert_corrected_once(&scene, &format!("{what}-corrected"));
 }
 
 /// Behind the built-in cube and the default package's, turned 30° to the right, the sky is

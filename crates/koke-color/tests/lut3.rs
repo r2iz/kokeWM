@@ -121,14 +121,19 @@ fn premultiplied_pixels_are_corrected_by_their_straight_color() {
     assert_eq!(pixels, [30, 100, 10, 255, 0, 0, 0, 0, 128, 32, 0, 128]);
 }
 
-/// Additive light (alpha 0 with color) and a color over its alpha are no color of a
-/// premultiplied pixel: neither gains light or alpha.
+/// What a pixel's colors are over its alpha (all of them, at alpha 0) only adds light: the LUT
+/// makes of it what it makes of that light on black, over what it makes of black.
 #[test]
-fn a_pixel_that_is_not_premultiplied_stays_within_its_alpha() {
-    let lut = Lut3::bake(2, |_| [1.0; 3]).unwrap();
-    let mut pixels = [[9, 9, 9, 0], [200, 200, 200, 100]].concat();
+fn light_over_a_pixels_alpha_is_corrected_as_light() {
+    let lut = Lut3::bake(17, |[r, g, b]| [b, 0.2 + g * 0.5, r]).unwrap();
+    let mut pixels = [[10, 40, 30, 0], [200, 100, 100, 100]].concat();
     lut.apply_argb8888(&mut pixels);
-    assert_eq!(pixels, [0, 0, 0, 0, 100, 100, 100, 100]);
+    assert_eq!(pixels, [30, 20, 10, 0, 100, 70, 200, 100]);
+
+    let white = Lut3::bake(2, |_| [1.0; 3]).unwrap();
+    let mut pixels = [[9, 9, 9, 0], [200, 200, 200, 100]].concat();
+    white.apply_argb8888(&mut pixels);
+    assert_eq!(pixels, [0, 0, 0, 0, 100, 100, 100, 100], "none over black");
 }
 
 proptest! {

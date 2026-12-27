@@ -397,6 +397,127 @@ fn the_scanouts_operations_and_a_zoom_are_corrected() {
     env.finish();
 }
 
+/// A cursor over what the scanout alone shows is drawn apart from the encode, and looks there
+/// as it does beside it: its colors through the LUT once, and its light (alpha 0 with a color)
+/// what the LUT makes of it on what is under it, here black. A color over an alpha between adds
+/// its light to its color, each through the LUT, over the operations. A capture that embeds the
+/// cursor has none of the LUT.
+#[test]
+fn a_cursor_over_the_scanouts_operations_is_corrected_as_beside_them() {
+    let env = GpuTestEnv::new("a_cursor_over_the_scanouts_operations_is_corrected_as_beside_them");
+    let second = env.second_device();
+    let mut renderer = Renderer::new(env.device()).expect("a renderer");
+    let mut scene = renderer.create_scene(frame_size(W, H)).expect("a scene");
+    let mut backdrops = Backdrops::new();
+    let buffer = allocate(&env, Fourcc::XRGB8888);
+    let target = import_target(&renderer, &buffer);
+    // More light stays more light under it, in each channel.
+    let lut = Lut3::bake(33, |[r, g, b]| {
+        [0.05 + 0.9 * b.powf(1.4), r.sqrt(), 0.1 + 0.8 * g]
+    });
+    let lut = Arc::new(lut.expect("a LUT"));
+    let correction = renderer.scanout_lut(lut.clone()).expect("the LUT's image");
+    let (overlay, cursor) = (rect(0, 0, 32, H), rect(16, 8, 48, 40));
+    // Opaque rows, rows of light, and rows of both.
+    let texel = |y: i32| match y {
+        ..16 => [40, 200, 90, 255],
+        16..24 => [60, 20, 140, 0],
+        _ => [200, 100, 40, 100],
+    };
+    let texels: Vec<u8> = (0..32).flat_map(|y| [texel(y); 32]).flatten().collect();
+    let tex = renderer
+        .texture_from_pixels(ShmFormat::Abgr8888, buffer_size(32, 32), 128, &texels)
+        .expect("the cursor");
+    let embedded = renderer
+        .create_capture_image(frame_size(W, H), Fourcc::XRGB8888)
+        .expect("a capture image");
+
+    let mut frame = renderer.frame(&mut scene, &mut backdrops, &target);
+    frame.correct_scanout(&correction).expect("its pipelines");
+    frame.record(DrawOp::Clear {
+        color: Premultiplied([0.0, 0.0, 0.0, 1.0]),
+        at: vec![full(W, H)],
+    });
+    frame.draw_on_scanout(ScanoutOp::Shape {
+        shape: SdfShape::Fill {
+            shape: RoundedRect {
+                rect: overlay.to_f64(),
+                radii: CornerRadii::uniform(0.0),
+            },
+            color: Premultiplied([0.0, 0.0, 0.0, 1.0]),
+        },
+        map: Homography::identity(),
+        clip: None,
+        damage: vec![overlay],
+    });
+    frame.draw_cursor(
+        cursor,
+        vec![DrawOp::Texture {
+            tex: tex.clone(),
+            draw: one_to_one(32, 32, cursor),
+            damage: vec![cursor],
+            blend: true,
+        }],
+    );
+    let captures = [EncodeTarget {
+        dest: EncodeDest::Image(&embedded),
+        damage: EncodeDamage::Full,
+        color: sdr(),
+        cursor: frame.cursor(),
+        readback: Some(full(W, H)),
+    }];
+    let encoded = frame
+        .finish_with(EncodeDamage::Full, &sdr(), &captures)
+        .expect("the frame");
+    wait(&encoded.fence);
+    let drawn = |x: i32, y: i32| {
+        if (16..48).contains(&x) && (8..40).contains(&y) {
+            let [r, g, b, _] = texel(y - 8);
+            [r, g, b]
+        } else {
+            [0; 3]
+        }
+    };
+    let (pixels, max) = codes(&second, &buffer, false);
+    let wrong = differing(&pixels, max, tolerance(false), |x, y| {
+        let color = straight(drawn(x, y));
+        let on_overlay = x < 32 && (32..40).contains(&y) && x >= 16;
+        if !on_overlay {
+            return lut.apply(color);
+        }
+        let alpha = 100.0 / 255.0;
+        let (light, black) = (color.map(|c| (c - alpha).max(0.0)), lut.apply([0.0; 3]));
+        let (under, light) = (
+            lut.apply(color.map(|c| c.min(alpha) / alpha)),
+            lut.apply(light),
+        );
+        std::array::from_fn(|i| {
+            let sum = under[i] * alpha + (light[i] - black[i]).max(0.0) + black[i] * (1.0 - alpha);
+            sum.min(1.0)
+        })
+    });
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    let readback = encoded.readbacks[0].as_ref().expect("a readback");
+    let captured = Image8 {
+        width: W as u32,
+        height: H as u32,
+        stride: readback.stride(),
+        format: Fourcc::XRGB8888,
+        bytes: readback.bytes().expect("completed").to_vec(),
+    };
+    for (x, y) in (0..H).flat_map(|y| (0..W).map(move |x| (x, y))) {
+        assert_eq!(
+            rgb8(&captured, x as u32, y as u32),
+            drawn(x, y).map(u16::from),
+            "the capture at ({x}, {y})"
+        );
+    }
+    drop((encoded, tex, embedded, target, correction));
+    drop((scene, backdrops, renderer, second));
+    env.finish();
+}
+
 /// The dither quantizes what the LUT gives: each tile of the noise averages to the LUT's value
 /// between two codes, which a dither before the LUT would not.
 #[test]

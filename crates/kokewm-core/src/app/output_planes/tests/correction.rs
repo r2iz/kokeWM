@@ -2,7 +2,7 @@
 //! The planes of an output whose frames are shown through a 3D LUT (ADR-048).
 
 use super::*;
-use crate::elements::scene::{SceneCursor, SceneImage};
+use crate::elements::scene::{SceneCursor, SceneCursorDecoration, SceneImage};
 use std::rc::Rc;
 
 /// A LUT that swaps red and blue.
@@ -18,17 +18,26 @@ fn rig() -> Rig {
     })
 }
 
-/// Its pixels (B, G, R, A, premultiplied): opaque red, half of it, and nothing.
-fn image(at: f64) -> SceneCursor {
+/// Pixels (B, G, R, A, premultiplied): opaque red, half of it, and nothing.
+const RED: [u8; 12] = [0, 0, 255, 255, 0, 0, 128, 128, 0, 0, 0, 0];
+/// [`RED`] through [`swap`].
+const BLUE: [u8; 12] = [255, 0, 0, 255, 128, 0, 0, 128, 0, 0, 0, 0];
+
+/// [`RED`] in a row at `at`, called `key`.
+fn picture(key: u64, at: (f64, f64)) -> SceneImage {
     thread_local! {
-        static PIXELS: Rc<[u8]> = Rc::from([0, 0, 255, 255, 0, 0, 128, 128, 0, 0, 0, 0]);
+        static PIXELS: Rc<[u8]> = Rc::from(RED);
     }
-    SceneCursor::Image(SceneImage {
-        key: OverlayKey(1),
+    SceneImage {
+        key: OverlayKey(key),
         pixels: PIXELS.with(Rc::clone),
         size: Size::new(3, 1).unwrap(),
-        loc: Point::new(at, 1.0),
-    })
+        loc: Point::new(at.0, at.1),
+    }
+}
+
+fn image(at: f64) -> SceneCursor {
+    SceneCursor::Image(picture(1, (at, 1.0)))
 }
 
 #[test]
@@ -56,10 +65,7 @@ fn the_cursor_plane_gets_the_cursor_corrected() {
         scene.cursor = Some(image(at));
         assert!(rig.wish(&mut scene).cursor);
         let memory = scene.encoded_cursor.expect("corrected pixels");
-        assert_eq!(
-            memory.to_vec(),
-            [255, 0, 0, 255, 128, 0, 0, 128, 0, 0, 0, 0]
-        );
+        assert_eq!(memory.to_vec(), BLUE);
         let kept = *first.get_or_insert(memory.as_ptr());
         assert_eq!(kept, memory.as_ptr(), "encoded once");
     }
@@ -132,5 +138,51 @@ fn a_composited_cursor_is_not_corrected_twice() {
         let flags = (rig.planes).wish(&facts, &OutputColor::Sdr, &mut scene, &rig.frame, now());
         assert!(!flags.cursor);
         assert!(scene.encoded_cursor.is_none());
+    }
+}
+
+/// A cursor of the policy's, instead of the plain one or joined with it (a row under its own),
+/// is on the plane through the LUT, once. A plane that does not take it leaves its own pixels
+/// to the same frame, which draws them into the tile that the output's encode corrects.
+#[test]
+fn a_cursor_of_the_policys_is_corrected_once_on_its_plane_and_off_it() {
+    for replaces in [true, false] {
+        let mut rig = rig();
+        rig.lut = Some(swap());
+        let shows = |at: f64| {
+            move |scene: &mut SceneSnapshot| {
+                scene.cursor = Some(image(at));
+                scene.cursor_decoration = Some(SceneCursorDecoration {
+                    size: Size::new(3.0, 1.0).unwrap(),
+                    replaces,
+                    brightness: 1.0,
+                    picture: picture(2, (at, 2.0)),
+                });
+            }
+        };
+        let rows = if replaces { 1 } else { 2 };
+        let (_, id, planes, _) = rig.frame_with(Capture::None, shows(1.0)).unwrap();
+        assert_eq!(planes.cursor, CursorOutcome::OnPlane, "{replaces}");
+        rig.flip(id);
+        let chain = rig.render.presenter_mut().chain();
+        let on_plane = chain.on_screen_cursor_pixels().expect("copied from memory");
+        assert_eq!(on_plane.to_vec(), BLUE.repeat(rows), "{replaces}");
+
+        (rig.render.presenter_mut().chain_mut())
+            .refuse_next(PlaneRefusal::Cursor(NotTakenAt::Test));
+        let (_, _, planes, _) = rig.frame_with(Capture::None, shows(20.0)).unwrap();
+        assert_eq!(planes.cursor, CursorOutcome::NotTaken(NotTakenAt::Test));
+        let drawn = rig.renderer.frames().last().expect("a frame");
+        let drawn: Vec<_> = (drawn.ops.iter())
+            .filter_map(|op| match op {
+                RecordedOp::CursorPixels { pixels, .. } => Some(pixels.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            drawn,
+            [RED.repeat(rows)],
+            "{replaces}: its own pixels, once"
+        );
     }
 }

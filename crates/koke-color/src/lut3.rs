@@ -61,9 +61,10 @@ impl Lut3 {
     }
 
     /// Corrects premultiplied `ARGB8888` pixels (`[B, G, R, A]`) in place, by their straight
-    /// colors: an opaque pixel becomes what the encode makes of it. A pixel of alpha 0 becomes
-    /// transparent, and a color over its alpha is read as full. Bytes past the last whole
-    /// pixel stay.
+    /// colors: an opaque pixel becomes what the encode makes of it. A color over its alpha is
+    /// light the pixel adds: what is over it gains what the same light gains over black, so a
+    /// pixel of alpha 0 and no light stays transparent. The alpha and the bytes past the last
+    /// whole pixel stay.
     pub fn apply_argb8888(&self, pixels: &mut [u8]) {
         // Cursors are mostly runs of one color.
         let mut last = ([0; 4], [0; 4]);
@@ -76,19 +77,31 @@ impl Lut3 {
     }
 
     fn corrected_argb8888(&self, [b, g, r, a]: [u8; 4]) -> [u8; 4] {
-        if a == 0 {
-            return [0; 4];
-        }
+        let full = f64::from(u8::MAX);
         let alpha = f64::from(a);
-        let [r, g, b] = self
-            .apply([r, g, b].map(|v| f64::from(v) / alpha))
-            .map(|v| (v * alpha).round());
+        let color = [r, g, b];
+        let under = color.map(|v| v.min(a));
+        let mut out = if a == 0 {
+            [0.0; 3]
+        } else {
+            self.apply(under.map(|v| f64::from(v) / alpha))
+                .map(|v| v * alpha)
+        };
+        if under != color {
+            let light = self.apply(std::array::from_fn(|i| {
+                f64::from(color[i] - under[i]) / full
+            }));
+            let black = self.apply([0.0; 3]);
+            for (out, (light, black)) in out.iter_mut().zip(light.into_iter().zip(black)) {
+                *out += (light - black).max(0.0) * full;
+            }
+        }
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
-            reason = "within [0, alpha]"
+            reason = "rounded and not negative; more light than a byte holds is full"
         )]
-        let [r, g, b] = [r, g, b].map(|v| v as u8);
+        let [r, g, b] = out.map(|v| v.round() as u8);
         [b, g, r, a]
     }
 }
