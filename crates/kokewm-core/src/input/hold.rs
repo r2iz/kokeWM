@@ -10,7 +10,7 @@ use smithay::input::keyboard::Keycode;
 
 use super::{DeviceId, InputEvent, KeySource};
 
-/// How many events are held at most.
+/// How many events wait at most.
 pub(crate) const HOLD_CAPACITY: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,7 +19,8 @@ pub(crate) enum Origin {
     VirtualPointer,
 }
 
-/// Holds input events in order, [`HOLD_CAPACITY`] at most. A pointer motion that follows a
+/// Holds input events in order. No more than [`HOLD_CAPACITY`] wait: as one more comes, the caller
+/// lets all of them go. A pointer motion that follows a
 /// held motion of the same kind (a device's, a relative one that does not move the pointer,
 /// an absolute one on the same output) joins it instead of taking a place, and so does a
 /// tablet's tool or the fingers on a touch screen that only move on (`ToolEvent::absorb`,
@@ -40,8 +41,9 @@ struct Held<N> {
 
 #[cfg(test)]
 impl HoldQueue<()> {
-    fn push(&mut self, ev: InputEvent) -> Result<(), InputEvent> {
-        self.push_from(ev, Origin::Backend, ())
+    fn push(&mut self, ev: InputEvent) {
+        self.push_from(ev, Origin::Backend, ());
+        assert!(!self.is_too_long());
     }
 
     /// Lets the held events go, in order.
@@ -51,37 +53,26 @@ impl HoldQueue<()> {
 }
 
 impl<N> HoldQueue<N> {
-    /// Holds `ev`, with a `note` of it if it takes a place. A full queue gives it back: the
-    /// caller then lets the held events go ([`Self::pop`]) and handles `ev` after them.
-    pub(crate) fn push_from(
-        &mut self,
-        ev: InputEvent,
-        origin: Origin,
-        note: N,
-    ) -> Result<(), InputEvent> {
-        match self.join(ev, origin) {
-            Some(ev) => self.push_apart(ev, origin, note),
-            None => Ok(()),
+    /// Holds `ev`, with a `note` of it if it takes a place.
+    pub(crate) fn push_from(&mut self, ev: InputEvent, origin: Origin, note: N) {
+        if let Some(ev) = self.join(ev, origin) {
+            self.push_apart(ev, origin, note);
         }
     }
 
     /// Holds `ev` as [`Self::push_from`] does, but joins it to nothing: whoever gets it needs
     /// the whole way.
-    pub(crate) fn push_apart(
-        &mut self,
-        event: InputEvent,
-        origin: Origin,
-        note: N,
-    ) -> Result<(), InputEvent> {
-        if self.events.len() == HOLD_CAPACITY {
-            return Err(event);
-        }
+    pub(crate) fn push_apart(&mut self, event: InputEvent, origin: Origin, note: N) {
         self.events.push_back(Held {
             event,
             origin,
             note,
         });
-        Ok(())
+    }
+
+    /// Whether more events are held than may wait: the caller lets them go now ([`Self::pop`]).
+    pub(crate) fn is_too_long(&self) -> bool {
+        self.events.len() > HOLD_CAPACITY
     }
 
     /// Joins `ev` to the last held event, if both are one motion: else gives it back.
@@ -145,10 +136,10 @@ impl<N> HoldQueue<N> {
         }
     }
 
-    /// Lets the first held event go.
-    pub(crate) fn pop(&mut self) -> Option<(InputEvent, Origin)> {
+    /// Lets the first held event go, with the note of it.
+    pub(crate) fn pop(&mut self) -> Option<(InputEvent, Origin, N)> {
         let held = self.events.pop_front()?;
-        Some((held.event, held.origin))
+        Some((held.event, held.origin, held.note))
     }
 
     /// The held events with their notes, in order.
@@ -280,14 +271,12 @@ mod tests {
     #[test]
     fn a_tool_that_moves_on_takes_one_place_and_what_it_touches_its_own() {
         let mut queue = HoldQueue::default();
-        queue.push(tool(ToolAction::Tip(true), 0)).expect("room");
+        queue.push(tool(ToolAction::Tip(true), 0));
         for time_us in 1..=(HOLD_CAPACITY as u64 + 1) {
-            queue.push(tool(ToolAction::Axis, time_us)).expect("room");
+            queue.push(tool(ToolAction::Axis, time_us));
         }
         assert!(queue.pointer_motion_pending());
-        queue
-            .push(tool(ToolAction::Tip(false), 9999))
-            .expect("room");
+        queue.push(tool(ToolAction::Tip(false), 9999));
         let held: Vec<InputEvent> = queue.drain().map(|(event, _)| event).collect();
         assert_eq!(
             held,
@@ -308,7 +297,7 @@ mod tests {
             fingers(2, &[(0, FingerAction::Up)], 2),
             key(30, false),
         ] {
-            queue.push(event).expect("room");
+            queue.push(event);
         }
         let of = |queue: &HoldQueue<()>| [1, 2, 3].map(|id| queue.has_touches_of(DeviceId(id)));
         assert_eq!(of(&queue), [true, true, false]);
@@ -334,16 +323,16 @@ mod tests {
         let mut queue = HoldQueue::default();
         for (slot, x, time_us) in [(0, 0.3, 1), (1, 0.4, 2), (0, 0.5, 3)] {
             let moves = fingers(1, &[(slot, FingerAction::Motion(at(x)))], time_us);
-            queue.push(moves).expect("room");
+            queue.push(moves);
         }
         let elsewhere = fingers(2, &[(0, FingerAction::Motion(at(0.9)))], 4);
-        queue.push(elsewhere.clone()).expect("room");
+        queue.push(elsewhere.clone());
         let up = fingers(
             1,
             &[(0, FingerAction::Up), (1, FingerAction::Motion(at(0.6)))],
             5,
         );
-        queue.push(up.clone()).expect("room");
+        queue.push(up.clone());
         assert!(queue.pointer_motion_pending());
 
         let held: Vec<InputEvent> = queue.drain().map(|(event, _)| event).collect();
@@ -370,15 +359,13 @@ mod tests {
         let down = fingers(1, &[(0, FingerAction::Down(at(0.1)))], 0);
         let all = [down, there(0.3, 1), there(0.1, 2)];
         for event in &all {
-            queue.push(event.clone()).expect("room");
+            queue.push(event.clone());
         }
         assert_eq!(told(&mut queue), all);
 
         // One that came down before the wait, as whoever has it says.
         for event in &all[1..] {
-            queue
-                .push_apart(event.clone(), Origin::Backend, ())
-                .expect("room");
+            queue.push_apart(event.clone(), Origin::Backend, ());
         }
         assert_eq!(told(&mut queue), all[1..]);
     }
@@ -392,7 +379,7 @@ mod tests {
             time_us: 5,
         };
         for ev in [key(50, true), button.clone(), key(38, true), key(50, false)] {
-            queue.push(ev).expect("room");
+            queue.push(ev);
         }
 
         let held: Vec<InputEvent> = queue.drain().map(|(event, _)| event).collect();
@@ -404,11 +391,11 @@ mod tests {
     #[test]
     fn pop_lets_the_first_held_event_go() {
         let mut queue = HoldQueue::default();
-        queue.push(key(50, true)).expect("room");
-        queue.push(key(38, true)).expect("room");
+        queue.push(key(50, true));
+        queue.push(key(38, true));
 
-        assert_eq!(queue.pop(), Some((key(50, true), super::Origin::Backend)));
-        assert_eq!(queue.pop(), Some((key(38, true), super::Origin::Backend)));
+        assert_eq!(queue.pop(), Some((key(50, true), Origin::Backend, ())));
+        assert_eq!(queue.pop(), Some((key(38, true), Origin::Backend, ())));
         assert_eq!(queue.pop(), None);
     }
 
@@ -417,12 +404,10 @@ mod tests {
         let mut queue = HoldQueue::default();
         let first = motion(20., 2., 1);
         let second = motion(1., 1., 2);
-        queue
-            .push_from(first.clone(), super::Origin::VirtualPointer, ())
-            .unwrap();
-        queue.push(second.clone()).unwrap();
-        assert_eq!(queue.pop(), Some((first, super::Origin::VirtualPointer)));
-        assert_eq!(queue.pop(), Some((second, super::Origin::Backend)));
+        queue.push_from(first.clone(), Origin::VirtualPointer, ());
+        queue.push(second.clone());
+        assert_eq!(queue.pop(), Some((first, Origin::VirtualPointer, ())));
+        assert_eq!(queue.pop(), Some((second, Origin::Backend, ())));
     }
 
     #[test]
@@ -437,7 +422,7 @@ mod tests {
             absolute(0, 20.0, 5),
             absolute(1, 30.0, 6),
         ] {
-            queue.push(ev).expect("room");
+            queue.push(ev);
         }
 
         let held: Vec<InputEvent> = queue.drain().map(|(event, _)| event).collect();
@@ -479,7 +464,7 @@ mod tests {
             key(38, true),
             relative(2.0, 0.0, 5),
         ] {
-            queue.push(ev).expect("room");
+            queue.push(ev);
         }
 
         let held: Vec<InputEvent> = queue.drain().map(|(event, _)| event).collect();
@@ -518,7 +503,7 @@ mod tests {
             key(64, false),
             key(133, true),
         ] {
-            queue.push(ev).expect("room");
+            queue.push(ev);
         }
 
         let mut down = queue.keys_down([Keycode::new(50), Keycode::new(105)]);
@@ -535,12 +520,10 @@ mod tests {
         );
 
         let mut reset = HoldQueue::default();
-        reset.push(key(37, true)).expect("room");
-        reset
-            .push(InputEvent::KeyboardReset {
-                held: vec![Keycode::new(64)],
-            })
-            .expect("room");
+        reset.push(key(37, true));
+        reset.push(InputEvent::KeyboardReset {
+            held: vec![Keycode::new(64)],
+        });
         assert_eq!(
             reset.keys_down([Keycode::new(50)]),
             [Keycode::new(64)],
@@ -549,17 +532,16 @@ mod tests {
     }
 
     #[test]
-    fn a_full_queue_gives_the_event_back_but_motions_still_join() {
+    fn a_queue_is_too_long_with_one_more_event_but_motions_still_join() {
         let mut queue = HoldQueue::default();
         for n in 0..HOLD_CAPACITY as u32 - 1 {
-            queue.push(key(n, true)).expect("room");
+            queue.push(key(n, true));
         }
-        queue.push(motion(1.0, 0.0, 1)).expect("the last place");
-        queue
-            .push(motion(1.0, 0.0, 2))
-            .expect("joins the last motion");
+        queue.push(motion(1.0, 0.0, 1));
+        queue.push(motion(1.0, 0.0, 2));
 
-        assert_eq!(queue.push(key(99, true)), Err(key(99, true)));
-        assert_eq!(queue.drain().count(), HOLD_CAPACITY);
+        queue.push_from(key(99, true), Origin::Backend, ());
+        assert!(queue.is_too_long());
+        assert_eq!(queue.drain().count(), HOLD_CAPACITY + 1);
     }
 }

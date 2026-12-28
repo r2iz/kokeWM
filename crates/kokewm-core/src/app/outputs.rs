@@ -41,8 +41,9 @@ pub(crate) struct MirrorView {
     pub(crate) source: OutputId,
     /// The mirror's own mode and transform.
     pub(crate) frame: OutputFrame,
-    /// The output's image is on its screen: not while that is dark, nor black until it comes.
-    pub(crate) lit: bool,
+    /// The frame the output was shown in as the image on the mirror's screen was made of it: none
+    /// while that is dark, or black until one comes.
+    pub(crate) pictured: Option<OutputFrame>,
 }
 
 /// The outputs that show windows, by id. Ids are never reused.
@@ -102,7 +103,7 @@ impl Outputs {
     /// The screen of the mirror `id` shows nothing until [`Self::set_mirror`] says so.
     pub(crate) fn mirror_went_dark(&mut self, id: OutputId) {
         if let Some(view) = self.mirrors.get_mut(&id) {
-            view.lit = false;
+            view.pictured = None;
         }
     }
 

@@ -5,6 +5,7 @@
 use super::TouchSaid::{Down, Frame, Motion, Up};
 use super::pinned::{answered, config, focus, pen, pen_and_fingers};
 use super::*;
+use crate::input::hold::HOLD_CAPACITY;
 use crate::input::tablet::ToolAction;
 
 /// A client that takes the fingers if it `takes` them, with one window (64x48) at the origin.
@@ -190,6 +191,153 @@ fn a_second_tap_that_waits_is_for_what_it_came_down_on() {
         assert_eq!(downs.count() + presses, 1, "wl_touch: {takes}");
         assert_at_rest(&f);
     }
+}
+
+/// Two windows of clients of their own that do not take the fingers, one over the left half of the
+/// other: a tap at [`BARE`] raises the lower one, which is at [`COVERED`] too then.
+fn one_over_another(f: &mut Fixture) -> ((TestClient, WindowId), TestClient) {
+    let (mut below, id) = with_window(f, false);
+    place_window(f, id, 30.0, 0.0);
+    let (above, _) = with_window(f, false);
+    told(f, &mut below);
+    ((below, id), above)
+}
+
+const BARE: f64 = 80.0;
+const COVERED: f64 = 40.0;
+
+/// How often `client` was told of a press since.
+fn presses(f: &mut Fixture, client: &mut TestClient) -> usize {
+    let (touched, pointer) = told(f, client);
+    let downs = touched.iter().filter(|said| matches!(said, Down(..)));
+    let buttons = pointer.iter();
+    let buttons = buttons.filter(|event| matches!(event, SeatEvent::Button { .. }));
+    downs.count() + buttons.count() / 2
+}
+
+/// A screen may tell of the end of a tap and of the next finger at once.
+#[test]
+fn a_finger_told_with_the_end_of_a_tap_is_for_what_it_came_down_on() {
+    for waits in [true, false] {
+        let mut f = Fixture::new().expect("a fixture");
+        plug(&mut f, touch_screen(PANEL, "a panel"));
+        let ((mut below, id), mut above) = one_over_another(&mut f);
+        let awaited = waits.then(|| f.state_mut().policy.pretend_awaiting());
+        let mut hand = Hand::new(PANEL);
+        hand.down(&mut f, 0, BARE, 10.0);
+        let next = FingerAction::Down(at(COVERED, 10.0));
+        hand.does(&mut f, &[(0, FingerAction::Up), (1, next)]);
+        hand.up(&mut f, 1);
+        if let Some(awaited) = awaited {
+            answered(&mut f, awaited);
+        }
+        assert_eq!(f.state().windows.focus(), Some(id), "waits: {waits}");
+        assert_eq!(presses(&mut f, &mut below), 1, "waits: {waits}");
+        assert_eq!(presses(&mut f, &mut above), 0, "waits: {waits}");
+        assert_at_rest(&f);
+    }
+}
+
+/// No more input can wait, and all of it goes on at once: the press that came last as well.
+#[test]
+fn a_press_too_many_is_for_what_it_came_down_on() {
+    let mut f = Fixture::new().expect("a fixture");
+    plug(&mut f, touch_screen(PANEL, "a panel"));
+    let ((mut below, _), mut above) = one_over_another(&mut f);
+    let awaited = f.state_mut().policy.pretend_awaiting();
+    let mut hand = Hand::new(PANEL);
+    let taps = HOLD_CAPACITY / 2;
+    for _ in 0..taps {
+        hand.down(&mut f, 0, BARE, 10.0);
+        hand.up(&mut f, 0);
+    }
+    hand.down(&mut f, 0, COVERED, 10.0);
+    hand.up(&mut f, 0);
+    answered(&mut f, awaited);
+    assert_eq!(presses(&mut f, &mut below), taps);
+    assert_eq!(presses(&mut f, &mut above), 0);
+    assert_at_rest(&f);
+}
+
+#[test]
+fn a_pens_press_too_many_is_for_what_it_came_down_on() {
+    let (mut f, _, _) = pen_and_fingers(|first, _| format!("[input.tablet]\noutput = '{first}'"));
+    let mut client = f.connect().expect("a client");
+    for x in [30.0, 0.0] {
+        f.map_toplevel(&mut client).expect("a window");
+        let id = f.state().windows.focus().expect("the new window");
+        place_window(&mut f, id, x, 0.0);
+    }
+    told(&mut f, &mut client);
+    pen(&mut f, ToolAction::ProximityIn, at(BARE, 10.0));
+    let awaited = f.state_mut().policy.pretend_awaiting();
+    let taps = HOLD_CAPACITY / 2;
+    for _ in 0..taps {
+        pen(&mut f, ToolAction::Tip(true), at(BARE, 10.0));
+        pen(&mut f, ToolAction::Tip(false), at(BARE, 10.0));
+    }
+    pen(&mut f, ToolAction::Tip(true), at(COVERED, 10.0));
+    pen(&mut f, ToolAction::Tip(false), at(COVERED, 10.0));
+    answered(&mut f, awaited);
+    assert_eq!(presses(&mut f, &mut client), taps);
+    assert_at_rest(&f);
+}
+
+/// A finger on one screen gives its window the focus, by which the other screen lies elsewhere:
+/// the finger that came down there is of no hand of the first one's.
+#[test]
+fn a_finger_on_another_screen_is_of_another_hand() {
+    let other = DeviceId(PANEL.0 + 1);
+    let mut f = Fixture::two_outputs().expect("two outputs");
+    let left_one = f.state().outputs.first().expect("an output").output.name();
+    f.use_config(config(&format!(
+        "[input.touch]\noutput = 'focused'\n[[input.device]]\nname = 'a panel'\n\
+         touch = {{ output = '{left_one}' }}"
+    )));
+    plug(&mut f, touch_screen(PANEL, "a panel"));
+    plug(&mut f, touch_screen(other, "another"));
+    let (mut left, _) = with_window(&mut f, true);
+    let (mut right, id) = with_window(&mut f, true);
+    place_window(&mut f, id, 1280.0, 0.0);
+    focus(&mut f, id);
+    told(&mut f, &mut left);
+    told(&mut f, &mut right);
+    let awaited = f.state_mut().policy.pretend_awaiting();
+    let mut hands = [PANEL, other].map(Hand::new);
+    for hand in &mut hands {
+        hand.down(&mut f, 0, 10.0, 10.0);
+    }
+    for hand in &mut hands {
+        hand.up(&mut f, 0);
+    }
+    answered(&mut f, awaited);
+    assert_eq!(presses(&mut f, &mut left), 1);
+    assert_eq!(presses(&mut f, &mut right), 0);
+    assert_at_rest(&f);
+}
+
+/// The first of two fingers gives a window the focus that is on the other output for the most
+/// part: the screen lies there by then, and the second finger is not where it came down.
+#[test]
+fn a_hand_whose_screen_lies_elsewhere_by_then_is_nobodys() {
+    let mut f = Fixture::two_outputs().expect("two outputs");
+    f.use_config(config("[input.touch]\noutput = 'focused'"));
+    plug(&mut f, touch_screen(PANEL, "a panel"));
+    let (mut across, id) = with_window(&mut f, true);
+    place_window(&mut f, id, 1260.0, 0.0);
+    let (mut left, _) = with_window(&mut f, true);
+    told(&mut f, &mut across);
+    let awaited = f.state_mut().policy.pretend_awaiting();
+    let mut hand = Hand::new(PANEL);
+    hand.down(&mut f, 0, 1270.0, 10.0);
+    hand.down(&mut f, 1, 10.0, 10.0);
+    hand.up(&mut f, 1);
+    hand.up(&mut f, 0);
+    answered(&mut f, awaited);
+    assert_eq!(f.state().windows.focus(), Some(id));
+    assert_eq!(presses(&mut f, &mut across), 1);
+    assert_eq!(presses(&mut f, &mut left), 0);
+    assert_at_rest(&f);
 }
 
 /// The pen of a pen display that is on the output with the focus: its tip, and its button.

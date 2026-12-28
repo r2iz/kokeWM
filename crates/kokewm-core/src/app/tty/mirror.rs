@@ -115,7 +115,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let mirror = h.mirror.as_mut()?;
         let fits = |image: &&MirrorImage| image.is_for(target);
         if draws {
-            let pictured = mirror.image(around.locked).filter(fits).is_some();
+            let image = mirror.image(around.locked).filter(fits);
+            let pictured = image.map(MirrorImage::source);
             mirror.drew(around, pictured);
         }
         let image = mirror.image(around.locked).filter(fits);
@@ -238,14 +239,14 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 continue;
             };
             let shown = mirror.source();
-            let lit = mirror.is_pictured();
+            let pictured = mirror.pictured();
             let behind = mirror.is_behind(around);
             let source = mirror.ask_source(|image| image.is_for(target));
             let view = (shown.and_then(|head| self.heads.get(head))).map(|h| MirrorView {
                 connector,
                 source: h.id,
                 frame,
-                lit,
+                pictured,
             });
             self.runtime.state_mut().mirror_shows(id, view);
             if behind {

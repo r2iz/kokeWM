@@ -96,7 +96,7 @@ fn a_touch_screen_is_on_its_own_monitor_turns_with_it_and_follows_it_to_a_mirror
         connector: own.clone(),
         source: first,
         frame: frame((1280, 1000), 120, Transform::Normal),
-        lit: true,
+        pictured: f.state().output_frame(first),
     };
     f.state_mut().mirror_shows(id, Some(view));
     heads[1].shown = None;
@@ -448,6 +448,130 @@ fn a_monitor_that_told_nothing_at_first_leaves_no_doubt() {
     assert_eq!(spans(&f), (None, "may-be-away"));
 }
 
+/// Of two of its maker's, the one that was there alone as the screen came is its own no more than
+/// the other, until a finger worked it.
+#[test]
+fn a_monitor_of_the_maker_that_came_first_is_a_guess() {
+    for worked in [false, true] {
+        let mut f = Fixture::two_outputs().expect("two outputs");
+        let mut both = heads(&f);
+        for (view, model) in both.iter_mut().zip(["0x3A5B", "0x3A5C"]) {
+            view.identity.make = "WAC".into();
+            view.identity.model = model.into();
+        }
+        let first = both[0].identity.connector.clone();
+        monitors(&mut f, both[..1].to_vec());
+        plug(&mut f, cintiq());
+        let mut client = f.connect().expect("a client");
+        in_the_middle(&mut f, &mut client, 0.0);
+        assert_eq!(spans(&f), (Some(first.clone()), "own-maker"));
+        if worked {
+            assert!(does_something(&mut f, &mut client));
+        }
+        monitors(&mut f, both.clone());
+        assert_eq!(spans(&f), (None, "own-ambiguous"));
+
+        monitors(&mut f, both[..1].to_vec());
+        let left = if worked {
+            (Some(first), "own-maker")
+        } else {
+            (None, "may-be-away")
+        };
+        assert_eq!(spans(&f), left, "worked: {worked}");
+        assert_eq!(does_something(&mut f, &mut client), worked);
+    }
+}
+
+/// The monitor whose EDID was never read went, and another one is on its connector now.
+#[test]
+fn a_monitor_that_comes_after_an_untold_one_went_does_not_tell_of_it() {
+    let mut f = two(DeviceInfo {
+        size_mm: Some([294.0, 165.0]),
+        integration: Integration::External,
+        ..touch_screen(PANEL, "a touch controller")
+    });
+    let mut told = heads(&f);
+    let facts = [("Touch 13", (294, 165)), ("27M2V", (597, 336))];
+    for (view, (model, size)) in told.iter_mut().zip(facts) {
+        (view.identity.make, view.identity.model) = ("ILI".into(), model.into());
+        view.physical_mm = size;
+    }
+    let mut untold = told.clone();
+    (untold[1].identity.make, untold[1].identity.model) = (String::new(), String::new());
+    untold[1].physical_mm = (0, 0);
+    monitors(&mut f, untold.clone());
+    monitors(&mut f, untold[..1].to_vec());
+    assert_eq!(spans(&f), (None, "may-be-away"));
+    monitors(&mut f, told);
+    assert_eq!(spans(&f), (None, "may-be-away"));
+}
+
+/// A laptop or a tablet has one panel, whose EDID may be read late, and lost again: the screen on
+/// it works all the while, whenever it came and whenever a finger touched it first.
+#[test]
+fn the_only_panel_keeps_its_screen_whenever_its_edid_is_read() {
+    #[derive(Copy, Clone, Debug, PartialEq)]
+    enum Step {
+        Comes,
+        Tells,
+        Tap,
+        TellsNothing,
+    }
+    use Step::{Comes, Tap, Tells, TellsNothing};
+    let orders = [
+        &[Comes, Tells][..],
+        &[Comes, Tap, Tells],
+        &[Comes, Tells, Tap],
+        &[Tells, Comes],
+        &[Tells, Comes, Tap, TellsNothing],
+        &[Tells, Comes, TellsNothing],
+        &[Comes, Tap, Tells, Tap, TellsNothing, Tells],
+        &[Comes, Tells, TellsNothing, Tap, Tells],
+    ];
+    let screens = [
+        ("eDP-1", Integration::Unknown),
+        ("eDP-1", Integration::Internal),
+        ("DSI-1", Integration::Internal),
+        // Of an all-in-one, whose panel is on no connector of a laptop's.
+        ("DP-1", Integration::Unknown),
+    ];
+    for (connector, integration) in screens {
+        for order in orders {
+            let mut f = Fixture::new().expect("a fixture");
+            let first = f.output_id();
+            let frame = f.state().output_frame(first).expect("a frame");
+            f.plug_output(connector, frame, HeadId(8));
+            f.remove_output(first);
+            let mut client = f.connect().expect("a client");
+            in_the_middle(&mut f, &mut client, 0.0);
+            let mut panel = heads(&f);
+            let mut is = |f: &mut Fixture, make: &str, model: &str| {
+                let identity = &mut panel[0].identity;
+                (identity.make, identity.model) = (make.into(), model.into());
+                monitors(f, panel.clone());
+            };
+            is(&mut f, "", "");
+            for step in order {
+                match step {
+                    Comes => plug(
+                        &mut f,
+                        DeviceInfo {
+                            integration,
+                            ..touch_screen(PANEL, "a panel")
+                        },
+                    ),
+                    Tells => is(&mut f, "LGD", "0x06B8"),
+                    TellsNothing => is(&mut f, "", ""),
+                    Tap => assert!(does_something(&mut f, &mut client), "{order:?}"),
+                }
+            }
+            let what = format!("{connector} {integration:?} {order:?}");
+            assert_eq!(spans(&f).0.as_deref(), Some(connector), "{what}");
+            assert!(does_something(&mut f, &mut client), "{what}");
+        }
+    }
+}
+
 /// The log says once that `output` may name the monitor of a screen that is in doubt.
 #[test]
 fn a_screen_in_doubt_is_told_of_once() {
@@ -504,7 +628,7 @@ fn a_screen_on_a_mirror_that_is_dark_works_nothing() {
         connector: "DP-9".into(),
         source: f.output_id(),
         frame: frame((1280, 800), 120, Transform::Normal),
-        lit: true,
+        pictured: f.state().output_frame(f.output_id()),
     };
     f.state_mut().set_mirror_lit(id, true);
     f.state_mut().mirror_shows(id, Some(view.clone()));
@@ -580,7 +704,7 @@ fn a_finger_at_the_edge_of_its_output_is_on_it() {
                     connector: "DP-9".into(),
                     source: first,
                     frame: frame(size, 120, Transform::Normal),
-                    lit: true,
+                    pictured: f.state().output_frame(first),
                 };
                 f.state_mut().mirror_shows(id, Some(view));
                 output = "DP-9".into();

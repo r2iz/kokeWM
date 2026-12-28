@@ -120,6 +120,20 @@ impl Tablets {
         self.tools.get_mut(tool)?.near.as_mut()
     }
 
+    /// `tool` came down on its tablet as that lies.
+    fn worked(&mut self, tool: &ToolId) {
+        let Some(near) = self.tools.get(tool).and_then(|tool| tool.near.as_ref()) else {
+            return;
+        };
+        let on = near
+            .laid
+            .as_ref()
+            .and_then(|laid| laid.connector.as_deref());
+        if let Some(tablet) = self.plugged.get_mut(&near.tablet) {
+            tablet.screen.worked(on);
+        }
+    }
+
     fn leads(&self, tool: &ToolId) -> bool {
         self.leading.as_ref() == Some(tool)
     }
@@ -671,6 +685,7 @@ fn press(state: &mut State, tool: &ToolId, contact: Contact, stage: Stage, time_
         !(another || owned || strays || near.lost || held)
     });
     near.down.push(Down { contact, button });
+    input.tablets.worked(tool);
     if let Some(button) = button {
         pointer_press(state, button, true, stage, time_us);
     } else if native && !another && first && !strays {

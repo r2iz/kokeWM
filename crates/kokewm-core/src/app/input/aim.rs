@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What a finger or a pen that waits for the policy's answer was put down on (ADR-050 decision 5,
-//! ADR-043 decision 3).
+//! What a finger or a pen was put down on, as it comes to its turn (ADR-050 decision 5, ADR-043
+//! decision 3): it may wait for the policy's answer, or for what its screen told with it.
 //!
-//! It is for what the user saw there. If the answer, or the input held before it, puts something
-//! else there, or its device on another output, it is taken back: nobody has it, until it comes
-//! down again. What a finger itself does in its turn (a window it raises) takes back none that came
-//! down beside it: the fingers of a gesture are one hand's.
+//! It is for what the user saw there. If the answer, or the input before it, puts something else
+//! there, or its device on another output, it is taken back: nobody has it, until it comes down
+//! again. What a finger itself does in its turn (a window it raises) takes back none that is down
+//! beside it on the same screen, as long as that lies where it did: the fingers of a gesture are one
+//! hand's.
 //!
 //! The pointer needs none of this: it is where it is, and a mouse presses what is there by then.
 
@@ -38,6 +39,11 @@ enum On {
 }
 
 impl Aim {
+    /// Whether the device lies as it does for `other`, at a place on the same output.
+    fn is_there_as(&self, other: &Self) -> bool {
+        self.laid == other.laid && self.output == other.output
+    }
+
     /// At what is at `at`, of a device that lies as `laid` says.
     pub(super) fn at(state: &State, laid: Laid, at: Point<f64, GlobalLogical>) -> Self {
         let on = state.hit(at).map(|hit| match hit {
@@ -84,16 +90,19 @@ impl Aims {
         })
     }
 
-    /// Whether the press at `nth` is for what it is for `now`; from now on it is, if `anew`.
-    fn holds(&mut self, nth: usize, now: Option<Aim>, anew: bool) -> bool {
+    /// Whether the press at `nth` is for what it is for `now`. One `of_a_hand` that changed that is,
+    /// from now on, if its device lies as it did.
+    pub(super) fn holds(&mut self, nth: usize, now: Option<Aim>, of_a_hand: bool) -> bool {
         let Some((_, was)) = self.0.iter_mut().find(|(at, _)| *at == nth) else {
             return true;
         };
-        if anew {
+        let is_there =
+            || (was.as_ref().zip(now.as_ref())).is_some_and(|(was, now)| was.is_there_as(now));
+        let holds = *was == now || of_a_hand && is_there();
+        if holds {
             *was = now;
-            return true;
         }
-        *was == now
+        holds
     }
 }
 
@@ -105,10 +114,10 @@ enum Pressed {
     Tool(ToolId, Contact),
 }
 
-/// Takes the held presses back that are for something else by now. After an event of a finger or
-/// a pen (`by_hand`), a finger that came down beside others is for what is there now: they are one
-/// hand's, and what the first of them did changed it.
-pub(super) fn look(state: &mut State, by_hand: bool) {
+/// Takes the held presses back that are for something else by now. After an event of the fingers on
+/// the screen `touched`, one that came down there beside others is for what is there now: they are
+/// one hand's, and what the first of them did changed it.
+pub(super) fn look(state: &mut State, touched: Option<DeviceId>) {
     if state.input.held.is_empty() {
         return;
     }
@@ -120,7 +129,10 @@ pub(super) fn look(state: &mut State, by_hand: bool) {
         .collect();
     for (event, aims) in held.each_mut() {
         match event {
-            InputEvent::Touch(frame) => look_at_fingers(state, frame, aims, &mut down, by_hand),
+            InputEvent::Touch(frame) => {
+                let by_hand = touched == Some(frame.screen);
+                look_at_fingers(state, frame, aims, &mut down, by_hand);
+            }
             InputEvent::Tablet(event) => look_at_tool(state, event, aims, &mut down),
             _ => {}
         }
@@ -142,13 +154,14 @@ fn look_at_fingers(
             FingerAction::Down(at) => Some(at),
             FingerAction::Up | FingerAction::Cancel => None,
         };
-        let others = |pressed: &Pressed| matches!(pressed, Pressed::Finger(..));
-        let anew = by_hand && down.iter().any(others);
         down.retain(|pressed| *pressed != finger);
         let Some(at) = at else {
             continue;
         };
-        if aims.holds(nth, touch::aim(state, frame.screen, at), anew) {
+        let is_beside =
+            |pressed: &Pressed| matches!(pressed, Pressed::Finger(on, _) if *on == frame.screen);
+        let of_a_hand = by_hand && down.iter().any(is_beside);
+        if aims.holds(nth, touch::aim(state, frame.screen, at), of_a_hand) {
             down.push(finger);
         } else {
             tell_taken_back();
@@ -179,6 +192,6 @@ fn look_at_tool(state: &State, event: &mut ToolEvent, aims: &mut Aims, down: &mu
     }
 }
 
-fn tell_taken_back() {
-    tracing::debug!("a press that waited is taken back: something else is there now");
+pub(super) fn tell_taken_back() {
+    tracing::debug!("a press is taken back: something else is there by its turn");
 }

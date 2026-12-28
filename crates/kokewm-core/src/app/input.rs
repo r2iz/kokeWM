@@ -303,6 +303,7 @@ fn handle_from(state: &mut State, mut event: InputEvent, origin: Origin) {
 /// Holds `event` while an answer of the policy is awaited (`State::input_waits`), unless it
 /// presses an emergency combination or is a reset; else hands it on.
 fn hold_or_dispatch(state: &mut State, event: InputEvent, origin: Origin) {
+    let aims = aim::Aims::of(state, &event);
     let moves = match &event {
         InputEvent::PointerMotion { .. } | InputEvent::PointerMotionAbsolute { .. } => true,
         InputEvent::Tablet(event) => event.only_moves(),
@@ -325,8 +326,10 @@ fn hold_or_dispatch(state: &mut State, event: InputEvent, origin: Origin) {
     {
         match event {
             InputEvent::Tablet(event) => tablet::handle(state, &event, control::Stage::Arrival),
-            InputEvent::Touch(frame) => touch::handle(state, &frame, control::Stage::Arrival),
-            event => dispatch(state, event, origin),
+            InputEvent::Touch(frame) => {
+                touch::handle(state, &frame, aims, control::Stage::Arrival);
+            }
+            event => dispatch(state, event, origin, aims),
         }
         return;
     }
@@ -337,7 +340,7 @@ fn hold_or_dispatch(state: &mut State, event: InputEvent, origin: Origin) {
         InputEvent::KeyboardReset { .. } | InputEvent::PointerReset
     ) {
         let_held_go(state);
-        dispatch(state, event, origin);
+        dispatch(state, event, origin, aims);
         return;
     }
     if let InputEvent::Key {
@@ -364,17 +367,15 @@ fn hold_or_dispatch(state: &mut State, event: InputEvent, origin: Origin) {
     {
         state.activation_input_went_down();
     }
-    let aims = aim::Aims::of(state, &event);
     let held = &mut state.input.held;
-    let full = if whole {
-        held.push_apart(event, origin, aims)
+    if whole {
+        held.push_apart(event, origin, aims);
     } else {
-        held.push_from(event, origin, aims)
-    };
-    if let Err(event) = full {
+        held.push_from(event, origin, aims);
+    }
+    if held.is_too_long() {
         tracing::warn!("too much input waits for the policy's answer; letting it go");
         let_held_go(state);
-        dispatch(state, event, origin);
     }
 }
 
@@ -398,13 +399,16 @@ fn let_go_while(state: &mut State, may: impl Fn(&State) -> bool) {
     if !may(state) {
         return;
     }
-    aim::look(state, false);
+    aim::look(state, None);
     while may(state)
-        && let Some((event, origin)) = state.input.held.pop()
+        && let Some((event, origin, aims)) = state.input.held.pop()
     {
-        let by_hand = matches!(event, InputEvent::Tablet(_) | InputEvent::Touch(_));
-        dispatch(state, event, origin);
-        aim::look(state, by_hand);
+        let touched = match &event {
+            InputEvent::Touch(frame) => Some(frame.screen),
+            _ => None,
+        };
+        dispatch(state, event, origin, aims);
+        aim::look(state, touched);
     }
 }
 
@@ -607,7 +611,7 @@ pub(super) fn forget_contacts(state: &mut State) {
     touch::forget(state);
 }
 
-fn dispatch(state: &mut State, event: InputEvent, origin: Origin) {
+fn dispatch(state: &mut State, event: InputEvent, origin: Origin, aims: aim::Aims) {
     if control::intercept(state, &event, origin, control::Stage::Dispatch) {
         return;
     }
@@ -723,7 +727,9 @@ fn dispatch(state: &mut State, event: InputEvent, origin: Origin) {
         InputEvent::PointerLeft => pointer::left(state),
         InputEvent::PointerReset => pointer::reset(state),
         InputEvent::Tablet(event) => tablet::handle(state, &event, control::Stage::Dispatch),
-        InputEvent::Touch(frame) => touch::handle(state, &frame, control::Stage::Dispatch),
+        InputEvent::Touch(frame) => {
+            touch::handle(state, &frame, aims, control::Stage::Dispatch);
+        }
         // The backend sets its devices up; the app only logs them, and tells the clients of
         // the tablets and of the touch screens.
         InputEvent::DeviceAdded(info) => {

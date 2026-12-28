@@ -17,15 +17,20 @@ use crate::output::configure::HeadIdentity;
 /// One that was found and is unplugged stays the device's: what it shows is on no other
 /// monitor, however alike, unless something surer than what showed the first speaks for one.
 /// So it is where more than one may have been from the start: that one of them went does not
-/// tell that the device is on the one that is left. One that was found as nothing else was there
-/// yet is a guess, until a finger worked it: another one that comes may have been meant. Only a
-/// device that is plugged in again starts anew.
+/// tell that the device is on the one that is left. One that was found is a guess until a finger or
+/// a pen worked the device there: another one that comes, and may be it as well, may have been
+/// meant. Only a device that is plugged in again starts anew.
+///
+/// A monitor may tell what it is only after it was connected, or no more: as long as it stays so,
+/// it is the same one.
 pub(super) struct OwnScreen {
     /// Fingers touch it: a likely monitor will do.
     fingers: bool,
     known: Option<Known>,
     /// Those there were since the device came, while it was found on none.
     met: Vec<Met>,
+    /// Those that were connected at the last look.
+    last: Vec<HeadIdentity>,
     /// By its connector.
     now: Result<(String, Evidence), Unsure>,
     /// The log said that the configuration may name it.
@@ -37,7 +42,7 @@ struct Known {
     monitor: HeadIdentity,
     /// What showed that.
     by: Evidence,
-    /// A finger came down on the device while it was on this one.
+    /// A finger or a pen came down on the device while it was on this one.
     worked: bool,
 }
 
@@ -75,6 +80,7 @@ impl OwnScreen {
             fingers,
             known: None,
             met: Vec::new(),
+            last: Vec::new(),
             now: Err(Unsure::NoneKnown),
             told: false,
         };
@@ -91,15 +97,15 @@ impl OwnScreen {
             size_mm: [head.physical_mm.0, head.physical_mm.1].map(f64::from),
         });
         let connected: Vec<Met> = connected.collect();
+        self.follow_the_told(&connected);
         let found = self.among(device, &connected);
         let is_there = |known: &Known| {
             connected
                 .iter()
                 .any(|met| is_product(&met.identity, &known.monitor))
         };
-        let is_guess = |known: &Known| known.by == Evidence::Only && !known.worked;
         self.known
-            .take_if(|known| found.is_err() && is_guess(known) && is_there(known));
+            .take_if(|known| found.is_err() && !known.worked && is_there(known));
         self.now = if let Some(known) = &self.known {
             let is_surer = found.is_ok_and(|(_, evidence)| evidence > known.by);
             if is_there(known) || is_surer {
@@ -124,8 +130,25 @@ impl OwnScreen {
         });
     }
 
-    /// A finger came down on the device as it is on the monitor on `connector`, or on none: who
-    /// touches it sees what that shows.
+    /// Each monitor of which nothing was known at the last look, or nothing is now, is the one that
+    /// was on its connector then, and so is a laptop's panel at any time.
+    fn follow_the_told(&mut self, connected: &[Met]) {
+        for now in connected.iter().map(|met| &met.identity) {
+            let is_it = |was: &HeadIdentity| {
+                let stayed = self.last.contains(was) && !(is_told(was) && is_told(now));
+                was.connector == now.connector && (stayed || now.is_built_in())
+            };
+            let met = self.met.iter_mut().map(|met| &mut met.identity);
+            let known = self.known.iter_mut().map(|known| &mut known.monitor);
+            for was in met.chain(known).filter(|was| is_it(was)) {
+                was.clone_from(now);
+            }
+        }
+        self.last = connected.iter().map(|met| met.identity.clone()).collect();
+    }
+
+    /// A finger or a pen came down on the device as it is on the monitor on `connector`, or on none:
+    /// who touches it sees what that shows.
     pub(super) fn worked(&mut self, connector: Option<&str>) {
         let is_on = |(own, _): &(String, Evidence)| Some(own.as_str()) == connector;
         if self.now.as_ref().is_ok_and(is_on)
@@ -186,14 +209,8 @@ impl OwnScreen {
     }
 }
 
-/// The monitors that are `connected`, then those of `met` that are not. One that told nothing of
-/// itself is the one on its connector since.
+/// The monitors that are `connected`, then those of `met` that are not.
 fn with_those_gone(met: &[Met], connected: &[Met]) -> Vec<Met> {
-    let is_told_by_now = |met: &&Met| {
-        let mut on_it =
-            (connected.iter()).filter(|now| now.identity.connector == met.identity.connector);
-        !is_told(&met.identity) && on_it.any(|now| is_told(&now.identity))
-    };
     let mut there: Vec<&HeadIdentity> = connected.iter().map(|met| &met.identity).collect();
     // Of two alike, one may have gone.
     let is_gone = |met: &&Met| match there.iter().position(|id| is_product(id, &met.identity)) {
@@ -203,8 +220,7 @@ fn with_those_gone(met: &[Met], connected: &[Met]) -> Vec<Met> {
         }
         None => true,
     };
-    let met = met.iter().filter(|met| !is_told_by_now(met));
-    let gone: Vec<Met> = met.filter(is_gone).cloned().collect();
+    let gone: Vec<Met> = met.iter().filter(is_gone).cloned().collect();
     connected.iter().cloned().chain(gone).collect()
 }
 
@@ -331,7 +347,9 @@ impl<'a> Span<'a> {
             (Why::Unsure(Unsure::SomeAway), _) => (None, Why::MayBeAway),
             (Why::NotConnected | Why::OwnIsOff, _) => (None, Why::Dark),
             (_, Self::Output(entry)) if !entry.lit => (None, Why::Dark),
-            (_, Self::Mirror(mirror, _)) if !mirror.lit => (None, Why::Dark),
+            (_, Self::Mirror(mirror, source)) if mirror.pictured != Some(source.frame) => {
+                (None, Why::Dark)
+            }
             _ => (Some(span), why),
         }
     }

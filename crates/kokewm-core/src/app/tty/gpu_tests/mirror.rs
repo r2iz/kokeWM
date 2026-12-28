@@ -11,7 +11,7 @@
 use std::time::Duration;
 
 use koke_color::OutputAdapt;
-use koke_geom::{GlobalLogical, Point, Rect};
+use koke_geom::{GlobalLogical, Point, Rect, Scale120, Transform};
 use koke_gpu::testing::{GpuTestEnv, SecondDevice, inject_loss_at_submission};
 use koke_gpu::{GpuError, MemoryCategory};
 use koke_ipc::{ErrorCode, OutputSelector, Request, Response, Value};
@@ -33,7 +33,9 @@ use crate::app::cli::ValidationMode;
 use crate::app::clock::MonotonicClock;
 use crate::app::ipc::answer;
 use crate::app::mirroring::Mirror;
+use crate::app::output_change::OutputChange;
 use crate::app::policy::bridge::Effect;
+use crate::app::profiles::OutputSettings;
 use crate::app::selfcheck::ExitStatus;
 use crate::app::stop::Stop;
 use crate::app::tty::NO_ROOM;
@@ -229,7 +231,11 @@ impl Session {
     /// Whether a finger that comes down where DP-4 shows the left half of DP-2, and goes up, is
     /// `client`'s.
     fn is_touched_at_the_left(&mut self, client: &mut TestClient) -> bool {
-        for action in [FingerAction::Down([0.25, 0.5]), FingerAction::Up] {
+        self.is_touched_at(client, [0.25, 0.5])
+    }
+
+    fn is_touched_at(&mut self, client: &mut TestClient, at: [f64; 2]) -> bool {
+        for action in [FingerAction::Down(at), FingerAction::Up] {
             let changes = vec![FingerChange { slot: 0, action }];
             self.app.on_input(InputEvent::Touch(TouchFrame {
                 screen: PANEL,
@@ -941,14 +947,7 @@ fn a_mirror_whose_blur_finds_no_memory_composes_the_scene_without_it() {
     s.fill(&mut client, window, RED);
     s.until_at_rest(&mut client);
 
-    s.app.compose_fault = Some(FrameError {
-        error: PresentError::Render(Box::new(DamageError::Rendering(VkSmithayError::Render(
-            RenderError::BlurImages(GpuError::OutOfMemory {
-                category: MemoryCategory::EffectCache,
-            }),
-        )))),
-        client_buffers: Vec::new(),
-    });
+    s.app.compose_fault = Some(not_composed());
     s.fill(&mut client, window, GREEN);
     s.until(&mut client, "a composition fails", |s, _| {
         s.app.compose_fault.is_none()
@@ -968,20 +967,7 @@ fn a_mirror_whose_blur_finds_no_memory_composes_the_scene_without_it() {
 fn a_mirror_is_touched_once_it_shows_its_source() {
     let env = GpuTestEnv::new("a_mirror_is_touched_once_it_shows_its_source");
     let second = env.second_device();
-    let dir = outputs("", "mirror = \"DP-2\"");
-    let config = "[input.touch]\noutput = \"DP-4\"\n";
-    std::fs::write(dir.path().join("config.toml"), config).expect("written");
-    let mut s = start(&dir);
-    let screen = DeviceInfo {
-        touch: true,
-        ..DeviceInfo::new(PANEL, "a panel")
-    };
-    s.app.on_input(InputEvent::DeviceAdded(screen));
-    let mut client = s.connect();
-    s.until(&mut client, "the seat has fingers", |_, c| {
-        c.seat_capabilities().is_some_and(|has| has & 4 != 0)
-    });
-    client.take_touch().expect("the fingers");
+    let (mut s, mut client, _dir) = mirrored_under_a_touch_screen();
     s.show_white(&mut client, (0.0, 0.0), (300, 360));
     assert!(s.is_touched_at_the_left(&mut client));
 
@@ -1001,14 +987,7 @@ fn a_mirror_is_touched_once_it_shows_its_source() {
         for _ in 0..5 {
             s.iterate(Some(&mut client));
         }
-        s.app.compose_fault = Some(FrameError {
-            error: PresentError::Render(Box::new(DamageError::Rendering(VkSmithayError::Render(
-                RenderError::BlurImages(GpuError::OutOfMemory {
-                    category: MemoryCategory::EffectCache,
-                }),
-            )))),
-            client_buffers: Vec::new(),
-        });
+        s.app.compose_fault = Some(not_composed());
         light(&mut s, true);
         let mut black = 0;
         let mut frames = 0;
@@ -1031,6 +1010,99 @@ fn a_mirror_is_touched_once_it_shows_its_source() {
     }
 
     s.end();
+}
+
+/// DP-2 is scaled or turned: until DP-4 shows it so, a finger there is nobody's, though a frame that
+/// was drawn before comes on the screen meanwhile.
+#[test]
+fn a_mirror_is_touched_again_once_it_shows_its_source_as_that_lies() {
+    let env = GpuTestEnv::new("a_mirror_is_touched_again_once_it_shows_its_source_as_that_lies");
+    let second = env.second_device();
+    let (mut s, mut client, _dir) = mirrored_under_a_touch_screen();
+    let window = s.show_white(&mut client, (0.0, 0.0), (300, 360));
+    let as_it_was = OutputSettings {
+        scale: Some(Scale120::ONE),
+        transform: Some(Transform::Normal),
+        ..OutputSettings::default()
+    };
+    let changes = [
+        OutputSettings {
+            scale: Some(Scale120::from_f64_rounded(2.0).expect("a scale")),
+            ..as_it_was
+        },
+        OutputSettings {
+            transform: Some(Transform::_90),
+            ..as_it_was
+        },
+    ];
+    // Beside the window as DP-2 was, and on it as it is after either.
+    let (x, y) = (180, 100);
+    let at = [f64::from(x) / 320.0, f64::from(y) / 240.0];
+    for settings in changes {
+        let change = |s: &mut Session, settings| {
+            let change = OutputChange {
+                output: "DP-2".into(),
+                settings,
+                save: false,
+            };
+            s.app.change_output(&change).expect("changed");
+        };
+        s.until_at_rest(&mut client);
+        assert!(!s.is_touched_at(&mut client, at), "{settings:?}");
+        // What the finger did is drawn.
+        s.until_at_rest(&mut client);
+        s.hold_a_scene_back(&mut client, window, [GREEN, RED]);
+        s.app.compose_fault = Some(not_composed());
+        change(&mut s, settings);
+        s.auto_flip = true;
+        let mut before = 0;
+        loop {
+            let shown = s.scanout_of(DP4).on_screen().expect("a frame");
+            let is_there = rgb(&read_image(&second, &shown), (x, y)) == RED;
+            if s.is_touched_at(&mut client, at) {
+                assert!(is_there, "{settings:?}: touched after {before} frames");
+                break;
+            }
+            before += u32::from(!is_there);
+            assert!(before < 200, "{settings:?}: never touched again");
+        }
+        assert!(before > 0, "{settings:?}: it was not there");
+        assert!(s.app.compose_fault.is_none(), "{settings:?}");
+        change(&mut s, as_it_was);
+        s.fill(&mut client, window, WHITE);
+    }
+    s.end();
+}
+
+/// DP-4 mirrors DP-2 under a touch screen, whose fingers the client takes.
+fn mirrored_under_a_touch_screen() -> (Session, TestClient, tempfile::TempDir) {
+    let dir = outputs("", "mirror = \"DP-2\"");
+    let config = "[input.touch]\noutput = \"DP-4\"\n";
+    std::fs::write(dir.path().join("config.toml"), config).expect("written");
+    let mut s = start(&dir);
+    let screen = DeviceInfo {
+        touch: true,
+        ..DeviceInfo::new(PANEL, "a panel")
+    };
+    s.app.on_input(InputEvent::DeviceAdded(screen));
+    let mut client = s.connect();
+    s.until(&mut client, "the seat has fingers", |_, c| {
+        c.seat_capabilities().is_some_and(|has| has & 4 != 0)
+    });
+    client.take_touch().expect("the fingers");
+    (s, client, dir)
+}
+
+/// Why a mirror's image is not composed, once.
+fn not_composed() -> FrameError {
+    let error = RenderError::BlurImages(GpuError::OutOfMemory {
+        category: MemoryCategory::EffectCache,
+    });
+    let error = DamageError::Rendering(VkSmithayError::Render(error));
+    FrameError {
+        error: PresentError::Render(Box::new(error)),
+        client_buffers: Vec::new(),
+    }
 }
 
 /// Two mirrors of one source take five submissions of a round of frames: none is refused.
