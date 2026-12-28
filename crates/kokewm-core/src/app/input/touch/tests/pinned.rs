@@ -507,6 +507,47 @@ fn a_reload_in_a_gesture_changes_neither_what_it_does_nor_how_far_it_goes() {
     }
 }
 
+/// What a gesture does is each screen's own: a finger on one, in use or not, keeps no other to
+/// what the configuration said before.
+#[test]
+fn a_finger_on_one_screen_keeps_no_other_to_the_gestures_of_before() {
+    let other = DeviceId(6);
+    for in_use in [true, false] {
+        let mut f = Fixture::new().expect("a fixture");
+        plug(&mut f, touch_screen(PANEL, "a panel"));
+        plug(&mut f, touch_screen(other, "another"));
+        f.use_config(swipe_up(240, "before"));
+        let mut rests = Hand::new(PANEL);
+        rests.down(&mut f, 0, 10.0, 10.0);
+        let mut after = swipe_up(80, "after");
+        if !in_use {
+            let off = "[[input.device]]\nname = 'a panel'\ntouch = { enabled = false }";
+            after.input.devices = config(off).input.devices;
+        }
+        f.use_config(after);
+
+        let waits = |f: &Fixture, id| f.state().touch_report(id).expect("a screen").waits;
+        assert!(!waits(&f, other));
+        assert!(waits(&f, PANEL) || !in_use);
+        let mut hand = Hand::new(other);
+        let mut swipes = |f: &mut Fixture| {
+            hand.does(f, &three(500.0, FingerAction::Down));
+            hand.does(f, &three(440.0, FingerAction::Motion));
+            for slot in 0..3 {
+                hand.up(f, slot);
+            }
+            let programs = f.backend().programs.iter();
+            programs.map(|p| format!("{p:?}")).collect::<Vec<_>>()
+        };
+        let programs = swipes(&mut f);
+        assert_eq!(programs.len(), 1, "in use: {in_use}: {programs:?}");
+        assert!(programs[0].contains("after"), "in use: {in_use}");
+        rests.up(&mut f, 0);
+        assert_eq!(swipes(&mut f).len(), 2, "in use: {in_use}");
+        assert_at_rest(&f);
+    }
+}
+
 #[test]
 fn a_screen_taken_out_of_use_ends_its_gesture() {
     let (mut f, _client, _) = with_panel();

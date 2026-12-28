@@ -59,14 +59,14 @@ pub(super) struct Touches {
     together: Option<Together>,
     /// The latest finger's.
     landing: Landing,
-    /// What the configuration says of the gestures on every screen.
-    gestures: ScreenGestures,
 }
 
 struct Screen {
     info: DeviceInfo,
-    /// What the configuration says of it.
+    /// What the configuration says of it, and of the gestures on every screen: both as it was when
+    /// nothing touched it last.
     settings: TouchConfig,
+    gestures: ScreenGestures,
     /// Its monitor among those connected.
     own: OwnScreen,
 }
@@ -107,6 +107,11 @@ impl Touches {
         self.fingers.iter().any(|finger| finger.name == name)
     }
 
+    /// The gestures of the fingers on `screen`, while it is plugged in.
+    fn gestures(&self, screen: DeviceId) -> Option<&ScreenGestures> {
+        Some(&self.screens.get(&screen)?.gestures)
+    }
+
     fn finger_mut(&mut self, name: Name) -> Option<&mut Finger> {
         self.fingers.iter_mut().find(|finger| finger.name == name)
     }
@@ -126,10 +131,10 @@ pub(super) fn plugged(state: &mut State, info: &DeviceInfo) {
     let screen = Screen {
         info: info.clone(),
         settings: state.config().input.touch_settings(info),
+        gestures: state.config().input.touch_gestures.clone(),
         own: OwnScreen::of_touch_screen(state, info),
     };
     state.input.touches.screens.insert(info.id, screen);
-    follow_gestures(state);
     offer_or_withdraw(state);
 }
 
@@ -153,21 +158,14 @@ pub(super) fn follow_config(state: &mut State) -> bool {
         if state.is_touched(*id) {
             every = false;
         } else {
-            screen.settings = state.config().input.touch_settings(&screen.info);
+            let config = &state.config().input;
+            screen.settings = config.touch_settings(&screen.info);
+            screen.gestures.clone_from(&config.touch_gestures);
         }
     }
     state.input.touches.screens = screens;
-    follow_gestures(state);
     offer_or_withdraw(state);
     every
-}
-
-/// The gestures are every screen's: they follow the configuration while none is touched.
-fn follow_gestures(state: &mut State) {
-    let screens = &state.input.touches.screens;
-    if !screens.keys().any(|id| state.is_touched(*id)) {
-        state.input.touches.gestures = state.config().input.touch_gestures.clone();
-    }
 }
 
 /// Puts the screens out of use that the configuration no longer has in use, touched or not:
@@ -577,7 +575,8 @@ pub(super) fn report(state: &State, id: DeviceId) -> Option<PlaceReport> {
         output: span.and_then(|span| span.connector()).map(Into::into),
         why: why.word(),
         settings: screen.settings.written(),
-        waits: screen.settings != state.config().input.touch_settings(&screen.info),
+        waits: screen.settings != state.config().input.touch_settings(&screen.info)
+            || screen.gestures != state.config().input.touch_gestures,
     })
 }
 
