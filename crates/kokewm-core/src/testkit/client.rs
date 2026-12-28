@@ -1637,6 +1637,12 @@ impl TestClient {
         Ok(())
     }
 
+    /// Makes `toplevel` a dialog of no window.
+    pub fn unset_parent(&mut self, toplevel: ClientToplevel) -> Result<(), ClientError> {
+        self.xdg_toplevel(toplevel)?.set_parent(None);
+        Ok(())
+    }
+
     /// Sets `toplevel`'s title (applied on its next commit).
     pub fn set_title(&mut self, toplevel: ClientToplevel, title: &str) -> Result<(), ClientError> {
         self.xdg_toplevel(toplevel)?.set_title(title.into());

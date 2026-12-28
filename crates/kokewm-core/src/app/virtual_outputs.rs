@@ -18,6 +18,8 @@ mod belonging_tests;
 #[cfg(all(test, feature = "testkit"))]
 mod desk_tests;
 #[cfg(all(test, feature = "testkit"))]
+mod dialog_tests;
+#[cfg(all(test, feature = "testkit"))]
 mod hand_tests;
 #[cfg(all(test, feature = "testkit"))]
 mod random_tests;

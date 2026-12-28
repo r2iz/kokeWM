@@ -1027,6 +1027,11 @@ impl<P> Windows<P> {
         self.mapped(id).is_ok()
     }
 
+    /// Whether window `id` is mapped, or was before its client unmapped it: it has a size.
+    pub(crate) fn was_mapped(&self, id: WindowId) -> bool {
+        self.managed(id).is_ok_and(|m| !m.size.is_empty())
+    }
+
     /// Where window `id` is placed, if it is.
     pub(crate) fn position(&self, id: WindowId) -> Option<Point<f64, GlobalLogical>> {
         self.managed(id).ok()?.position

@@ -240,6 +240,7 @@ impl State {
             && let Some(rect) = self.held_at(id, held.offset, pointer)
         {
             let rect = self.in_sight(desk, rect);
+            self.held_places_go_to(id, rect.origin(), desk);
             let _known = self.windows.apply(WmOp::PlaceOn(id, rect, desk));
         }
         // The one the policy named, or it was in before it unmapped, may hide it. A window
