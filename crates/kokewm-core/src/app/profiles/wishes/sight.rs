@@ -38,7 +38,11 @@ pub(super) struct PutOff {
 impl OutputWishes {
     /// What there is to see of the desktop on `heads`, which show `shown`.
     pub(crate) fn sight(&self, heads: &[Head], shown: &DesiredOutputs) -> Sight {
-        let mut sight = Sight::Dark;
+        let mut sight = if self.kept_off.rest.lasts() {
+            Sight::Returns
+        } else {
+            Sight::Dark
+        };
         for head in heads {
             match laid_out(shown, head.id).map(|output| output.power) {
                 Some(Power::On) => return Sight::Shown,
@@ -73,8 +77,8 @@ impl OutputWishes {
         panels.retain(|panel| !is_named(panel));
         let lights_the_panel = !may_be_of_all && !panels.is_empty();
         let only_puts_off = asks.iter().all(|(_, ask)| *ask == ExternalOff);
-        let is_all_off = self.put_off_with_all(heads).is_some();
-        if is_all_off && only_puts_off && !may_be_of_all && !lights_the_panel {
+        let all_off = self.all_put_off(heads).filter(|all| all.at_once);
+        if all_off.is_some() && only_puts_off && !may_be_of_all && !lights_the_panel {
             // They are all off as they were.
             return self.powered_many(asks, heads, shown);
         }
@@ -94,16 +98,22 @@ impl OutputWishes {
             return asked;
         }
         if lights_the_panel {
-            let light = |asked: Self, panel| asked.powered(panel, PowerAsk::AlwaysLit);
+            // Dark all the same as long as the idleness or a sleep lasts.
+            let light = |asked: Self, panel| {
+                let held = asked.hold(panel).asked(PowerAsk::AlwaysLit);
+                asked.with_hold(panel, held.and(asked.kept_off.rest.hold(panel)))
+            };
             return panels.iter().fold(asked, light);
         }
         let shown_by = |monitor: &HeadIdentity| {
             let mut heads = heads.iter().filter(|head| head.identity == *monitor);
             heads.any(|head| laid_out(shown, head.id).is_some())
         };
+        let off = || off.into_iter().filter(shown_by).collect();
         asked.kept_off.put_off = Some(PutOff {
             heads: asked.enabled(heads),
-            off: off.into_iter().filter(shown_by).collect(),
+            // Asked again, it puts off none that showed it.
+            off: all_off.map_or_else(off, |all| all.off.clone()),
             at_once: may_be_of_all,
         });
         asked
@@ -146,18 +156,24 @@ impl OutputWishes {
     /// The `heads` show `shown` for now: if one shows the desktop, or they are others than those
     /// someone put all off, that is over for good. Whether it is over by that.
     pub(crate) fn follow_put_off(&mut self, heads: &[Head], shown: &DesiredOutputs) -> bool {
-        if !self.kept_off.covers_panels {
+        if !self.kept_off.covers_panels && !self.has_a_resort() {
             self.let_on_the_lit_mirrors(heads, shown);
         }
         if self.sight(heads, shown) == Sight::Shown || self.all_put_off(heads).is_none() {
             return self.forget_put_off();
         }
-        let (enabled, would_show) = (self.enabled(heads), self.would_show(heads));
+        let enabled = self.enabled(heads);
         if let Some(put_off) = &mut self.kept_off.put_off {
             // One that goes is another one once it comes back. A mirror that comes is off as its
             // source is.
-            let others: BTreeSet<_> = would_show.difference(&put_off.heads).cloned().collect();
-            put_off.heads = enabled.difference(&others).cloned().collect();
+            put_off.heads.retain(|monitor| enabled.contains(monitor));
+            let is_mirror = |head: &&Head| {
+                (shown.enabled(head.id)).is_some_and(|o| matches!(o.shows, Shows::Mirror(_)))
+            };
+            let mirrors = heads.iter().filter(is_mirror);
+            put_off
+                .heads
+                .extend(mirrors.map(|head| head.identity.clone()));
         }
         false
     }
@@ -168,7 +184,7 @@ impl OutputWishes {
     fn let_on_the_lit_mirrors(&mut self, heads: &[Head], shown: &DesiredOutputs) {
         let is_on = |id| (shown.enabled(id)).is_some_and(|output| output.power == Power::On);
         for head in heads {
-            if let Some(Shows::Mirror(source)) = shown.get(head.id).map(|output| output.shows)
+            if let Some(Shows::Mirror(source)) = shown.enabled(head.id).map(|output| output.shows)
                 && is_on(source)
                 && self.hold(&head.identity).is_from_outside()
             {
@@ -181,7 +197,10 @@ impl OutputWishes {
     /// is no longer enabled, or another one comes that can be lit.
     fn all_put_off(&self, heads: &[Head]) -> Option<&PutOff> {
         let put_off = self.kept_off.put_off.as_ref()?;
-        let is_no_other = |m: &HeadIdentity| put_off.heads.contains(m) || self.is_unlit(heads, m);
+        let is_no_other = |m: &HeadIdentity| {
+            let stays_off = self.is_unlit(heads, m) || self.hold(m).is_from_outside();
+            put_off.heads.contains(m) || stays_off
+        };
         let are_the_same = self.would_show(heads).iter().all(is_no_other);
         (are_the_same && put_off.off.is_subset(&self.enabled(heads))).then_some(put_off)
     }
@@ -199,10 +218,72 @@ impl OutputWishes {
         desired.unlit_in(shown).chain(stay_off).collect()
     }
 
+    /// Those of `heads` that KMS refused to power on once the idleness or the sleep they were off
+    /// for ended, each with the ask that lets it on: one that waits for it still, and a mirror,
+    /// which holds no reason itself, that is `desired` on and `shown` off.
+    pub(crate) fn refused_ways_back(
+        &self,
+        heads: &[Head],
+        desired: &DesiredOutputs,
+        shown: &DesiredOutputs,
+    ) -> Vec<(HeadIdentity, PowerAsk)> {
+        let mut asks = Vec::new();
+        for head in heads {
+            let monitor = &head.identity;
+            let Some(output) = shown.enabled(head.id).filter(|o| o.power == Power::Off) else {
+                continue;
+            };
+            let (held, rests) = (self.hold(monitor), self.kept_off.rest.hold(monitor));
+            let is_on = |output: &DesiredOutput| output.power == Power::On;
+            let goes_with_another = matches!(output.shows, Shows::Mirror(_))
+                && desired.enabled(head.id).is_some_and(is_on);
+            for end in [PowerAsk::Resume, PowerAsk::Wake] {
+                let is_over = held.waits_for(end) && !rests.waits_for(end);
+                if held.is_refused() && is_over || goes_with_another && end == PowerAsk::Wake {
+                    asks.push((monitor.clone(), end));
+                }
+            }
+        }
+        asks
+    }
+
+    /// Whether KMS refused to power `monitor` on as it was asked last.
+    pub(crate) fn is_refused(&self, monitor: &HeadIdentity) -> bool {
+        self.hold(monitor).is_refused()
+    }
+
     /// Whether `monitor` is one of `heads` that is wanted on and could not be lit ([`Self::unlit`]).
     fn is_unlit(&self, heads: &[Head], monitor: &HeadIdentity) -> bool {
         let mut heads = heads.iter().filter(|head| head.identity == *monitor);
         heads.any(|head| self.kept_off.unlit.contains(&head.id))
+    }
+
+    /// What the session asks of its monitors: `asked`, and the ways back from what ended. The
+    /// idleness ends for every monitor at once, and so does a sleep, wherever a monitor is by then:
+    /// one that waits for it would stay dark for a reason nobody undoes. Those KMS refused to let
+    /// on are left out, unless someone asks for one: they are asked again as nothing else is
+    /// (`app::always_lit`).
+    pub(crate) fn asks_of_the_session(
+        &self,
+        asked: Vec<(HeadIdentity, PowerAsk)>,
+        ended: &[PowerAsk],
+    ) -> Vec<(HeadIdentity, PowerAsk)> {
+        let ends = [PowerAsk::Resume, PowerAsk::Wake].into_iter();
+        let ends = ends.filter(|end| ended.contains(end));
+        let mut asks: Vec<_> = ends
+            .flat_map(|end| self.waiting_for(end).map(move |m| (m.clone(), end)))
+            .collect();
+        for ask in asked {
+            if !asks.contains(&ask) {
+                asks.push(ask);
+            }
+        }
+        let wanted_on = asks.iter().filter(|(_, ask)| *ask == PowerAsk::ExplicitOn);
+        let wanted_on: BTreeSet<_> = wanted_on.map(|(monitor, _)| monitor.clone()).collect();
+        asks.retain(|(monitor, ask)| {
+            !ask.is_way_back() || !self.is_refused(monitor) || wanted_on.contains(monitor)
+        });
+        asks
     }
 
     /// The monitors that are off though nothing may hold them themselves, if all of `heads` were

@@ -12,7 +12,7 @@ use koke_time::MonoTime;
 
 use super::{Budget, INPUT_HOLD, SETTLE_LIMIT};
 use crate::app::clock::pinned::Pin;
-use crate::app::power::{PowerAnswer, PowerAsk};
+use crate::app::power::PowerAsk;
 use crate::config::{CONFIG_FILE, ModContext};
 use crate::input::OutputId;
 use crate::output::configure::{HeadId, Power};
@@ -318,8 +318,11 @@ fn a_sign_that_the_sleep_is_over_lets_the_outputs_on_at_once() {
     let mut fixture = Fixture::two_outputs().expect("a fixture");
     fixture.state_mut().sleep_is_over("a test");
     assert_eq!(fixture.state_mut().take_power_requests(), [], "no sleep");
+    assert!(fixture.state_mut().take_call(), "it is used all the same");
 
     go_to_sleep(&mut fixture);
+    assert!(fixture.state_mut().resting().asleep);
+    assert!(!fixture.state_mut().take_call());
     let on = [PowerAsk::Resume, PowerAsk::ExplicitOn];
     assert_eq!(fixture.state_mut().explicit_asks(Power::On), on);
     assert_eq!(
@@ -327,40 +330,11 @@ fn a_sign_that_the_sleep_is_over_lets_the_outputs_on_at_once() {
         [PowerAsk::ExternalOff]
     );
     fixture.state_mut().sleep_is_over("a test");
+    assert!(!fixture.state_mut().resting().asleep);
     assert_eq!(fixture.state_mut().take_power_requests(), RESUMED);
     fixture.state_mut().sleep_is_over("a test");
     fixture.state_mut().resumed_from_sleep();
     assert_eq!(fixture.state_mut().take_power_requests(), [], "once");
-}
-
-/// An output the backend refused to power on after the sleep is asked on again by the next
-/// input, as after the timeout; the others are not.
-#[test]
-fn an_output_refused_after_the_sleep_is_asked_on_again() {
-    let mut fixture = Fixture::two_outputs().expect("a fixture");
-    let [first, second] = fixture.output_ids()[..] else {
-        panic!("two outputs");
-    };
-    go_to_sleep(&mut fixture);
-    let state = fixture.state_mut();
-    state.resumed_from_sleep();
-    for _ in 0..2 {
-        let asked = fixture.state_mut().take_power_requests();
-        assert!(asked.contains(&RESUMED[0]), "{asked:?}");
-        fixture.state_mut().set_output_powered(second, true);
-        fixture
-            .state_mut()
-            .power_answered(HeadId(0), PowerAnswer::Refused);
-        fixture.key_combo(&[KEY_A]);
-    }
-
-    assert_eq!(
-        fixture.state_mut().take_power_requests(),
-        [RESUMED[0], (HeadId(0), PowerAsk::Wake)]
-    );
-    fixture.state_mut().set_output_powered(first, true);
-    fixture.key_combo(&[KEY_A]);
-    assert_eq!(fixture.state_mut().take_power_requests(), [], "it is on");
 }
 
 /// An output-power client's on is taken as input is: it lets on what the sleep holds off once
@@ -448,29 +422,4 @@ fn a_head_without_an_output_is_let_on_after_the_sleep() {
     assert_eq!(fixture.state_mut().take_power_requests(), RESUMED);
     fixture.state_mut().resumed_from_sleep();
     assert_eq!(fixture.state_mut().take_power_requests(), [], "once");
-}
-
-/// A head the backend could not light after the sleep is asked on again by the next input, as one
-/// with an output is, whatever became of its output meanwhile.
-#[test]
-fn a_head_refused_after_the_sleep_is_asked_on_again_without_its_output() {
-    let mut fixture = Fixture::two_outputs().expect("a fixture");
-    let [first, second] = fixture.output_ids()[..] else {
-        panic!("two outputs");
-    };
-    go_to_sleep(&mut fixture);
-    fixture.state_mut().resumed_from_sleep();
-    fixture.state_mut().take_power_requests();
-    fixture.state_mut().set_output_powered(first, true);
-    fixture.remove_output(second);
-    fixture
-        .state_mut()
-        .power_answered(HeadId(1), PowerAnswer::Refused);
-
-    fixture.key_combo(&[KEY_A]);
-
-    assert_eq!(
-        fixture.state_mut().take_power_requests(),
-        [RESUMED[1], (HeadId(1), PowerAsk::Wake)]
-    );
 }

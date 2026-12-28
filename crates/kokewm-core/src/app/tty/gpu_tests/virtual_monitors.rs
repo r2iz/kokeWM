@@ -63,16 +63,12 @@ fn gets(
     panic!("{what}: {run} frames in a row within {MAX_ITERATIONS} iterations");
 }
 
-#[test]
-fn a_virtual_monitor_goes_on_while_another_vt_has_the_screens() {
-    let _slot = GpuSlot::acquire();
-    let mut s = Session::start(&[]);
-    s.first_frame();
-    let mut client = s.connect();
-    let toplevel = s.map_window(&mut client);
-    let window = s.app.runtime.state().windows().focus().expect("a window");
-    let on_screen = s.app.runtime.state().windows().output_of(window);
-
+/// A virtual monitor is shared, with nothing on it yet; `client` draws the window `toplevel`.
+fn share(
+    s: &mut Session,
+    client: &mut TestClient,
+    toplevel: ClientToplevel,
+) -> (CastId, FakeStream) {
     let streams = FakeCastStreams::default();
     let state = s.app.runtime.state_mut();
     state.serve_casts(Box::new(streams.clone()));
@@ -94,15 +90,21 @@ fn a_virtual_monitor_goes_on_while_another_vt_has_the_screens() {
         memory: Memory::Memfd,
     };
     stream.negotiate(format, 4);
-    gets(
-        &mut s,
-        &mut client,
-        toplevel,
-        &stream,
-        false,
-        "with nothing on it",
-    );
-    assert_eq!((virtual_outputs(&s), s.app.heads.ids().len()), (1, 1));
+    gets(s, client, toplevel, &stream, false, "with nothing on it");
+    assert_eq!((virtual_outputs(s), s.app.heads.ids().len()), (1, 1));
+    (id, stream)
+}
+
+#[test]
+fn a_virtual_monitor_goes_on_while_another_vt_has_the_screens() {
+    let _slot = GpuSlot::acquire();
+    let mut s = Session::start(&[]);
+    s.first_frame();
+    let mut client = s.connect();
+    let toplevel = s.map_window(&mut client);
+    let window = s.app.runtime.state().windows().focus().expect("a window");
+    let on_screen = s.app.runtime.state().windows().output_of(window);
+    let (id, stream) = share(&mut s, &mut client, toplevel);
 
     let state = s.app.runtime.state_mut();
     state.send_window(window, None, Some(NAME)).expect("sent");
@@ -156,4 +158,55 @@ fn a_virtual_monitor_goes_on_while_another_vt_has_the_screens() {
     assert_eq!(back, on_screen, "the window is on the screen again");
     s.settle(&mut client);
     s.end();
+}
+
+/// The one screen is off, for the idleness or a sleep, and KMS refuses to light it again at first.
+/// The virtual monitor goes on all the while, and is no screen the user sees: the other is asked
+/// again beside it.
+#[test]
+fn a_virtual_monitor_goes_on_while_the_screen_is_off() {
+    let _slot = GpuSlot::acquire();
+    for sleeps in [false, true] {
+        let mut s = Session::start(&[]);
+        s.first_frame();
+        let mut client = s.connect();
+        let toplevel = s.map_window(&mut client);
+        let window = s.app.runtime.state().windows().focus().expect("a window");
+        let (_, stream) = share(&mut s, &mut client, toplevel);
+        let state = s.app.runtime.state_mut();
+        state.send_window(window, None, Some(NAME)).expect("sent");
+        let mut goes_on = |s: &mut Session, what| {
+            let what = format!("{what}, sleeps: {sleeps}");
+            gets(s, &mut client, toplevel, &stream, true, &what);
+        };
+        goes_on(&mut s, "the window");
+        let made = s.app.runtime.state().windows().output_of(window);
+
+        if sleeps {
+            s.every_head_to_sleep();
+        } else {
+            s.app.runtime.state_mut().dpms_idle();
+            s.until_app("the screen is off", |s| s.heads_on().is_empty());
+        }
+        s.journal.take();
+        goes_on(&mut s, "in the dark");
+        assert_eq!(s.journal.take(), [], "no KMS call, sleeps: {sleeps}");
+
+        let screen = s.app.heads.ids()[0];
+        s.chain_of(screen).fail_next_resumes(u32::MAX);
+        if sleeps {
+            s.app.runtime.state_mut().resumed_from_sleep();
+        } else {
+            s.app.runtime.state_mut().user_activity();
+        }
+        s.iterate(None);
+        assert_eq!(s.heads_on(), [], "refused, sleeps: {sleeps}");
+        goes_on(&mut s, "as KMS refuses");
+        s.chain_of(screen).fail_next_resumes(0);
+        s.until_app("the screen is lit", |s| s.heads_on() == [screen]);
+        goes_on(&mut s, "beside the screen");
+        let windows = s.app.runtime.state().windows();
+        assert_eq!(windows.output_of(window), made, "sleeps: {sleeps}");
+        s.end();
+    }
 }

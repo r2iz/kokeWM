@@ -56,6 +56,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         if !active {
             return;
         }
+        if freed {
+            self.retry.anew();
+        }
         // The leases a pause ended freed their CRTCs with the activation.
         if self.reload_waits_for_lease && (freed || self.kms.leased_crtcs().is_empty()) {
             self.reload_outputs();

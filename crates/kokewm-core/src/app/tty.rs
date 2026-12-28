@@ -84,7 +84,7 @@ mod wake;
 mod gpu_tests;
 
 #[cfg(test)]
-pub(in crate::app) use changes::refused_kept_off;
+pub(in crate::app) use changes::{all_outputs, refused_but_needed, refused_kept_off};
 
 use std::collections::BTreeSet;
 use std::io::{self, Write as _};
@@ -116,7 +116,7 @@ use smithay::reexports::wayland_server::Display;
 
 use super::State;
 use super::actions::Launcher;
-use super::always_lit::LidAndLight;
+use super::always_lit::{LidAndLight, Retry};
 use super::capture::redacted::DrawnAs;
 use super::cli::{BackendConfig, LaunchConfig, ValidationMode};
 use super::clock::MonotonicClock;
@@ -250,6 +250,10 @@ pub(crate) struct TtyApp<C: ScanoutChain, K: KmsSession + ConnectorColors, V: Vt
     shown: DesiredOutputs,
     last_lit: LastLit,
     light: LidAndLight,
+    /// When the heads KMS refused are asked again (`app::always_lit`).
+    retry: Retry,
+    /// Wakes the loop once that is due.
+    light_timer: DeadlineTimer<Self>,
     /// The retries of a configuration that left heads off for now (`fd_retry`).
     fd_retry: FdRetry,
     /// Wakes the loop when that configuration is tried again.
@@ -532,6 +536,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             shown: DesiredOutputs::default(),
             last_lit: LastLit::default(),
             light: LidAndLight::default(),
+            retry: Retry::default(),
+            light_timer: DeadlineTimer::new(handle.clone(), Self::on_light_timer),
             fd_retry: FdRetry::default(),
             fd_retry_timer: DeadlineTimer::new(handle.clone(), Self::on_fd_retry_timer),
             make_chain: chains,
@@ -619,6 +625,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// was.
     fn configure_wanted(&mut self, desired: DesiredOutputs) -> Option<String> {
         let mut left_off = self.configure_what_lights(desired);
+        if !left_off.refused.is_empty() {
+            self.retry.refused(self.runtime.now());
+        }
         left_off.not_yet.extend(self.light_the_last_head(&left_off));
         self.follow_fd_refusals(&left_off.not_yet);
         left_off.last_refusal
@@ -1133,8 +1142,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             self.carry_out(head, driven);
         }
         self.fd_retry.resumed(self.runtime.now());
+        self.retry.anew();
         self.reapply_desired();
-        self.light.look_again();
         self.arm_fd_retry();
         self.follow_sdr_fallbacks();
         // The connectors may have changed while another VT was shown.
@@ -1876,6 +1885,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         // m6-plan 4.13), each answer followed by the heads it changed.
         crate::app::shell::heads::served::serve(self);
         self.follow_sdr_fallbacks();
+        // What was asked by now goes ahead of what is tried without anyone asking: that may make the
+        // output anew it was asked of.
+        self.carry_out_power();
         self.follow_lid();
         self.tell_no_desktop();
         self.follow_auto_hdr();

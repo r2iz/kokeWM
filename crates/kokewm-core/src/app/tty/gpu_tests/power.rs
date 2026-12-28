@@ -396,10 +396,10 @@ fn the_dpms_timeout_powers_the_head_off_and_input_powers_it_on() {
 }
 
 /// J-4017 (a), CP-M6-3 G1-1: KMS refusing the power on of the input's wake leaves the head
-/// the input's to wake (held off for the idleness, not as if from outside): the next input
-/// asks it again and it comes on. So does one whose explicit on KMS refused, as no other head
-/// shows the desktop (ADR-049 decision 10: each is tried once more at once). A head asked off
-/// from outside stays off through input.
+/// the input's to wake (held off for the idleness, not as if from outside): it is asked again a
+/// second later (ADR-049 decision 10), and the next input's then. So is one whose explicit on KMS
+/// refused, as no other head shows the desktop. A head asked off from outside stays off through
+/// input.
 #[test]
 fn a_wake_kms_refused_is_asked_again_by_the_next_input() {
     let _slot = GpuSlot::acquire();
@@ -421,7 +421,7 @@ fn a_wake_kms_refused_is_asked_again_by_the_next_input() {
         let resumes = entries.iter().filter(|e| **e == TtyEntry::ChainResume);
         resumes.count()
     };
-    s.chain().fail_next_resumes(2);
+    s.chain().fail_next_resumes(1);
     s.journal.take();
 
     motion(&mut s);
@@ -430,7 +430,7 @@ fn a_wake_kms_refused_is_asked_again_by_the_next_input() {
         s.iterate(None);
     }
     assert!(!s.app.head_on(DP2), "KMS refused the power on");
-    assert_eq!(tries(&s), 2, "the wake's, and once more for the desktop");
+    assert_eq!(tries(&s), 1, "it is left alone for a second");
     assert_eq!(s.lit_and_powered(), (false, false));
     let queued = s.queued();
     motion(&mut s);
@@ -448,7 +448,7 @@ fn a_wake_kms_refused_is_asked_again_by_the_next_input() {
         s.iterate(None);
     }
     assert!(!s.app.head_on(DP2), "input leaves the outside's off");
-    s.chain().fail_next_resumes(2);
+    s.chain().fail_next_resumes(1);
     s.journal.take();
     let refused = ipc::answer(
         &mut s.app,
@@ -462,13 +462,57 @@ fn a_wake_kms_refused_is_asked_again_by_the_next_input() {
         s.iterate(None);
     }
     assert!(!s.app.head_on(DP2), "KMS refused the explicit on");
-    assert_eq!(tries(&s), 2, "it is not asked time and again");
-    motion(&mut s);
-    s.until_app("the next input turns it on", |s| s.app.head_on(DP2));
+    assert_eq!(tries(&s), 1, "it is not asked time and again");
+    s.until_app("it is on a second later", |s| s.app.head_on(DP2));
     assert_eq!(
         s.shown_and_wanted_power(),
         (Some(Power::On), Some(Power::On))
     );
+    s.end();
+}
+
+/// KMS refuses the explicit on and what is tried for it, up to the third time. A mouse that moves on
+/// has the head on, though it moves again before a second passed.
+#[test]
+fn a_mouse_that_moves_on_wakes_a_head_kms_refused() {
+    let _slot = GpuSlot::acquire();
+    let mut s = Session::start(&[]);
+    s.first_frame();
+    s.power_all(false);
+    s.until_app("kokectl turns the head off", |s| {
+        s.lit_and_powered() == (false, false)
+    });
+    s.chain().fail_next_resumes(3);
+    let on = Request::OutputPower {
+        output: OutputSelector::All,
+        on: true,
+    };
+    let refused = ipc::answer(&mut s.app, on);
+    assert!(matches!(refused, Response::Error { .. }), "{refused:?}");
+    s.iterate(None);
+    s.until_app("the head is on", |s| {
+        s.app.runtime.state_mut().user_activity();
+        s.app.head_on(DP2)
+    });
+    s.end();
+}
+
+/// One movement of the mouse just after KMS refused the wake is enough: nobody has to move it again
+/// once KMS may be asked.
+#[test]
+fn an_input_just_after_a_refusal_counts_a_second_later() {
+    let _slot = GpuSlot::acquire();
+    let mut s = Session::start(&[]);
+    s.first_frame();
+    s.app.runtime.state_mut().dpms_idle();
+    s.until_app("the head is off", |s| s.lit_and_powered() == (false, false));
+    s.chain().fail_next_resumes(2);
+    s.app.runtime.state_mut().user_activity();
+    s.run_for(Duration::from_millis(100));
+    s.app.runtime.state_mut().user_activity();
+    s.run_for(Duration::from_millis(100));
+    assert!(!s.app.head_on(DP2));
+    s.until_app("the head is on", |s| s.app.head_on(DP2));
     s.end();
 }
 

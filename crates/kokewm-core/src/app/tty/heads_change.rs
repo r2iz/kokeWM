@@ -138,6 +138,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let Some(cause) = first_failure(refused, &unfinished) else {
             self.wishes = candidate.wishes;
             self.desired = candidate.desired;
+            self.retry.anew();
             if relayout {
                 self.lay_out_heads();
             }

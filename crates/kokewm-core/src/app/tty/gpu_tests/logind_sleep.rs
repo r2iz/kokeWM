@@ -21,11 +21,10 @@ use tracing::Level;
 
 use super::output_change::{DESK, DP2, DP4, mode, on};
 use super::{LIMITS, Session, one_line};
-use crate::app::PowerAsk;
 use crate::app::ipc::answer;
 use crate::app::tty::power::HeadPower;
 use crate::backend::tty::lease::LeaseKms as _;
-use crate::output::configure::{HeadId, Mode, Shows};
+use crate::output::configure::{HeadId, Mode, Power, Shows};
 use crate::testkit::client::{ClientLease, LeaseAnswer, TestClient};
 use crate::testkit::fake_color_kms::dp2;
 use crate::testkit::log_capture::capture;
@@ -89,11 +88,10 @@ impl Session {
     fn until_both_are_lit(&mut self, what: &str) {
         self.until_app(what, |s| s.heads_on() == [DP2, DP4]);
         self.until_no_flip_pending(what);
-        assert_eq!(
-            self.app.wishes.waiting_for(PowerAsk::Resume).count(),
-            0,
-            "{what}"
-        );
+        let heads = self.app.configured.heads();
+        let desired = self.app.wishes.desired(heads);
+        let mut wanted = heads.iter().filter_map(|head| desired.enabled(head.id));
+        assert!(wanted.all(|output| output.power == Power::On), "{what}");
     }
 
     fn dp4_mirrors(&mut self, source: Option<&str>) {

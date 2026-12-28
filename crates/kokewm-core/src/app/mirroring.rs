@@ -19,6 +19,8 @@ mod tests;
 
 use std::rc::Rc;
 
+use koke_geom::OutputFrame;
+
 use crate::app::capture::Badge;
 use crate::output::configure::HeadId;
 
@@ -68,15 +70,16 @@ pub(crate) struct Mirror<S, I> {
     pictured: Pictured,
 }
 
-/// Which of a mirror's frames show its source's image: the others are black.
+/// The frame its source was shown in as the image was made of it that is in a mirror's frame: none in
+/// a black one.
 #[derive(Copy, Clone, Debug, Default)]
 struct Pictured {
-    /// The one drawn last.
-    drawn: bool,
-    /// The one that waits for its flip.
-    queued: Option<bool>,
-    /// The one on the screen; not while that is dark.
-    shown: bool,
+    /// In the one drawn last.
+    drawn: Option<OutputFrame>,
+    /// In the one that waits for its flip, if one does.
+    queued: Option<Option<OutputFrame>>,
+    /// In the one on the screen; none while that is dark.
+    shown: Option<OutputFrame>,
 }
 
 impl<S: HidesDesktop, I: HidesDesktop> Mirror<S, I> {
@@ -133,8 +136,9 @@ impl<S: HidesDesktop, I: HidesDesktop> Mirror<S, I> {
             .filter(|image| !self.stale && (!locked || image.hides_desktop()))
     }
 
-    /// Its frame was drawn in `around`, with its image if `pictured`.
-    pub(crate) fn drew(&mut self, around: Around, pictured: bool) {
+    /// Its frame was drawn in `around`, with its image if that is `pictured`: as its source was shown
+    /// in that frame.
+    pub(crate) fn drew(&mut self, around: Around, pictured: Option<OutputFrame>) {
         self.drawn = Some(around);
         self.pictured.drawn = pictured;
     }
@@ -142,7 +146,7 @@ impl<S: HidesDesktop, I: HidesDesktop> Mirror<S, I> {
     /// A frame waits for its flip: the one drawn last, or one `of_a_switch` of the color, whose
     /// first ones are black.
     pub(crate) fn queued(&mut self, of_a_switch: bool) {
-        self.pictured.queued = Some(self.pictured.drawn && !of_a_switch);
+        self.pictured.queued = Some(self.pictured.drawn.filter(|_| !of_a_switch));
     }
 
     /// The frame that waited is on the screen.
@@ -154,12 +158,12 @@ impl<S: HidesDesktop, I: HidesDesktop> Mirror<S, I> {
 
     /// A frame, as [`Self::queued`] says, is what the screen shows already.
     pub(crate) fn unchanged(&mut self, of_a_switch: bool) {
-        self.pictured.shown = self.pictured.drawn && !of_a_switch;
+        self.pictured.shown = self.pictured.drawn.filter(|_| !of_a_switch);
     }
 
-    /// Whether the image of its source is on the screen, not only composed: until then there is
-    /// nothing there for anyone to touch.
-    pub(crate) fn is_pictured(&self) -> bool {
+    /// The frame its source was shown in as the image was made of it that is on the screen, not only
+    /// composed. Unless it is shown so still, there is nothing there for anyone to touch.
+    pub(crate) fn pictured(&self) -> Option<OutputFrame> {
         self.pictured.shown
     }
 

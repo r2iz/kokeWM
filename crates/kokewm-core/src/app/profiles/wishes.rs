@@ -13,10 +13,13 @@
 
 #[cfg(test)]
 mod mirror_tests;
+mod resort;
+mod rest;
 mod sight;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use resort::Resort;
 pub(crate) use sight::Sight;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,6 +74,10 @@ pub(crate) struct KeptOff {
     covers_panels: bool,
     /// Whoever put off all that showed the desktop, if nobody asked otherwise since.
     put_off: Option<sight::PutOff>,
+    /// The session's own reasons, as long as they last.
+    rest: rest::Rest,
+    /// The others are for the one that is lit alone.
+    resort: Option<Resort>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -121,7 +128,7 @@ impl OutputWishes {
     /// The heads of `heads` that are off only for the closed lid.
     pub(crate) fn covered(&self, heads: &[Head]) -> BTreeSet<HeadId> {
         let covered = self.without_panels(heads, &self.overrides());
-        let Some(covered) = covered else {
+        let Some(covered) = covered.filter(|_| self.kept_off.resort.is_none()) else {
             return BTreeSet::new();
         };
         let open = resolve(heads, &self.saved, &self.overrides());
@@ -133,8 +140,8 @@ impl OutputWishes {
 
     /// What is wanted of `heads` with the laptop's panels off for its closed lid; `None` with
     /// the lid open, and if no other head would show the desktop then. One the user or a
-    /// program put off does not, unless all were put off at once; one that is off for the
-    /// idleness or a sleep does, for that ends by itself, if KMS did not refuse to end it.
+    /// program put off does not, unless it was put off at once with all others; one that is off
+    /// for the idleness or a sleep does, for that ends by itself, if KMS did not refuse to end it.
     fn without_panels(&self, heads: &[Head], overrides: &Overrides) -> Option<DesiredOutputs> {
         if !self.kept_off.covers_panels {
             return None;
@@ -144,8 +151,10 @@ impl OutputWishes {
             let held = self.hold(monitor);
             !held.is_held() || held.ends_by_itself()
         };
-        let shows_desktop = (self.desktops(heads, &desired).iter()).any(is_on_or_will_be);
-        (shows_desktop || self.put_off_with_all(heads).is_some()).then_some(desired)
+        let desktops = self.desktops(heads, &desired);
+        let is_all_off = self.put_off_with_all(heads).is_some();
+        let shows_desktop = |monitor| is_all_off || is_on_or_will_be(monitor);
+        desktops.iter().any(shows_desktop).then_some(desired)
     }
 
     /// What is wanted of `heads` but for the panels a closed lid covers, whatever is left then.
@@ -175,7 +184,7 @@ impl OutputWishes {
     /// What the app wants of `heads` ([`resolve`]): those of the monitors a reason holds off, or
     /// that all were put off with, [`Power::Off`]; a head that mirrors another one is powered as
     /// that one is, and one that is black without it is off while every head that shows the
-    /// desktop is.
+    /// desktop is. None but one is driven if that is the last resort ([`Resort`]).
     pub(crate) fn desired(&self, heads: &[Head]) -> DesiredOutputs {
         let mut overrides = self.overrides();
         for id in self.automatic.keys() {
@@ -190,7 +199,8 @@ impl OutputWishes {
             }
         }
         let mut desired = self
-            .without_panels(heads, &overrides)
+            .alone(heads, &overrides)
+            .or_else(|| self.without_panels(heads, &overrides))
             .unwrap_or_else(|| resolve(heads, &self.saved, &overrides));
         let off_with_all = self.put_off_with_all(heads);
         for head in heads {
@@ -265,7 +275,7 @@ impl OutputWishes {
         let wish = source.map_or(MirrorWish::Off, |source| {
             MirrorWish::Of(HeadMatch::alone(source, connected, None))
         });
-        let mut mirrored = self.clone();
+        let mut mirrored = self.without_resort();
         mirrored.runtime.set_mirror(identity.clone(), wish);
         mirrored
     }
@@ -317,10 +327,17 @@ impl OutputWishes {
         }
     }
 
+    /// These wishes without a last resort: what someone asks is tried with all that is wanted.
+    pub(crate) fn without_resort(&self) -> Self {
+        let mut wishes = self.clone();
+        wishes.forget_resort();
+        wishes
+    }
+
     /// These wishes with the runtime change of what `settings` sets of the monitor of
     /// `identity` (the rest of an earlier change of it kept).
     pub(crate) fn changed(&self, identity: &HeadIdentity, settings: OutputSettings) -> Self {
-        let mut changed = self.clone();
+        let mut changed = self.without_resort();
         changed.runtime.change(identity, settings);
         if settings.hdr.is_some() {
             changed.automatic.remove(identity);
@@ -333,7 +350,7 @@ impl OutputWishes {
     /// earlier one, field by field. One candidate over several heads (m6-plan 3.18), which
     /// becomes what is wanted only once taken.
     pub(crate) fn changed_many(&self, changes: &[(HeadIdentity, OutputSettings)]) -> Self {
-        let mut changed = self.clone();
+        let mut changed = self.without_resort();
         for (identity, settings) in changes {
             changed.runtime.change(identity, *settings);
             if settings.hdr.is_some() {
@@ -367,7 +384,7 @@ impl OutputWishes {
                 continue;
             };
             let mirrors = heads.iter().filter(|head| {
-                let shows = shown.get(head.id).map(|output| output.shows);
+                let shows = shown.enabled(head.id).map(|output| output.shows);
                 ask.power() == Power::On && shows == Some(Shows::Mirror(source.id))
             });
             let ask = match *ask {
@@ -401,19 +418,22 @@ impl OutputWishes {
     /// The monitors `way_back` lets on ([`PowerAsk::is_way_back`]), wherever they are now: on the
     /// connector they were on, on another, or on none. The sleep and the idleness end for all of
     /// them at once.
-    pub(crate) fn waiting_for(&self, way_back: PowerAsk) -> impl Iterator<Item = &HeadIdentity> {
+    fn waiting_for(&self, way_back: PowerAsk) -> impl Iterator<Item = &HeadIdentity> {
         (self.kept_off.holds.iter())
             .filter(move |(_, held)| held.waits_for(way_back))
             .map(|(identity, _)| identity)
     }
 
+    /// Why the monitor of `identity` is off: its own reasons, and what lasts.
     fn hold(&self, identity: &HeadIdentity) -> PowerHold {
         let held = self.kept_off.holds.get(identity);
-        held.copied().unwrap_or_default()
+        let held = held.copied().unwrap_or_default();
+        held.and(self.kept_off.rest.hold(identity))
     }
 
     fn with_hold(&self, identity: &HeadIdentity, held: PowerHold) -> Self {
         let mut powered = self.clone();
+        powered.kept_off.rest.follow(identity, held);
         if held.is_held() {
             powered.kept_off.holds.insert(identity.clone(), held);
         } else {
@@ -440,6 +460,7 @@ impl OutputWishes {
             }
             held.is_held()
         });
+        followed.kept_off.rest.retain(is_there);
         for head in connected {
             let to = &head.identity;
             if let Some(from) = left_behind(to, connected, self.runtime.monitors()) {
@@ -547,6 +568,34 @@ impl OutputWishes {
         self.session.change(identity, settings);
     }
 
+    /// These wishes after the backend refused to power `head`, which shows `shown`, for the power
+    /// asks `asked` of the wishes before, if any ([`Self::kept_power`], by the last on asked of its
+    /// monitor). Nothing a head wishes itself was refused if it follows the power of others: a
+    /// mirror, and one that is black, unless it was asked by its name (ADR-041).
+    pub(crate) fn power_refused(
+        &self,
+        head: &HeadIdentity,
+        shown: &DesiredOutput,
+        asked: Option<(&Self, &[(HeadIdentity, PowerAsk)])>,
+    ) -> Self {
+        let (before, asks) = asked.unwrap_or((self, &[]));
+        let mut asks = asks
+            .iter()
+            .filter(|(monitor, _)| monitor == head)
+            .peekable();
+        let follows_others = match shown.shows {
+            Shows::Desktop => false,
+            Shows::Mirror(_) => true,
+            Shows::Black => asks.peek().is_none(),
+        };
+        if follows_others {
+            return self.clone();
+        }
+        let mut ons = asks.filter(|(_, ask)| ask.power() == Power::On);
+        let last_on = ons.next_back().map(|&(_, ask)| (ask, before));
+        self.kept_power(head, shown.power, last_on)
+    }
+
     /// These wishes with the profiles `outputs.toml` holds now, every change kept. `None`
     /// without a directory or without the file (the wishes then stay as they are).
     pub(crate) fn reloaded(&self) -> Result<Option<Self>, ProfilesError> {
@@ -554,10 +603,11 @@ impl OutputWishes {
             return Ok(None);
         };
         Ok(file::load(dir)?.map(|saved| {
-            let mut next = Self {
-                saved,
-                ..self.clone()
-            };
+            let mut next = self.clone();
+            if saved != self.saved {
+                next.forget_resort();
+            }
+            next.saved = saved;
             next.automatic = self
                 .automatic
                 .iter()

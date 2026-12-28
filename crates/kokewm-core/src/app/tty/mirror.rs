@@ -115,7 +115,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let mirror = h.mirror.as_mut()?;
         let fits = |image: &&MirrorImage| image.is_for(target);
         if draws {
-            let pictured = mirror.image(around.locked).filter(fits).is_some();
+            let image = mirror.image(around.locked).filter(fits);
+            let pictured = image.map(MirrorImage::source);
             mirror.drew(around, pictured);
         }
         let image = mirror.image(around.locked).filter(fits);
@@ -238,14 +239,14 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 continue;
             };
             let shown = mirror.source();
-            let lit = mirror.is_pictured();
+            let pictured = mirror.pictured();
             let behind = mirror.is_behind(around);
             let source = mirror.ask_source(|image| image.is_for(target));
             let view = (shown.and_then(|head| self.heads.get(head))).map(|h| MirrorView {
                 connector,
                 source: h.id,
                 frame,
-                lit,
+                pictured,
             });
             self.runtime.state_mut().mirror_shows(id, view);
             if behind {
@@ -320,6 +321,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     pub(super) fn want_what_else_is_lit(&mut self) {
         if let Err(e) = self.want(self.wishes.clone()) {
             tracing::warn!(%e, "the outputs beside one that cannot be lit stay as they are");
+            self.retry.refused(self.runtime.now());
             self.desired = self.wanted(&self.wishes, &self.shown);
             self.follow_heads_left_off(&e);
         }

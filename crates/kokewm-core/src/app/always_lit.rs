@@ -4,25 +4,33 @@
 //! none does. It is the only place that decides so. What it looks at and lights is a [`Desk`]: the
 //! TTY's heads, or a test's.
 //!
-//! In this order, until one shows it: a panel that a closed lid covered for the head that did; a
-//! head KMS refused, as far as it goes; a head that is off, the laptop's panel first. One that is
-//! off for the idleness or a sleep will show it once that ends, which will do but for a lid that
-//! was just opened.
+//! In this order, until one shows it: a panel that a closed lid covered for the head that did; what
+//! is wanted of the heads and not shown, as far as KMS goes; a head that is off, the laptop's panel
+//! first. One that is off for the idleness or a sleep will show it once that ends, which will do
+//! but for a lid that was just opened.
+//!
+//! The dark that is left is a state of its own, whatever led to it. The heads KMS refused are asked
+//! again as [`Retry`] has it. If it refuses them again, one of them is lit alone, in any mode it
+//! takes ([`OutputWishes::resorts`]). That one stays so until something changes that KMS may go by:
+//! then all are tried as they are wanted, and it only if the desk is dark so.
 
 use std::collections::BTreeSet;
-use std::time::Duration;
 
 use koke_time::MonoTime;
 
-use crate::app::profiles::{KeptOff, OutputWishes, Sight};
-use crate::output::configure::{DesiredOutputs, Head, HeadIdentity};
+use crate::app::power::PowerAsk;
+use crate::app::profiles::{KeptOff, OutputWishes, Resort, Sight};
+use crate::output::configure::{DesiredOutputs, Head, HeadId, HeadIdentity};
 
 #[cfg(test)]
 pub(crate) mod desk;
+mod retry;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 pub(crate) mod walk;
+
+pub(crate) use retry::Retry;
 
 /// The heads, what is wanted of them, and the ways to light one.
 pub(crate) trait Desk {
@@ -34,15 +42,24 @@ pub(crate) trait Desk {
     /// What the app wants of the heads.
     fn desired(&self) -> &DesiredOutputs;
     fn shown(&self) -> &DesiredOutputs;
-    /// Configures the heads if something else is wanted of them by now: for a panel the lid covers
-    /// or not, a head that could not be lit, or as `they_may_be_on` again that were all put off.
-    /// Whether it did.
-    fn configure_what_is_wanted_now(&mut self, they_may_be_on: bool) -> bool;
-    /// Lights the heads KMS refused as they are wanted, or one of them in another way
+    /// When the heads KMS refused are asked again. Whatever has it refuse one says so there.
+    fn retry(&mut self) -> &mut Retry;
+    /// What the wishes ask of the heads by now.
+    fn wanted_now(&mut self) -> DesiredOutputs;
+    /// Wants what the wishes ask by now, and configures the heads for it. One that KMS refuses
+    /// stays off, or is lit in another way if none shows the desktop
     /// ([`OutputWishes::may_be_lit_otherwise`]).
-    fn light_refused(&mut self);
-    /// Asks `monitor` on (`PowerAsk::AlwaysLit`).
-    fn let_on(&mut self, monitor: &HeadIdentity);
+    fn want_connected(&mut self);
+    /// Wants what the wishes ask by now, and configures the heads for it but for those KMS refused
+    /// before. If it refuses another one, all stay as they are.
+    fn want_what_else_is_lit(&mut self);
+    /// Wants `wishes`, and configures the heads for them, `lit` though KMS refused it before. If
+    /// it refuses one, all stay as they are.
+    fn want_alone(&mut self, wishes: OutputWishes, lit: HeadId);
+    /// Asks monitors on.
+    fn ask_on(&mut self, asks: &[(HeadIdentity, PowerAsk)]);
+    /// Whether the heads that are not lit are tried again anyway, as what kept them off passes.
+    fn tries_by_itself(&self) -> bool;
 }
 
 /// The lid as the backend sees it, and what the configuration has it do.
@@ -55,22 +72,18 @@ pub(crate) struct Lid {
     pub(crate) covers: bool,
 }
 
-/// How long an input leaves alone the heads KMS did not light at the last one: each look at them
-/// may ask it again, and inputs come by the thousand.
-const BETWEEN_INPUTS: Duration = Duration::from_secs(1);
+/// How many last resorts are tried in one iteration of the loop: each may be a modeset, and a
+/// monitor may offer dozens of modes.
+const RESORTS_AT_ONCE: usize = 6;
 
 /// The lid and the heads as they were followed last.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct LidAndLight {
     closed: bool,
-    /// It covered panels that would be on otherwise.
-    hid_panels: bool,
     followed: Option<Followed>,
-    /// When an input last had it look again, if nothing shows the desktop since.
-    looked_at_input: Option<MonoTime>,
 }
 
-/// All there is to decide by, but for the heads that are connected ([`LidAndLight::look_again`]).
+/// All there is to decide by, but for what [`Retry`] is told.
 #[derive(Clone, Debug, PartialEq)]
 struct Followed {
     desired: DesiredOutputs,
@@ -79,45 +92,46 @@ struct Followed {
 }
 
 impl LidAndLight {
-    /// Other heads are connected, or KMS may take now what it refused before: the session is back,
-    /// or the end of a sleep asked heads on.
-    pub(crate) fn look_again(&mut self) {
-        self.followed = None;
-    }
-
-    /// An input asked heads on at `now`: [`Self::look_again`], unless one did just before.
-    pub(crate) fn look_again_at_input(&mut self, now: MonoTime) {
-        let looked = self.looked_at_input;
-        if looked.is_none_or(|at| now.saturating_duration_since(at) >= BETWEEN_INPUTS) {
-            self.looked_at_input = Some(now);
-            self.look_again();
-        }
-    }
-
-    /// `desk` follows `lid`, and has a head show the desktop. Whether the lid was opened over a
-    /// panel it covered: the user is there.
-    pub(crate) fn follow(&mut self, desk: &mut impl Desk, lid: Lid) -> bool {
+    /// `desk` follows `lid` at `now`, and has a head show the desktop. Whether the lid was opened
+    /// over a panel it covered: the user is there.
+    pub(crate) fn follow(&mut self, desk: &mut impl Desk, lid: Lid, now: MonoTime) -> bool {
         let opened = std::mem::replace(&mut self.closed, lid.closed) && lid.open && lid.covers;
+        let uncovers = opened && !desk.wishes().covered(desk.heads()).is_empty();
         let covers = lid.covers && lid.closed;
         if desk.wishes_mut().cover_panels(covers) {
             tracing::info!(covers, "the lid covers the laptop's panel");
+            desk.retry().anew();
         }
-        if !opened && self.is_as_followed(desk) {
+        if std::mem::take(&mut desk.retry().is_called) && !desk.retry().is_owed && waits(desk) {
+            desk.retry().is_owed = true;
+            desk.retry().tried.clear();
+        }
+        let retry = desk.retry();
+        let (is_new, may_ask) = (std::mem::take(&mut retry.is_new), retry.may_ask(now));
+        if !opened && !is_new && !(retry.is_owed && may_ask) && self.is_as_followed(desk) {
             return false;
         }
         let they_may_be_on = opened && desk.wishes_mut().forget_put_off();
-        configure(desk, they_may_be_on);
-        light_one(desk, opened);
-        if desk.wishes().sight(desk.heads(), desk.shown()) == Sight::Shown {
-            self.looked_at_input = None;
+        let sight = desk.wishes().sight(desk.heads(), desk.shown());
+        let tries_anew = is_new || sight == Sight::Dark && may_ask;
+        let resort = tries_anew.then(|| desk.wishes_mut().forget_resort());
+        let resort = resort.flatten();
+        if resort.is_some() {
+            desk.want_connected();
         }
+        configure(desk, they_may_be_on);
+        let mut light = Light {
+            desk,
+            at_once: opened,
+            asks_at: may_ask.then_some(now),
+        };
+        light.follow(resort, sight == Sight::Shown);
         self.followed = Some(Followed {
             desired: desk.desired().clone(),
             shown: desk.shown().clone(),
             kept_off: desk.wishes().kept_off().clone(),
         });
-        let hides = !desk.wishes().covered(desk.heads()).is_empty();
-        std::mem::replace(&mut self.hid_panels, hides) && opened
+        uncovers
     }
 
     /// Whether nothing changed that the light depends on. Asked in each iteration of the loop: it
@@ -131,52 +145,155 @@ impl LidAndLight {
     }
 }
 
-/// Lights a head of `desk` if none shows the desktop, `at_once` or once the idleness or the sleep
-/// ends. A refused one may be off once KMS drives it, and one that is off may be refused: they are
-/// tried until nothing comes of it.
-fn light_one(desk: &mut impl Desk, at_once: bool) {
-    for _ in 0..=desk.heads().len() {
-        if shows(desk, at_once) {
-            return;
+/// Whether an input is to have the heads KMS refused asked again.
+fn waits(desk: &impl Desk) -> bool {
+    let sight = desk.wishes().sight(desk.heads(), desk.shown());
+    sight == Sight::Dark || !refused_ways_back(desk).is_empty()
+}
+
+fn refused_ways_back(desk: &impl Desk) -> Vec<(HeadIdentity, PowerAsk)> {
+    (desk.wishes()).refused_ways_back(desk.heads(), desk.desired(), desk.shown())
+}
+
+/// One look at what a desk shows, and at what KMS refused it.
+struct Light<'a, D> {
+    desk: &'a mut D,
+    /// A head is to show the desktop now, not only once the idleness or the sleep ends.
+    at_once: bool,
+    /// When that is, if the heads KMS refused may be asked again by then.
+    asks_at: Option<MonoTime>,
+}
+
+impl<D: Desk> Light<'_, D> {
+    /// Lets on again what KMS refused to, and lights a head if none shows the desktop. `resort`
+    /// was the last until now, and may have been lit so.
+    fn follow(&mut self, resort: Option<Resort>, was_lit: bool) {
+        let was_refused = self.desk.retry().refused_at.is_some();
+        if self.asks_at.is_some() {
+            self.desk.retry().is_owed = false;
+            let ways_back = refused_ways_back(self.desk);
+            if !ways_back.is_empty() {
+                self.desk.ask_on(&ways_back);
+                configure(self.desk, false);
+            }
         }
-        let before = (desk.shown().clone(), desk.wishes().kept_off().clone());
-        light_refused(desk);
-        for monitor in desk.wishes().may_be_let_on(desk.heads(), desk.shown()) {
-            if shows(desk, at_once) {
+        self.light_as_wanted();
+        let went_dark = resort.is_some() && was_lit && self.sight() != Sight::Shown;
+        if (went_dark || !self.is_there()) && !self.desk.tries_by_itself() {
+            self.light_alone(was_refused, resort);
+        }
+        if self.is_there() {
+            self.desk.retry().tried.clear();
+        }
+    }
+
+    fn sight(&self) -> Sight {
+        (self.desk.wishes()).sight(self.desk.heads(), self.desk.shown())
+    }
+
+    /// Whether the desktop is there to see, or will be in time.
+    fn is_there(&self) -> bool {
+        match self.sight() {
+            Sight::Shown => true,
+            Sight::Returns => !self.at_once,
+            Sight::Dark => false,
+        }
+    }
+
+    /// Lights a head as it is wanted. A refused one may be off once KMS drives it, and one that is
+    /// off may be refused: they are tried until nothing comes of it, each let on once.
+    fn light_as_wanted(&mut self) {
+        let mut asked = BTreeSet::new();
+        for _ in 0..=self.desk.heads().len() {
+            if self.is_there() {
                 return;
             }
-            desk.let_on(&monitor);
+            let desk = &mut *self.desk;
+            let before = (desk.shown().clone(), desk.wishes().kept_off().clone());
+            if self.asks_at.is_some() && !desk.tries_by_itself() && lacks_a_desktop(desk) {
+                desk.want_connected();
+                configure(desk, false);
+            }
+            for monitor in (self.desk.wishes()).may_be_let_on(self.desk.heads(), self.desk.shown())
+            {
+                if self.is_there() {
+                    return;
+                }
+                let waits = self.asks_at.is_none() && self.desk.wishes().is_refused(&monitor);
+                if !waits && asked.insert(monitor.clone()) {
+                    self.desk.ask_on(&[(monitor, PowerAsk::AlwaysLit)]);
+                    configure(self.desk, false);
+                }
+            }
+            if (self.desk.shown(), self.desk.wishes().kept_off()) == (&before.0, &before.1) {
+                return;
+            }
+        }
+    }
+
+    /// Lights one of the heads alone, as none can be lit as wanted: the one of `resort`, or once
+    /// KMS refused them before (`was_refused`), for what passes is over by the next time.
+    fn light_alone(&mut self, was_refused: bool, resort: Option<Resort>) {
+        // Only what was lit until now is to be on then.
+        let rests = self.is_there();
+        let desk = &mut *self.desk;
+        let unlit = (desk.wishes()).unlit(desk.heads(), desk.desired(), desk.shown());
+        let mut resorts = desk.wishes().resorts(desk.heads(), &unlit);
+        let is_first_try = !was_refused && !resorts.is_empty();
+        let Some(now) = self.asks_at else {
+            desk.retry().is_owed |= !resorts.is_empty();
+            return;
+        };
+        resorts.retain(|resort| !desk.retry().tried.contains(resort));
+        resorts.sort_by_key(|way| resort.as_ref() != Some(way));
+        let at_once = if was_refused && !rests {
+            RESORTS_AT_ONCE
+        } else {
+            usize::from(resort.is_some() && resorts.first() == resort.as_ref())
+        };
+        let before = desk.wishes().clone();
+        let later = resorts.split_off(at_once.min(resorts.len()));
+        for resort in resorts {
+            let desk = &mut *self.desk;
+            let mut heads = desk.heads().iter();
+            let Some(lit) = heads.find(|head| head.identity == resort.monitor) else {
+                continue;
+            };
+            let lit = lit.id;
+            desk.retry().tried.push(resort.clone());
+            desk.want_alone(before.lit_alone(resort.clone()), lit);
+            configure(desk, false);
+            if self.sight() == Sight::Shown {
+                let connector = &resort.monitor.connector;
+                let mode = resort.mode;
+                tracing::warn!(%connector, ?mode, "no output can be lit as wanted: this one is lit alone");
+                return;
+            }
+        }
+        let desk = &mut *self.desk;
+        if desk.wishes_mut().forget_resort().is_some() {
+            *desk.wishes_mut() = before;
+            desk.want_connected();
             configure(desk, false);
         }
-        if (desk.shown(), desk.wishes().kept_off()) == (&before.0, &before.1) {
-            return;
-        }
+        desk.retry().refused(now);
+        desk.retry().is_owed = !rests && (is_first_try || !later.is_empty());
     }
 }
 
-/// Has KMS light a head it refused in another way, if none shows the desktop or will.
-fn light_refused(desk: &mut impl Desk) {
-    if desk.wishes().sight(desk.heads(), desk.shown()) != Sight::Dark {
-        return;
-    }
-    let unlit = (desk.wishes()).unlit(desk.heads(), desk.desired(), desk.shown());
-    let refused: BTreeSet<_> = desk.desired().unlit_in(desk.shown()).collect();
-    let mut refused = (desk.heads().iter()).filter(|head| refused.contains(&head.id));
-    let may_be_lit = refused.any(|head| {
-        (desk.wishes()).may_be_lit_otherwise(desk.heads(), unlit.clone(), &head.identity)
-    });
-    if may_be_lit {
-        desk.light_refused();
-        configure(desk, false);
-    }
-}
-
-fn shows(desk: &impl Desk, at_once: bool) -> bool {
-    match desk.wishes().sight(desk.heads(), desk.shown()) {
-        Sight::Shown => true,
-        Sight::Returns => !at_once,
-        Sight::Dark => false,
-    }
+/// Whether a head of `desk` is wanted to show the desktop and does not, on or off, though it may:
+/// KMS refused to drive it, or to have it show something else than it does.
+fn lacks_a_desktop(desk: &impl Desk) -> bool {
+    let (heads, desired, shown) = (desk.heads(), desk.desired(), desk.shown());
+    let unlit = desk.wishes().unlit(heads, desired, shown);
+    let is_laid_out = |outputs: &DesiredOutputs, head: &Head| {
+        (outputs.get(head.id)).is_some_and(|output| output.is_laid_out())
+    };
+    heads.iter().any(|head| {
+        is_laid_out(desired, head)
+            && !is_laid_out(shown, head)
+            && (desk.wishes()).may_be_lit_otherwise(heads, unlit.clone(), &head.identity)
+    })
 }
 
 /// Configures `desk` until that is what is wanted: a head that is refused then may bring a panel
@@ -184,7 +301,7 @@ fn shows(desk: &impl Desk, at_once: bool) -> bool {
 /// off, and may be so in the course of it.
 fn configure(desk: &mut impl Desk, mut they_may_be_on: bool) {
     let settles = (0..=2 * desk.heads().len()).any(|_| {
-        let changed = desk.configure_what_is_wanted_now(they_may_be_on);
+        let changed = configure_what_is_wanted_now(desk, they_may_be_on);
         they_may_be_on = desk.follow_put_off();
         !changed && !they_may_be_on
     });
@@ -193,9 +310,26 @@ fn configure(desk: &mut impl Desk, mut they_may_be_on: bool) {
     }
 }
 
+/// Configures the heads of `desk` if something else is wanted of them by now: for a panel the lid
+/// covers or not, a head that could not be lit, or as `they_may_be_on` again that were all put
+/// off. Whether it did.
+fn configure_what_is_wanted_now(desk: &mut impl Desk, they_may_be_on: bool) -> bool {
+    let unlit = (desk.wishes()).unlit(desk.heads(), desk.desired(), desk.shown());
+    let unlit_changed = desk.wishes_mut().cannot_light(unlit);
+    let wanted = desk.wanted_now();
+    if panels_are_to_change(desk.heads(), &wanted, desk.desired(), desk.shown()) {
+        desk.want_connected();
+        return true;
+    }
+    if (unlit_changed || they_may_be_on) && wanted != *desk.desired() {
+        desk.want_what_else_is_lit();
+    }
+    unlit_changed
+}
+
 /// Whether a panel of `heads` is to go on or off by what is `wanted` of them now, other than was
 /// `desired` so far, or than is still `shown`.
-pub(crate) fn panels_are_to_change(
+fn panels_are_to_change(
     heads: &[Head],
     wanted: &DesiredOutputs,
     desired: &DesiredOutputs,

@@ -32,7 +32,7 @@ use self::client::{Held, PointerFocus, Unframed};
 use self::hand::Hand;
 pub(super) use self::hand::gives_lead;
 use self::together::Together;
-use super::aim::Aim;
+use super::aim::{Aim, Aims, tell_taken_back};
 use super::control::{Stage, pressed_by_touch};
 use super::mapping::{Laid, OwnScreen, Span, Why};
 use super::report::PlaceReport;
@@ -243,8 +243,8 @@ pub(super) fn leave_out_unseen(state: &State, frame: &mut TouchFrame) {
     }
 }
 
-/// Handles `frame`: see the module documentation.
-pub(super) fn handle(state: &mut State, frame: &TouchFrame, stage: Stage) {
+/// Handles `frame`, whose fingers came down for `aims`: see the module documentation.
+pub(super) fn handle(state: &mut State, frame: &TouchFrame, mut aims: Aims, stage: Stage) {
     let (screen, time_us) = (frame.screen, frame.time_us);
     if !uses(state, screen) {
         return;
@@ -255,6 +255,12 @@ pub(super) fn handle(state: &mut State, frame: &TouchFrame, stage: Stage) {
             FingerAction::Down(at) => {
                 // The screen lost what became of the one before it.
                 taken_back(state, name, stage, time_us);
+                // What the frame told before it may have changed what is there.
+                let of_a_hand = state.input.touches.down().any(|(on, _)| on == screen);
+                if !aims.holds(nth, aim(state, screen, at), of_a_hand) {
+                    tell_taken_back();
+                    continue;
+                }
                 let leads = may_lead(state, screen, &frame.changes[nth..], stage, time_us);
                 down(state, name, at, leads, stage, time_us);
             }

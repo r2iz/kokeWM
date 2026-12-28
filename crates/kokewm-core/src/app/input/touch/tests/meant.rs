@@ -2,10 +2,14 @@
 //! What comes down as the policy is awaited is for what was there then: if its answer puts
 //! something else there, or the screen elsewhere, nobody has it.
 
+use koke_geom::GlobalLogical;
+
 use super::TouchSaid::{Down, Frame, Motion, Up};
 use super::pinned::{answered, config, focus, pen, pen_and_fingers};
 use super::*;
 use crate::app::virtual_outputs::mode;
+use crate::input::OutputId;
+use crate::input::hold::HOLD_CAPACITY;
 use crate::input::tablet::ToolAction;
 
 /// A client that takes the fingers if it `takes` them, with one window (64x48) at the origin.
@@ -193,6 +197,153 @@ fn a_second_tap_that_waits_is_for_what_it_came_down_on() {
     }
 }
 
+/// Two windows of clients of their own that do not take the fingers, one over the left half of the
+/// other: a tap at [`BARE`] raises the lower one, which is at [`COVERED`] too then.
+fn one_over_another(f: &mut Fixture) -> ((TestClient, WindowId), TestClient) {
+    let (mut below, id) = with_window(f, false);
+    place_window(f, id, 30.0, 0.0);
+    let (above, _) = with_window(f, false);
+    told(f, &mut below);
+    ((below, id), above)
+}
+
+const BARE: f64 = 80.0;
+const COVERED: f64 = 40.0;
+
+/// How often `client` was told of a press since.
+fn presses(f: &mut Fixture, client: &mut TestClient) -> usize {
+    let (touched, pointer) = told(f, client);
+    let downs = touched.iter().filter(|said| matches!(said, Down(..)));
+    let buttons = pointer.iter();
+    let buttons = buttons.filter(|event| matches!(event, SeatEvent::Button { .. }));
+    downs.count() + buttons.count() / 2
+}
+
+/// A screen may tell of the end of a tap and of the next finger at once.
+#[test]
+fn a_finger_told_with_the_end_of_a_tap_is_for_what_it_came_down_on() {
+    for waits in [true, false] {
+        let mut f = Fixture::new().expect("a fixture");
+        plug(&mut f, touch_screen(PANEL, "a panel"));
+        let ((mut below, id), mut above) = one_over_another(&mut f);
+        let awaited = waits.then(|| f.state_mut().policy.pretend_awaiting());
+        let mut hand = Hand::new(PANEL);
+        hand.down(&mut f, 0, BARE, 10.0);
+        let next = FingerAction::Down(at(COVERED, 10.0));
+        hand.does(&mut f, &[(0, FingerAction::Up), (1, next)]);
+        hand.up(&mut f, 1);
+        if let Some(awaited) = awaited {
+            answered(&mut f, awaited);
+        }
+        assert_eq!(f.state().windows.focus(), Some(id), "waits: {waits}");
+        assert_eq!(presses(&mut f, &mut below), 1, "waits: {waits}");
+        assert_eq!(presses(&mut f, &mut above), 0, "waits: {waits}");
+        assert_at_rest(&f);
+    }
+}
+
+/// No more input can wait, and all of it goes on at once: the press that came last as well.
+#[test]
+fn a_press_too_many_is_for_what_it_came_down_on() {
+    let mut f = Fixture::new().expect("a fixture");
+    plug(&mut f, touch_screen(PANEL, "a panel"));
+    let ((mut below, _), mut above) = one_over_another(&mut f);
+    let awaited = f.state_mut().policy.pretend_awaiting();
+    let mut hand = Hand::new(PANEL);
+    let taps = HOLD_CAPACITY / 2;
+    for _ in 0..taps {
+        hand.down(&mut f, 0, BARE, 10.0);
+        hand.up(&mut f, 0);
+    }
+    hand.down(&mut f, 0, COVERED, 10.0);
+    hand.up(&mut f, 0);
+    answered(&mut f, awaited);
+    assert_eq!(presses(&mut f, &mut below), taps);
+    assert_eq!(presses(&mut f, &mut above), 0);
+    assert_at_rest(&f);
+}
+
+#[test]
+fn a_pens_press_too_many_is_for_what_it_came_down_on() {
+    let (mut f, _, _) = pen_and_fingers(|first, _| format!("[input.tablet]\noutput = '{first}'"));
+    let mut client = f.connect().expect("a client");
+    for x in [30.0, 0.0] {
+        f.map_toplevel(&mut client).expect("a window");
+        let id = f.state().windows.focus().expect("the new window");
+        place_window(&mut f, id, x, 0.0);
+    }
+    told(&mut f, &mut client);
+    pen(&mut f, ToolAction::ProximityIn, at(BARE, 10.0));
+    let awaited = f.state_mut().policy.pretend_awaiting();
+    let taps = HOLD_CAPACITY / 2;
+    for _ in 0..taps {
+        pen(&mut f, ToolAction::Tip(true), at(BARE, 10.0));
+        pen(&mut f, ToolAction::Tip(false), at(BARE, 10.0));
+    }
+    pen(&mut f, ToolAction::Tip(true), at(COVERED, 10.0));
+    pen(&mut f, ToolAction::Tip(false), at(COVERED, 10.0));
+    answered(&mut f, awaited);
+    assert_eq!(presses(&mut f, &mut client), taps);
+    assert_at_rest(&f);
+}
+
+/// A finger on one screen gives its window the focus, by which the other screen lies elsewhere:
+/// the finger that came down there is of no hand of the first one's.
+#[test]
+fn a_finger_on_another_screen_is_of_another_hand() {
+    let other = DeviceId(PANEL.0 + 1);
+    let mut f = Fixture::two_outputs().expect("two outputs");
+    let left_one = f.state().outputs.first().expect("an output").output.name();
+    f.use_config(config(&format!(
+        "[input.touch]\noutput = 'focused'\n[[input.device]]\nname = 'a panel'\n\
+         touch = {{ output = '{left_one}' }}"
+    )));
+    plug(&mut f, touch_screen(PANEL, "a panel"));
+    plug(&mut f, touch_screen(other, "another"));
+    let (mut left, _) = with_window(&mut f, true);
+    let (mut right, id) = with_window(&mut f, true);
+    place_window(&mut f, id, 1280.0, 0.0);
+    focus(&mut f, id);
+    told(&mut f, &mut left);
+    told(&mut f, &mut right);
+    let awaited = f.state_mut().policy.pretend_awaiting();
+    let mut hands = [PANEL, other].map(Hand::new);
+    for hand in &mut hands {
+        hand.down(&mut f, 0, 10.0, 10.0);
+    }
+    for hand in &mut hands {
+        hand.up(&mut f, 0);
+    }
+    answered(&mut f, awaited);
+    assert_eq!(presses(&mut f, &mut left), 1);
+    assert_eq!(presses(&mut f, &mut right), 0);
+    assert_at_rest(&f);
+}
+
+/// The first of two fingers gives a window the focus that is on the other output for the most
+/// part: the screen lies there by then, and the second finger is not where it came down.
+#[test]
+fn a_hand_whose_screen_lies_elsewhere_by_then_is_nobodys() {
+    let mut f = Fixture::two_outputs().expect("two outputs");
+    f.use_config(config("[input.touch]\noutput = 'focused'"));
+    plug(&mut f, touch_screen(PANEL, "a panel"));
+    let (mut across, id) = with_window(&mut f, true);
+    place_window(&mut f, id, 1260.0, 0.0);
+    let (mut left, _) = with_window(&mut f, true);
+    told(&mut f, &mut across);
+    let awaited = f.state_mut().policy.pretend_awaiting();
+    let mut hand = Hand::new(PANEL);
+    hand.down(&mut f, 0, 1270.0, 10.0);
+    hand.down(&mut f, 1, 10.0, 10.0);
+    hand.up(&mut f, 1);
+    hand.up(&mut f, 0);
+    answered(&mut f, awaited);
+    assert_eq!(f.state().windows.focus(), Some(id));
+    assert_eq!(presses(&mut f, &mut across), 1);
+    assert_eq!(presses(&mut f, &mut left), 0);
+    assert_at_rest(&f);
+}
+
 /// The pen of a pen display that is on the output with the focus: its tip, and its button.
 #[test]
 fn a_pen_that_waits_presses_what_it_came_down_on() {
@@ -232,6 +383,17 @@ fn a_pen_that_waits_presses_what_it_came_down_on() {
     }
 }
 
+/// Window `id` goes to the corner of the virtual output `made`, which it returns.
+fn put_on(f: &mut Fixture, id: WindowId, made: OutputId) -> Point<f64, GlobalLogical> {
+    let state = f.state_mut();
+    let output = state.outputs.get(made).expect("an output").output.name();
+    state.send_window(id, None, Some(&output)).expect("sent");
+    let frame = state.output_frame(made).expect("an output");
+    let corner = frame.logical_rect().to_f64().origin();
+    place_window(f, id, corner.x(), corner.y());
+    corner
+}
+
 /// What a pen display on a virtual output came down on is what is on that output.
 #[test]
 fn a_pen_that_waits_on_a_virtual_output_presses_what_it_came_down_on() {
@@ -240,15 +402,12 @@ fn a_pen_that_waits_on_a_virtual_output_presses_what_it_came_down_on() {
     let wanted = mode(1280, 720, 60).expect("a mode");
     f.state_mut().want_virtual_output(wanted).expect("room");
     let made = f.follow_virtual_outputs()[0];
-    let frame = f.state().output_frame(made).expect("an output");
-    let corner = frame.logical_rect().to_f64().origin();
     let mut client = f.connect().expect("a client");
+    let mut corner = Point::new(0.0, 0.0);
     let [_below, above] = [0, 1].map(|_| {
         f.map_toplevel(&mut client).expect("a window");
         let id = f.state().windows.focus().expect("the new window");
-        let state = f.state_mut();
-        (state.send_window(id, None, Some("VIRTUAL-1"))).expect("it goes there");
-        place_window(&mut f, id, corner.x(), corner.y());
+        corner = put_on(&mut f, id, made);
         id
     });
     focus(&mut f, above);
@@ -268,6 +427,63 @@ fn a_pen_that_waits_on_a_virtual_output_presses_what_it_came_down_on() {
     pen(&mut f, ToolAction::Tip(false), place);
     let (_, pointer) = told(&mut f, &mut client);
     assert_eq!(pointer.iter().filter(pressed).count(), 2, "{pointer:?}");
+}
+
+/// What came down on a virtual output is for that one. The next one lies in its place, with the same
+/// window there: it has none of it, whether the answer came or too much waits, and all that comes
+/// down on itself.
+#[test]
+fn a_press_that_waits_is_for_no_later_virtual_output() {
+    let devices = ["tablet", "touch"].map(|table| [(table, "VIRTUAL-1"), (table, "focused")]);
+    for (table, output) in devices.into_iter().flatten() {
+        for later in [0, HOLD_CAPACITY / 2] {
+            let case = format!("{table} on {output}, {later} taps later");
+            let (mut f, _, _) =
+                pen_and_fingers(|_, _| format!("[input.{table}]\noutput = '{output}'"));
+            let place = [10.0 / 1280.0, 10.0 / 720.0];
+            let mut hand = Hand::new(PANEL);
+            let mut tap = |f: &mut Fixture| {
+                if table == "tablet" {
+                    pen(f, ToolAction::Tip(true), place);
+                    pen(f, ToolAction::Tip(false), place);
+                } else {
+                    hand.does(f, &[(0, FingerAction::Down(place))]);
+                    hand.up(f, 0);
+                }
+            };
+            let mut client = f.connect().expect("a client");
+            f.map_toplevel(&mut client).expect("a window");
+            let window = f.state().windows.focus().expect("the new window");
+            let come = |f: &mut Fixture| {
+                let wanted = mode(1280, 720, 60).expect("a mode");
+                let of = f.state_mut().want_virtual_output(wanted).expect("room");
+                let made = *f.follow_virtual_outputs().last().expect("an output");
+                let corner = put_on(f, window, made);
+                focus(f, window);
+                (of, corner)
+            };
+            let (first, corner) = come(&mut f);
+            if table == "tablet" {
+                pen(&mut f, ToolAction::ProximityIn, place);
+            }
+            tap(&mut f);
+            assert_eq!(presses(&mut f, &mut client), 1, "{case}");
+
+            let awaited = f.state_mut().policy.pretend_awaiting();
+            tap(&mut f);
+            f.state_mut().drop_virtual_output(first);
+            f.follow_virtual_outputs();
+            assert_eq!(come(&mut f).1, corner, "it lies where the first did");
+            for _ in 0..later {
+                tap(&mut f);
+            }
+            answered(&mut f, awaited);
+
+            let own = if output == "focused" { later } else { 0 };
+            assert_eq!(presses(&mut f, &mut client), own, "{case}");
+            assert_at_rest(&f);
+        }
+    }
 }
 
 /// A stroke that waits goes on whole: a button is pressed within it where the window its tip raised

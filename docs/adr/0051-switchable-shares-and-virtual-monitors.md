@@ -220,6 +220,7 @@ PipeWire には、640×480 から 4096×4096 までの範囲と、デフォル�
 | DisplayConfig（`GetCurrentState`） | モニターの後に載る。GNOME の選択画面で、別の共有の対象にも選べる |
 | wlr-output-management、`kokectl output` の設定の変更 | 対象外。大きさも位置も変えられない |
 | wlr-output-power、DPMS | 対象外。モニターが消えても、仮想の出力は消えない |
+| ふたと、映っている最後のモニター（[ADR-049](0049-input-devices.md) の決定 10） | 数えない。仮想の出力があっても、手元のモニターが 1 台は映るようにする。その試し直しの間も、共有は続く |
 | ミラー（[ADR-041](0041-output-mirroring.md)） | 元にも先にもできない |
 | パネル（layer-shell） | 出力を指定したものだけが載る |
 | InputCapture の領域 | 入れない |

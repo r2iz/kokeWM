@@ -79,7 +79,7 @@ fn a_pen_points_at_what_a_mirror_shows_under_it() {
             connector: "DP-9".into(),
             source,
             frame: frame(0, size, 120, turn),
-            lit: true,
+            pictured: f.state().output_frame(source),
         };
         f.state_mut().mirror_shows(id, Some(view));
     };
@@ -177,7 +177,7 @@ fn a_pen_at_the_edge_of_its_output_presses_nothing_on_the_next() {
                             connector: "DP-9".into(),
                             source: first,
                             frame: frame(0, size, 120, Transform::Normal),
-                            lit: true,
+                            pictured: f.state().output_frame(first),
                         };
                         f.state_mut().mirror_shows(id, Some(view));
                         configure(&mut f, "output = 'DP-9'");
@@ -267,15 +267,29 @@ fn a_pen_display_spans_its_own_monitor_while_that_is_one() {
     assert_eq!(spans(&f), (None, "no-screen"));
     configure(&mut f, "");
 
-    // Another of the same model: which is meant is not sure.
+    // Another of the same model: which is meant is not sure. Once that went, it is if the pen came
+    // down here before.
     let mut two = heads.clone();
     two[0].identity.make = two[1].identity.make.clone();
     two[0].identity.model = two[1].identity.model.clone();
-    monitors(&mut f, two);
-    assert_eq!(pointed(&mut f, [0.5, 0.5]), (1280.0, 400.0));
-    assert_eq!(spans(&f), (None, "own-ambiguous"));
-    monitors(&mut f, heads.clone());
-    assert_eq!(spans(&f), (Some(own), "own-model"));
+    for worked in [false, true] {
+        if worked {
+            let mut pen = Hand::pen();
+            pen.tip(&mut f, true);
+            pen.tip(&mut f, false);
+        }
+        monitors(&mut f, two.clone());
+        assert_eq!(pointed(&mut f, [0.5, 0.5]), (1280.0, 400.0));
+        assert_eq!(spans(&f), (None, "own-ambiguous"));
+        monitors(&mut f, heads.clone());
+        if worked {
+            assert_eq!(spans(&f), (Some(own.clone()), "own-model"));
+        } else {
+            assert_eq!(spans(&f), (None, "own-ambiguous"));
+            unplug(&mut f, TABLET);
+            plug(&mut f, cintiq());
+        }
+    }
 
     // Its own, but off: not the other monitor.
     f.remove_output(second);
@@ -384,7 +398,7 @@ fn a_pen_display_follows_its_monitor_as_it_turns_and_mirrors_but_not_in_a_stroke
         connector: heads[1].identity.connector.clone(),
         source: first,
         frame: frame(0, (1280, 1000), 120, Transform::Normal),
-        lit: true,
+        pictured: f.state().output_frame(first),
     };
     f.state_mut().mirror_shows(id, Some(view));
     let mut mirrored = heads.clone();

@@ -30,7 +30,7 @@ mod hold;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
 
-pub(crate) use hold::{PowerAsk, PowerHold};
+pub(crate) use hold::{PowerAsk, PowerHold, Resting};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -64,14 +64,16 @@ pub(super) struct PowerState {
     /// same reason: a way back ([`PowerAsk::is_way_back`]) outlives the output it was asked
     /// of, whose monitor stays held off until it is carried out.
     asks: BTreeMap<HeadId, Vec<PowerAsk>>,
-    /// The heads the input's wake is for: those whose output the DPMS timeout asked off (or
-    /// whose power on was refused since), until the wake asks their output on. Kept by head,
+    /// The heads the input's wake is for: those whose output the DPMS timeout asked off, until the
+    /// wake asks their output on. Kept by head,
     /// not by output: an output that goes (its head disabled) and comes back on the same head
     /// held off for the idleness (the backend's wishes keep its monitor's reasons) is still
     /// the wake's.
     wakeable: BTreeSet<HeadId>,
-    /// The asks taken last end a sleep ([`PowerAsk::Resume`]), until the next take.
-    resuming: bool,
+    /// The DPMS timeout passed, and the user was not active since.
+    is_idle: bool,
+    /// The session is used, and the backend was not told yet.
+    is_called: bool,
     controls: Controls,
 }
 
@@ -87,7 +89,8 @@ impl PowerState {
         Self {
             asks: BTreeMap::new(),
             wakeable: BTreeSet::new(),
-            resuming: false,
+            is_idle: false,
+            is_called: false,
             controls: Controls::default(),
         }
     }
@@ -116,12 +119,29 @@ impl State {
     /// ([`Self::power_answered`]) before the next take.
     pub(crate) fn take_power_requests(&mut self) -> Vec<(HeadId, PowerAsk)> {
         self.power.controls.asks_taken();
-        let taken: Vec<(HeadId, PowerAsk)> = std::mem::take(&mut self.power.asks)
+        std::mem::take(&mut self.power.asks)
             .into_iter()
             .flat_map(|(head, asks)| asks.into_iter().map(move |ask| (head, ask)))
-            .collect();
-        self.power.resuming = taken.iter().any(|(_, ask)| *ask == PowerAsk::Resume);
-        taken
+            .collect()
+    }
+
+    /// What the session has every output off for now, those that come to it meanwhile too.
+    pub(crate) fn resting(&self) -> Resting {
+        Resting {
+            idle: self.power.is_idle,
+            asleep: self.is_asleep(),
+        }
+    }
+
+    /// The session is used: the user is active, or the machine or the session is back. The backend
+    /// asks again what it was refused ([`Self::take_call`]).
+    pub(super) fn call_for_light(&mut self) {
+        self.power.is_called = true;
+    }
+
+    /// Whether the session was used since this was asked last.
+    pub(crate) fn take_call(&mut self) -> bool {
+        std::mem::take(&mut self.power.is_called)
     }
 
     /// The backend powered output `id` on or off: off once it shows nothing. The policy and
@@ -137,32 +157,19 @@ impl State {
 
     /// The backend did not carry out the power last asked of `head` (see [`PowerAnswer`]):
     /// its output's controls are told its mode as it stays, or, when the backend cannot power
-    /// outputs, those that asked are told `failed`. A head whose power on was refused is left
-    /// to the input's wake to ask again, and, after a sleep, to the next sign that the sleep
-    /// is over too; so is one without an output (a mirror), whether or not a sleep held it off.
+    /// outputs, those that asked are told `failed`. A power on that was refused is the backend's to
+    /// ask again (`app::always_lit`).
     pub(crate) fn power_answered(&mut self, head: HeadId, answer: PowerAnswer) {
-        let output = self.outputs.by_head(head);
+        let Some(id) = self.outputs.by_head(head) else {
+            return;
+        };
         match answer {
             PowerAnswer::Refused => {
-                let powered = output
-                    .and_then(|id| self.outputs.get(id))
-                    .is_some_and(|entry| entry.powered);
-                if !powered {
-                    self.power.wakeable.insert(head);
-                    if self.power.resuming || output.is_none() {
-                        self.still_off_for_the_sleep(head);
-                    }
-                }
-                if let Some(id) = output {
-                    let power = if powered { Power::On } else { Power::Off };
-                    self.power.controls.tell(id, power);
-                }
+                let powered = self.outputs.get(id).is_some_and(|entry| entry.powered);
+                let power = if powered { Power::On } else { Power::Off };
+                self.power.controls.tell(id, power);
             }
-            PowerAnswer::Unsupported => {
-                if let Some(id) = output {
-                    self.power.controls.fail_asked(id);
-                }
-            }
+            PowerAnswer::Unsupported => self.power.controls.fail_asked(id),
         }
     }
 
@@ -180,6 +187,7 @@ impl State {
     /// The DPMS timeout came: every output is asked off for the idleness, and is the input's
     /// wake's to ask on again.
     pub(super) fn dpms_idle(&mut self) {
+        self.power.is_idle = true;
         let heads: Vec<HeadId> = (self.outputs.monitors())
             .map(|(_, entry)| entry.head)
             .collect();
@@ -199,6 +207,7 @@ impl State {
             return;
         }
         self.sleep_is_over("input");
+        self.power.is_idle = false;
         if self.power.wakeable.is_empty() || !self.config().power.wake_on_input {
             return;
         }

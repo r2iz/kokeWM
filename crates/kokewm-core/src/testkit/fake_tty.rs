@@ -232,6 +232,12 @@ pub(crate) enum ConfigRefusal {
     PixelRate { max_mpixels: u64 },
     /// More CRTCs lit than this.
     LitCrtcs { max: usize },
+    /// More CRTCs with a mode than this, lit or off.
+    #[cfg_attr(
+        not(feature = "gpu-tests"),
+        expect(dead_code, reason = "the TTY's GPU tests of a dark desk ask it")
+    )]
+    DrivenCrtcs { max: usize },
     /// `connector` lit in this mode (a link that cannot carry it).
     Mode { connector: u32, mode: ModeFacts },
     /// A primary plane scanning out a prepared buffer of this modifier (a layout the display
@@ -430,6 +436,15 @@ impl FakeKms {
         self.refusals.push(rule);
     }
 
+    /// From now on no configuration's TEST is refused by a rule.
+    #[cfg_attr(
+        not(feature = "gpu-tests"),
+        expect(dead_code, reason = "the TTY's GPU tests of a dark desk ask it")
+    )]
+    pub(crate) fn accept_configurations(&mut self) {
+        self.refusals.clear();
+    }
+
     /// The MODE_ID blob of `mode` (made once per mode), as the preparation of a
     /// configuration makes it.
     pub(crate) fn mode_blob(&self, mode: ModeFacts) -> BlobId {
@@ -586,7 +601,7 @@ impl FakeKms {
             }
         }
         let blobs = self.mode_blobs.borrow();
-        let mut lit = Vec::new();
+        let (mut lit, mut driven) = (Vec::new(), 0);
         for (&crtc, properties) in &end.crtcs {
             if self.leases.out.crtcs().contains(&crtc) {
                 continue;
@@ -596,6 +611,7 @@ impl FakeKms {
             if blob != 0 && mode.is_none() {
                 return Some(Errno::INVAL);
             }
+            driven += usize::from(blob != 0);
             if properties.value("ACTIVE") == 0 {
                 continue;
             }
@@ -626,6 +642,7 @@ impl FakeKms {
                 rate > max_mpixels.saturating_mul(1_000_000_000)
             }
             ConfigRefusal::LitCrtcs { max } => lit.len() > max,
+            ConfigRefusal::DrivenCrtcs { max } => driven > max,
             ConfigRefusal::Mode { connector, mode } => lit
                 .iter()
                 .any(|(c, m)| *c == connector && same_mode(m, &mode)),

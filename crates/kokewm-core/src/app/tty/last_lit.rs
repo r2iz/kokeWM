@@ -40,8 +40,8 @@ impl Lit {
     }
 }
 
-/// How each monitor was lit last.
-#[derive(Debug, Default)]
+/// How each monitor was lit last, but for one lit alone as a last resort: nobody wanted that.
+#[derive(Clone, Debug, Default)]
 pub(super) struct LastLit(BTreeMap<HeadIdentity, Lit>);
 
 impl LastLit {

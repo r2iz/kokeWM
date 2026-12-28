@@ -12,7 +12,7 @@ mod tests;
 mod wishes;
 
 pub(crate) use mirror::{MirrorFallback, MirrorProblem, MirrorWish, Mirroring};
-pub(crate) use wishes::{KeptOff, OutputPacingSettings, OutputWishes, Sight};
+pub(crate) use wishes::{KeptOff, OutputPacingSettings, OutputWishes, Resort, Sight};
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};

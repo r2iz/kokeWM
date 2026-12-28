@@ -13,6 +13,10 @@ pub(crate) struct Happens<'a> {
     pub(crate) may_stay_off: &'a [usize],
     /// Those it may refuse to power off.
     pub(crate) may_stay_on: &'a [usize],
+    /// Output-power clients ask each output by itself.
+    pub(crate) clients: bool,
+    /// The configuration is read again, and the lid's switch may go.
+    pub(crate) reloads: bool,
 }
 
 impl Happens<'_> {
@@ -24,11 +28,22 @@ impl Happens<'_> {
             Event::All(Power::Off),
             Event::All(Power::On),
         ];
-        if self.idles {
+        if desk.will_ask_again() {
+            events.push(Event::Later);
+        }
+        if self.reloads {
+            events.extend([Event::Covers(!desk.covers()), Event::NoLid]);
+        }
+        let rests = desk.resting();
+        if self.idles && !rests.idle {
             events.push(Event::Idle);
         }
         if self.sleeps {
-            events.extend([Event::Sleep, Event::Woken]);
+            events.push(if rests.asleep {
+                Event::Woken
+            } else {
+                Event::Sleep
+            });
         }
         for (nth, monitor) in desk.monitors.iter().enumerate() {
             if monitor.head.identity.is_built_in() {
@@ -42,6 +57,13 @@ impl Happens<'_> {
             if desk.knows(nth) && monitor.enabled && desk.has_own_power(nth) {
                 events.push(Event::Named(nth, Power::Off));
                 events.push(Event::Named(nth, Power::On));
+            }
+            if self.clients && desk.has_an_output(nth) {
+                events.push(Event::Client(nth, Power::Off));
+                events.push(Event::Client(nth, Power::On));
+            }
+            if self.reloads {
+                events.push(Event::Enable(nth, !monitor.enabled));
             }
             if self.may_stay_off.contains(&nth) {
                 events.push(Event::StaysOff(nth, !monitor.stays_off));
