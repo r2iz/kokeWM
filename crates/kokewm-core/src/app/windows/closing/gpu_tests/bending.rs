@@ -282,6 +282,8 @@ enum Room {
     Copy,
     /// For their copies and their compositions: the masks of their glasses are refused.
     Composition,
+    /// For their copies, their compositions and the largest of their masks.
+    OneMask,
 }
 
 /// Limits the pool to `room`.
@@ -317,6 +319,7 @@ fn limit(gpu: &mut GpuFixture, room: Room) {
     let past_the_copies = match room {
         Room::Copy => 0,
         Room::Composition => all(layers),
+        Room::OneMask => all(layers) + layers.iter().max().expect("a seed"),
     };
     vk.set_offscreen_budget(held + all(copies) + past_the_copies);
 }
