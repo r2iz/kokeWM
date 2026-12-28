@@ -442,7 +442,7 @@ fn a_close_draws_the_built_in_ghost_from_rest_and_mid_open() {
                 pair.built.begin_frame(OUT, t);
                 pair.declared.begin_frame(OUT, t);
                 let ghosts = |fx: &mut Fx| -> Vec<Vec<(&'static str, f64)>> {
-                    fx.ghosts(OUT, &output(), t)
+                    fx.ghosts(OUT, &output(), t, true)
                         .iter()
                         .map(|g| {
                             vec![
@@ -1115,7 +1115,7 @@ fn ghosts_both(pair: &mut Pair, gate: &mut Gate, what: &str, t: MonoTime) {
     pair.built.begin_frame(OUT, t);
     pair.declared.begin_frame(OUT, t);
     let ghosts = |fx: &mut Fx| -> Vec<Vec<(&'static str, f64)>> {
-        fx.ghosts(OUT, &output(), t)
+        fx.ghosts(OUT, &output(), t, true)
             .iter()
             .map(|g| {
                 vec![

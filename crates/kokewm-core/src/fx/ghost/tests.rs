@@ -94,7 +94,7 @@ fn frame_of(
     target: MonoTime,
 ) -> Vec<(Image, Rect<f64, GlobalLogical>, f64)> {
     fx.begin_frame(output, target);
-    fx.ghosts(output, &output_area(output), target)
+    fx.ghosts(output, &output_area(output), target, true)
         .into_iter()
         .map(|g| (g.image.clone(), g.drawn, g.alpha))
         .collect()
@@ -434,7 +434,7 @@ fn a_surface_fades_out_as_a_ghost_of_its_own_place() {
         .expect("a ghost");
     fx.give_ghost_image(ghost, Some(image.clone()));
     fx.begin_frame(LEFT, after(now, 125));
-    let drawn = fx.ghosts(LEFT, &output_area(LEFT), after(now, 125));
+    let drawn = fx.ghosts(LEFT, &output_area(LEFT), after(now, 125), true);
     assert_eq!(drawn.len(), 1);
     assert_eq!(drawn[0].place, GhostPlace::Surface);
     assert_eq!(
@@ -452,7 +452,7 @@ fn a_surface_fades_out_as_a_ghost_of_its_own_place() {
     let mut fx = quiet_desktop();
     closed(&mut fx, &fade(250), now, &image);
     fx.begin_frame(LEFT, after(now, 7));
-    let drawn = fx.ghosts(LEFT, &output_area(LEFT), after(now, 7));
+    let drawn = fx.ghosts(LEFT, &output_area(LEFT), after(now, 7), true);
     assert_eq!(drawn[0].place, GhostPlace::Window);
 }
 }
@@ -571,5 +571,37 @@ fn a_ghost_that_comes_back_from_a_taskbar_is_drawn_on_the_output_it_comes_to() {
     }
     assert!(came > 4, "it came back: {came}");
     assert!(!fx.needs_frame(LEFT) && !fx.needs_frame(RIGHT), "and ended");
+}
+}
+
+on_both_paths! {
+/// The gate holds the bend back while all of the ghost is in the other output's taskbar: from the
+/// next frame on the ghost is drawn where its window rests, by that output, and the other erases
+/// what it showed.
+#[test]
+fn a_ghost_held_back_its_bend_is_drawn_where_its_window_rests() {
+    let image: Image = Rc::new("snapshot");
+    let now = at_ms(10_000);
+    let mut fx = quiet_desktop();
+    let into = TransitionChoice::Animate(TransitionSpec {
+        effect: EffectKind::Squeezimize,
+        duration: Duration::from_millis(250),
+        curve: Curve::wf_linear(),
+        params: Some(EffectParams::Squeezimize {
+            target: Some(rect(2500.0, 1040.0, 60.0, 40.0)),
+        }),
+    });
+    fx.hide(window(1), &into, now);
+    let mid = after(now, 249);
+    closed(&mut fx, &fade(250), mid, &image);
+    let mut drawn = |t: MonoTime, bends: bool| {
+        [LEFT, RIGHT].map(|output| {
+            fx.begin_frame(output, t);
+            fx.ghosts(output, &output_area(output), t, bends).len()
+        })
+    };
+    assert_eq!(drawn(mid, true), [0, 1], "all of it in the taskbar");
+    assert_eq!(drawn(after(mid, 16), false), [1, 0], "held back");
+    assert!(fx.needs_frame(LEFT));
 }
 }

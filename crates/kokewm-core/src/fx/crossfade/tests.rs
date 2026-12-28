@@ -296,7 +296,7 @@ fn a_window_closed_during_its_crossfade_leaves_its_ghost_where_it_was_drawn() {
     fx.begin_frame(LEFT, mid);
     let everywhere = rect(-5000.0, -5000.0, 10000.0, 10000.0);
     let ghosts: Vec<_> = fx
-        .ghosts(LEFT, &everywhere, mid)
+        .ghosts(LEFT, &everywhere, mid, true)
         .iter()
         .map(|g| g.drawn)
         .collect();

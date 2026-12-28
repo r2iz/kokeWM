@@ -812,7 +812,7 @@ mod tests {
         fx.begin_frame(OUTPUT, mid);
         let everywhere = rect(-5000.0, -5000.0, 10000.0, 10000.0);
         let drawn: Vec<_> = fx
-            .ghosts(OUTPUT, &everywhere, mid)
+            .ghosts(OUTPUT, &everywhere, mid, true)
             .iter()
             .map(|g| g.drawn)
             .collect();

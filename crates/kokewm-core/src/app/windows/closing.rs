@@ -706,7 +706,8 @@ impl State {
     ) -> (Vec<SceneGhost>, Vec<SceneGhost>) {
         let (mut windows, mut panels) = (Vec::new(), Vec::new());
         let out = self.output_frame(output);
-        let drawn = self.fx.ghosts(output, area, target).into_iter();
+        let bends = self.effects.may_run(Effect::Squeezimize);
+        let drawn = self.fx.ghosts(output, area, target, bends).into_iter();
         let drawn: Vec<_> = drawn
             .map(|ghost| {
                 let masks = ghost.image.masks.iter();

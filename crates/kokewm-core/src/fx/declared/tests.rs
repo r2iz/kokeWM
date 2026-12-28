@@ -1102,7 +1102,7 @@ fn many_ghosts_of_a_cheap_close_are_not_stopped_while_a_heavy_one_still_is() {
         for frame in 1..=200 {
             let t = at_ms(10_000 + frame * 7);
             fx.begin_frame(OUT, t);
-            fewest = fewest.min(fx.ghosts(OUT, &output(), t).len());
+            fewest = fewest.min(fx.ghosts(OUT, &output(), t, true).len());
         }
         (fx.cpu_watch().stops().len(), fewest)
     };
@@ -1181,7 +1181,7 @@ fn ghost(fx: &mut Fx, chosen: &TransitionChoice, now: MonoTime) -> Option<crate:
 /// The ghosts the frame for `t` draws, as (drawn, alpha).
 fn ghosts_at(fx: &mut Fx, t: MonoTime) -> Vec<(Rect<f64, GlobalLogical>, f64)> {
     fx.begin_frame(OUT, t);
-    fx.ghosts(OUT, &output(), t)
+    fx.ghosts(OUT, &output(), t, true)
         .iter()
         .map(|g| (g.drawn, g.alpha))
         .collect()
@@ -1218,7 +1218,7 @@ fn a_declared_close_runs_on_the_ghost_through_a_hot_reload() {
 /// How the frame for `t` draws each ghost beyond moving, scaling and fading it.
 fn ghost_looks(fx: &mut Fx, t: MonoTime) -> Vec<Option<GhostLook>> {
     fx.begin_frame(OUT, t);
-    let drawn = fx.ghosts(OUT, &output(), t);
+    let drawn = fx.ghosts(OUT, &output(), t, true);
     drawn.into_iter().map(|ghost| ghost.look).collect()
 }
 
@@ -1389,10 +1389,14 @@ fn a_ghost_squeezed_as_it_turns_is_drawn_on_the_output_it_crosses() {
     fx.give_ghost_image(ghost.expect("a ghost"), Some(()));
     let t = at_ms(10_050);
     fx.begin_frame(OUT, t);
-    let look = fx.ghosts(OUT, &left, t).pop().expect("a ghost").look;
+    let look = fx.ghosts(OUT, &left, t, true).pop().expect("a ghost").look;
     let squeeze = look.expect("its look").visual.squeeze.expect("a squeeze");
     assert_eq!((squeeze.into.left(), squeeze.into.top()), (300.0, 1600.0));
-    assert_eq!(fx.ghosts(OutputId(2), &right, t).len(), 1, "it crosses it");
+    assert_eq!(
+        fx.ghosts(OutputId(2), &right, t, true).len(),
+        1,
+        "it crosses it"
+    );
 }
 
 /// m7-plan 4.9 (F's hot reload scenarios): an open whose choice names a declared effect runs

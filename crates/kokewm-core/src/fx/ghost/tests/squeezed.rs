@@ -37,7 +37,7 @@ fn zap(ms: u64) -> TransitionChoice {
 /// a live window's.
 fn ghost_as(fx: &mut Fx<Image>, target: MonoTime) -> VisualState {
     fx.begin_frame(LEFT, target);
-    let ghosts = fx.ghosts(LEFT, &output_area(LEFT), target);
+    let ghosts = fx.ghosts(LEFT, &output_area(LEFT), target, true);
     let [ghost] = &ghosts[..] else {
         panic!("one ghost: {ghosts:?}");
     };

@@ -66,7 +66,7 @@ fn frames_of(
                 continue;
             }
             fx.begin_frame(output, t);
-            let shown = !fx.ghosts(output, &area, t).is_empty();
+            let shown = !fx.ghosts(output, &area, t, true).is_empty();
             if output == asked {
                 drew.push((ms, shown));
             }

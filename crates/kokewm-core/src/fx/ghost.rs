@@ -91,12 +91,14 @@ struct Laid {
 }
 
 impl LeftBy {
-    /// The image as `visual`, a look of the frame before the user's turn of it, draws it.
-    fn laid(&self, visual: VisualState) -> Laid {
+    /// The image as `visual`, a look of the frame before the user's turn of it, draws it; without
+    /// its squeeze unless it `bends` on a mesh.
+    fn laid(&self, visual: VisualState, bends: bool) -> Laid {
         let mut visual = visual;
         if self.turn != WindowTurn::default() {
             visual = visual.turned_by(self.turn);
         }
+        visual.squeeze = visual.squeeze.filter(|_| bends);
         visual.alpha *= self.alpha;
         Laid {
             drawn: mapped(self.area, self.frame, visual.drawn),
@@ -218,7 +220,7 @@ impl<G> Ghost<G> {
     fn may_show_on(&self, area: &Rect<f64, GlobalLogical>, target: MonoTime) -> bool {
         let Self { left, motion, .. } = self;
         let closed_there = || {
-            let closed = left.laid(VisualState::identity(left.frame));
+            let closed = left.laid(VisualState::identity(left.frame), false);
             closed.reach().is_some_and(|reach| reach.intersects(area))
         };
         left.alpha > 0.0 && !motion.is_over(target) && (!motion.stays() || closed_there())
@@ -476,13 +478,15 @@ impl<G> Fx<G> {
     }
 
     /// The ghosts that `output`'s frame (whose logical area is `area`) draws at `target`,
-    /// front to back (the latest closed in front), after [`Fx::begin_frame`]. The output needs
+    /// front to back (the latest closed in front), after [`Fx::begin_frame`]; none on a mesh
+    /// unless `bends`, as where a ghost is drawn picks the outputs that draw it. The output needs
     /// another frame while one may show there ([`Ghost::may_show_on`]).
     pub(crate) fn ghosts(
         &mut self,
         output: OutputId,
         area: &Rect<f64, GlobalLogical>,
         target: MonoTime,
+        bends: bool,
     ) -> Vec<DrawnGhost<'_, G>> {
         self.evaluate_declared_ghosts(target);
         let mut drawn = Vec::new();
@@ -491,7 +495,7 @@ impl<G> Fx<G> {
                 self.moving.insert(output);
             }
             let laid = ghost.motion.drawn_at(target, ghost.left.frame);
-            let laid = laid.map(|visual| ghost.left.laid(visual));
+            let laid = laid.map(|visual| ghost.left.laid(visual, bends));
             let shown = laid.filter(|laid| laid.alpha > 0.0).and_then(|laid| {
                 let reach = laid.reach().filter(|reach| reach.intersects(area))?;
                 Some((laid, reach))

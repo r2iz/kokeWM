@@ -379,7 +379,7 @@ fn a_ghost_whose_copy_was_dropped_ends_on_the_gpu() {
         let state = gpu.fixture().state_mut();
         let fx = state.fx_mut();
         fx.begin_frame(output, after(start, 30));
-        let ghosts = fx.ghosts(output, &area, after(start, 30));
+        let ghosts = fx.ghosts(output, &area, after(start, 30), true);
         ghosts[0].image.snapshot.draw().expect("a copied snapshot")
     };
     gpu.fixture().state_mut().offscreen_dropped(&[draw]);
