@@ -1063,6 +1063,13 @@ fn nested_xdp_gnome_switchable_share() {
     }
     let read = reader.join().expect("the reader");
     assert!(read.ended.is_none(), "the reader ended: {:?}", read.ended);
+    let rewritten = read.frames.iter().filter(|f| f.rewritten).count();
+    assert_eq!(
+        rewritten,
+        0,
+        "of {} while they were read",
+        read.frames.len()
+    );
     let taken = read.format.map(|f| (f.width, f.height));
     assert_eq!(taken, Some(window_size()));
 
@@ -1172,6 +1179,13 @@ fn nested_xdp_gnome_virtual_monitor() {
     }
     let read = reader.join().expect("the reader");
     assert!(read.ended.is_none(), "the reader ended: {:?}", read.ended);
+    let rewritten = read.frames.iter().filter(|f| f.rewritten).count();
+    assert_eq!(
+        rewritten,
+        0,
+        "of {} while they were read",
+        read.frames.len()
+    );
     let taken = read.format.map(|f| (f.width, f.height));
     assert_eq!(taken, Some(VIRTUAL_SIZE));
     // Only the window sent there comes into the frames, whole and where it is said to be.

@@ -9,6 +9,7 @@
 //! real.
 
 mod connection;
+mod reading;
 mod withdrawn;
 
 use std::collections::HashMap;

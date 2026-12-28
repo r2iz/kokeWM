@@ -54,6 +54,8 @@ struct Entry {
     dequeued: bool,
     /// The sequence number of the frame it was last queued with.
     frame: Option<u64>,
+    /// A consumer began to read it since then.
+    read: bool,
 }
 
 /// The id of a cursor that is on the frame (0 is invalid: no cursor; Mutter's is 1 too).
@@ -85,7 +87,31 @@ impl BufferTable {
 
     /// The buffers the app has: free, or drawn into.
     pub(crate) fn out(&self) -> impl Iterator<Item = BufferId> {
-        self.entries.iter().filter(|e| e.dequeued).map(|e| e.id)
+        let out = self.entries.iter().filter(|e| e.dequeued && !e.read);
+        out.map(|e| e.id)
+    }
+
+    /// Whether the app may draw into the buffer `id`, which it has: no consumer reads it. One
+    /// that is read is the app's again once it is [`done`](Self::done).
+    pub(crate) fn claim(&mut self, id: BufferId) -> bool {
+        let mut out = self.entries.iter_mut().filter(|e| e.dequeued && !e.read);
+        let Some(entry) = out.find(|e| e.id == id) else {
+            return false;
+        };
+        entry.read = is_read(entry.raw);
+        !entry.read
+    }
+
+    /// The buffers not to be [claimed](Self::claim) that no consumer reads any more: the app's
+    /// from now on.
+    pub(crate) fn done(&mut self) -> Vec<BufferId> {
+        let read = self.entries.iter_mut().filter(|e| e.read);
+        let done = read.filter(|e| !is_read(e.raw));
+        done.map(|e| {
+            e.read = false;
+            e.id
+        })
+        .collect()
     }
 
     /// The memory of the buffer `id`.
@@ -119,6 +145,7 @@ pub(crate) fn listen(
                     plane_size,
                     dequeued: false,
                     frame: None,
+                    read: false,
                 });
                 shared.buffer_added(id);
             } else {
@@ -218,6 +245,10 @@ fn give_memory(raw: NonNull<pw_sys::pw_buffer>, memory: &BufferMemory, plane_siz
 /// DRM's LINEAR modifier.
 const LINEAR: u64 = 0;
 
+/// What a producer that has a buffer counts for in its busy metadata
+/// (`pw_stream_dequeue_buffer`).
+const PRODUCER: u32 = 1;
+
 /// The flags of the data of a buffer in `memory`: read and written, and mappable with a
 /// plain mmap when it is a memfd or a LINEAR dmabuf (PipeWire maps a dmabuf for a consumer
 /// that maps its buffers only if it is said to be).
@@ -261,15 +292,44 @@ pub(crate) fn dequeue_all(
     freed
 }
 
+/// Whether a consumer reads the buffer `raw`, which its producer has. (Without the metadata that
+/// tells so, none is known to.)
+fn is_read(raw: NonNull<pw_sys::pw_buffer>) -> bool {
+    let Some((buffer, _)) = spa_buffer_of(raw) else {
+        return false;
+    };
+    let size = std::mem::size_of::<spa_sys::spa_meta_busy>();
+    // SAFETY: a live buffer's `spa_buffer` (above), whose metas this searches.
+    let busy = unsafe { spa_sys::spa_buffer_find_meta_data(buffer, spa_sys::SPA_META_Busy, size) };
+    if busy.is_null() {
+        return false;
+    }
+    let count = busy
+        .wrapping_byte_add(std::mem::offset_of!(spa_sys::spa_meta_busy, count))
+        .cast::<u32>();
+    if !count.is_aligned() {
+        return false;
+    }
+    // SAFETY: the count (aligned, checked above) of a busy meta of at least its size, in memory
+    // mapped as long as the buffer lives. The consumers change it: read once, by value.
+    let count = unsafe { count.read_volatile() };
+    count > PRODUCER
+}
+
 /// Writes `fill` into the free buffer `id` (its chunks span its planes) and queues it: the
-/// next cycle ([`trigger`]) of `stream` hands it over. False if `id` is not a free buffer.
+/// next cycle ([`trigger`]) of `stream` hands it over. False if `id` is not a free buffer, or one
+/// [found to be read](BufferTable::claim).
 pub(crate) fn queue(
     stream: &Stream,
     table: &mut BufferTable,
     id: BufferId,
     fill: &FrameFill<'_>,
 ) -> bool {
-    let Some(entry) = table.entries.iter_mut().find(|e| e.id == id && e.dequeued) else {
+    let Some(entry) = table
+        .entries
+        .iter_mut()
+        .find(|e| e.id == id && e.dequeued && !e.read)
+    else {
         return false;
     };
     let raw = entry.raw;

@@ -779,6 +779,7 @@ fn read_of(seqs: &[u64], stalls: Vec<Stall>) -> Read {
             changed: None,
             uncovered: None,
             colors: Vec::new(),
+            rewritten: false,
         })
         .collect();
     Read {

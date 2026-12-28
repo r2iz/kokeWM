@@ -10,33 +10,33 @@ use std::os::unix::fs::FileExt as _;
 
 use super::*;
 
-const SIDE: u32 = 64;
+pub(super) const SIDE: u32 = 64;
 /// Its first pixel says what a frame shows, whole.
-const BEFORE: [u8; 4] = [0, 0, 255, 255];
-const AFTER: [u8; 4] = [255, 0, 0, 255];
+pub(super) const BEFORE: [u8; 4] = [0, 0, 255, 255];
+pub(super) const AFTER: [u8; 4] = [255, 0, 0, 255];
 /// Every other one without what the test is about, where that has to be shown to matter.
 const ROUNDS: usize = 24;
 
 /// A stream and the consumers linked to it, each on a connection of its own.
-struct Rig {
+pub(super) struct Rig {
     // Dropped before the connections they are on.
-    readers: Vec<Reader>,
-    stream: VideoStream,
+    pub(super) readers: Vec<Reader>,
+    pub(super) stream: VideoStream,
     connection: PipeWire,
-    reader_pw: Vec<PipeWire>,
+    pub(super) reader_pw: Vec<PipeWire>,
     memory: HashMap<BufferId, std::fs::File>,
-    free: Vec<BufferId>,
+    pub(super) free: Vec<BufferId>,
     /// Whether frames flowed, as the stream was told, since [`Self::forget`].
     heard: Vec<bool>,
     /// How often the consumers were to negotiate again.
     renegotiated: usize,
-    _pipewire: PrivatePipeWire,
-    _sandbox: Sandbox,
+    pipewire: PrivatePipeWire,
+    sandbox: Sandbox,
 }
 
 impl Rig {
     /// The consumers take frames.
-    fn new(test: &str, readers: usize) -> Self {
+    pub(super) fn new(test: &str, readers: usize) -> Self {
         let mut rig = Self::linked(test, readers);
         rig.until("they stream", |rig| {
             rig.readers.iter().all(Reader::streaming) && !rig.free.is_empty()
@@ -45,23 +45,13 @@ impl Rig {
     }
 
     /// The consumers are linked, and yet to negotiate.
-    fn linked(test: &str, readers: usize) -> Self {
+    pub(super) fn linked(test: &str, readers: usize) -> Self {
         let sandbox = sandbox(test);
         let pipewire = PrivatePipeWire::start(&sandbox).expect("a PipeWire");
         let remote = PipeWireRemote::new(sandbox.pipewire_remote()).unwrap();
         let config = client_config(&pipewire);
         let connect = || PipeWire::connect(&remote, &config).expect("a connection");
-        let offer = StreamOffer {
-            width: SIDE,
-            height: SIDE,
-            sizes: None,
-            max_fps: 60,
-            formats: vec![FormatOffer {
-                fourcc: XRGB8888,
-                modifiers: Vec::new(),
-            }],
-            cursor: false,
-        };
+        let offer = Self::offer();
         let connection = connect();
         let allocator = Box::new(crate::app::screencast::allocator::CastAllocator::new(None));
         let stream = connection
@@ -80,8 +70,8 @@ impl Rig {
             free: Vec::new(),
             heard: Vec::new(),
             renegotiated: 0,
-            _pipewire: pipewire,
-            _sandbox: sandbox,
+            pipewire,
+            sandbox,
         };
         rig.until("the nodes are placed", |rig| {
             rig.stream.node().is_some() && rig.readers.iter().all(|r| r.node().is_some())
@@ -96,8 +86,29 @@ impl Rig {
         rig
     }
 
+    /// What the stream offers.
+    pub(super) fn offer() -> StreamOffer {
+        StreamOffer {
+            width: SIDE,
+            height: SIDE,
+            sizes: None,
+            max_fps: 60,
+            formats: vec![FormatOffer {
+                fourcc: XRGB8888,
+                modifiers: Vec::new(),
+            }],
+            cursor: false,
+        }
+    }
+
+    /// Where its PipeWire is, for a consumer on a thread of its own.
+    pub(super) fn address(&self) -> (PipeWireRemote, ClientConfig) {
+        let remote = PipeWireRemote::new(self.sandbox.pipewire_remote()).unwrap();
+        (remote, client_config(&self.pipewire))
+    }
+
     /// The stream takes in what it was told.
-    fn hear(&mut self) {
+    pub(super) fn hear(&mut self) {
         for event in self.stream.events() {
             match event {
                 StreamEvent::Added { id, mut memory } => {
@@ -128,7 +139,7 @@ impl Rig {
         thread::sleep(Duration::from_millis(1));
     }
 
-    fn turn(&mut self) {
+    pub(super) fn turn(&mut self) {
         self.connection.dispatch().expect("a dispatch");
         self.hear();
         self.turn_readers();
@@ -144,7 +155,7 @@ impl Rig {
     }
 
     /// The consumers are behind: the stream's cycles run, and none of them reads.
-    fn turn_alone(&mut self) {
+    pub(super) fn turn_alone(&mut self) {
         for _ in 0..4 {
             self.end_a_cycle();
             self.hear();
@@ -152,7 +163,7 @@ impl Rig {
     }
 
     /// The cycle that runs ends, no consumer reading.
-    fn end_a_cycle(&mut self) {
+    pub(super) fn end_a_cycle(&mut self) {
         for _ in 0..4 {
             self.connection.dispatch().expect("a dispatch");
             thread::sleep(Duration::from_micros(200));
@@ -160,13 +171,13 @@ impl Rig {
     }
 
     /// The next frame finds no free buffer.
-    fn miss(&mut self) {
+    pub(super) fn miss(&mut self) {
         self.stream.recycle();
         self.hear();
     }
 
     #[track_caller]
-    fn until(&mut self, what: &str, mut is: impl FnMut(&mut Self) -> bool) {
+    pub(super) fn until(&mut self, what: &str, mut is: impl FnMut(&mut Self) -> bool) {
         for _ in 0..TIMEOUT.as_millis() {
             if is(self) {
                 return;
@@ -178,11 +189,14 @@ impl Rig {
 
     /// A free buffer, if there is one, goes out showing `pixel`: the one free for longest, which
     /// leaves what the last frames show for a consumer that is behind.
-    fn queue(&mut self, pixel: [u8; 4]) -> bool {
+    pub(super) fn queue(&mut self, pixel: [u8; 4]) -> bool {
         if self.free.is_empty() {
             return false;
         }
         let id = self.free.remove(0);
+        if !self.stream.claim(id) {
+            return self.queue(pixel);
+        }
         let pixels = pixel.repeat((SIDE * SIDE) as usize);
         self.memory[&id].write_all_at(&pixels, 0).expect("drawn");
         self.stream
@@ -193,7 +207,7 @@ impl Rig {
 
     /// Queues `pixel` as a cast does, now and then, until `reader` got `frames` more; returns
     /// what those show.
-    fn show(&mut self, pixel: [u8; 4], reader: usize, frames: usize) -> Vec<[u8; 4]> {
+    pub(super) fn show(&mut self, pixel: [u8; 4], reader: usize, frames: usize) -> Vec<[u8; 4]> {
         let mut got = Vec::new();
         for n in 0..TIMEOUT.as_millis() {
             if n % 4 == 0 && !self.queue(pixel) {
@@ -210,7 +224,7 @@ impl Rig {
     }
 
     /// Every frame queued went out, and `count` buffers came back.
-    fn drain(&mut self, count: usize) {
+    pub(super) fn drain(&mut self, count: usize) {
         self.until("the buffers come back", |rig| {
             rig.miss();
             rig.free.len() >= count
@@ -220,7 +234,7 @@ impl Rig {
 
     /// Queues `count` frames of `pixel`, between which nothing runs.
     #[track_caller]
-    fn fill(&mut self, pixel: [u8; 4], count: usize) {
+    pub(super) fn fill(&mut self, pixel: [u8; 4], count: usize) {
         for _ in 0..count {
             assert!(self.queue(pixel), "no buffer is free");
         }

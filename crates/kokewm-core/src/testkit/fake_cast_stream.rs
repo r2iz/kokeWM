@@ -43,6 +43,10 @@ struct Inner {
     held: Vec<BufferId>,
     /// The buffers the consumer holds.
     consumer: Vec<BufferId>,
+    /// The one of `held` the cast last asked to draw into.
+    claimed: Option<BufferId>,
+    /// Those of `held` the consumer reads.
+    read: Vec<BufferId>,
     /// The consumer is paused: the frames queued wait in the stream.
     paused: bool,
     /// The frames that wait in the stream for the consumer.
@@ -136,6 +140,7 @@ impl FakeStream {
         let buffers = std::mem::take(&mut inner.buffers);
         inner.memory.clear();
         inner.held.clear();
+        inner.read.clear();
         inner.consumer.clear();
         inner.waiting.clear();
         for id in buffers {
@@ -151,6 +156,26 @@ impl FakeStream {
             inner.held.push(id);
             inner.events.push(StreamEvent::Free(id));
         }
+    }
+
+    /// The buffer the cast was last allowed to draw into.
+    pub(crate) fn claimed(&self) -> Option<BufferId> {
+        self.0.borrow().claimed
+    }
+
+    /// The consumer, which was behind, begins to read the frame in `id`, a buffer that is free
+    /// again already.
+    pub(crate) fn read_late(&self, id: BufferId) {
+        let mut inner = self.inner();
+        assert!(inner.held.contains(&id), "{id:?} is not free");
+        inner.read.push(id);
+    }
+
+    /// The consumer is done with what it [read late](Self::read_late).
+    pub(crate) fn done_reading(&self) {
+        let mut inner = self.inner();
+        let read = std::mem::take(&mut inner.read);
+        inner.events.extend(read.into_iter().map(StreamEvent::Free));
     }
 
     /// The consumer pauses: it takes no frame until [`Self::resume`].
@@ -287,6 +312,15 @@ struct FakeCastStream(FakeStream);
 impl CastStream for FakeCastStream {
     fn events(&mut self) -> Vec<StreamEvent> {
         std::mem::take(&mut self.0.inner().events)
+    }
+
+    fn claim(&mut self, id: BufferId) -> bool {
+        let mut inner = self.0.inner();
+        if inner.read.contains(&id) {
+            return false;
+        }
+        inner.claimed = Some(id);
+        true
     }
 
     fn queue(&mut self, id: BufferId, meta: &FrameMeta) -> Result<u64, StreamError> {

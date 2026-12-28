@@ -12,6 +12,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use pipewire::core::CoreRc;
 use pipewire::link::Link;
@@ -66,6 +67,8 @@ pub struct ReadFrame {
     /// Where it shows the colors the reader looks for ([`Reader::look_for`]), in their order
     /// (none if its memory could not be mapped).
     pub colors: Vec<ColorShown>,
+    /// Its buffer was written again while the reader had it.
+    pub rewritten: bool,
 }
 
 /// Where a frame shows a color, all of its pixels looked at.
@@ -174,6 +177,8 @@ struct Seen {
     look_for: Vec<[u8; 3]>,
     /// The frames to read whose buffers do not go back.
     keeps: usize,
+    /// How long the reader has each buffer.
+    lingers: Duration,
     /// The sampled pixels of the frame read last.
     previous: Option<Grid>,
     format: Option<VideoFormat>,
@@ -291,12 +296,19 @@ impl Reader {
                     let grid = bytes
                         .zip(format)
                         .and_then(|(bytes, format)| grid(bytes, stride, &format));
+                    let lingers = seen.borrow().lingers;
+                    std::thread::sleep(lingers);
                     let sample = grid.as_ref().map(|g| hash(&g.pixels));
                     let mut seen = seen.borrow_mut();
                     let colors = bytes
                         .zip(format)
                         .and_then(|(bytes, format)| shown(bytes, stride, &format, &seen.look_for))
                         .unwrap_or_default();
+                    let now = bytes
+                        .zip(format)
+                        .and_then(|(bytes, format)| self::grid(bytes, stride, &format));
+                    let rewritten = buffer.find_meta::<MetaHeader>().map(MetaHeader::seq) != seq
+                        || now.map(|g| g.pixels) != grid.as_ref().map(|g| g.pixels.clone());
                     let compared = match (&seen.previous, &grid) {
                         (Some(before), Some(after)) if before.size == after.size => {
                             Some(compare(before, after, damage.as_deref()))
@@ -316,6 +328,7 @@ impl Reader {
                         changed: compared.map(|c| c.0),
                         uncovered: compared.and_then(|c| c.1),
                         colors,
+                        rewritten,
                     });
                     if let Some(keeps) = seen.keeps.checked_sub(1) {
                         seen.keeps = keeps;
@@ -397,6 +410,11 @@ impl Reader {
     /// Has the reader keep the buffers of the next `count` frames, never to give them back.
     pub fn keep(&self, count: usize) {
         self.seen.borrow_mut().keeps = count;
+    }
+
+    /// Has the reader take `time` over each frame from now on, with its buffer.
+    pub fn linger(&self, time: Duration) {
+        self.seen.borrow_mut().lingers = time;
     }
 
     /// The frames read since the last call.

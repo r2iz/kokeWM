@@ -532,6 +532,27 @@ fn black_that_did_not_come_is_drawn_again_at_once() {
     }
 }
 
+/// So is one that is not written, as the consumer began to read the buffer it was to go into.
+#[test]
+fn black_that_was_not_written_is_drawn_again_at_once() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let mut drawer = FakeCaptureDrawer::new();
+    let (_app, _toplevel) = mapped(&mut fixture);
+    let window = ShareTarget::Window(windows(&fixture)[0]);
+    let stream = switchable(&mut fixture);
+    turn(&mut fixture, &stream, &mut drawer, window);
+    iteration(&mut fixture, &stream, &mut drawer);
+    switch(&mut fixture, ShareTarget::Nothing);
+    assert_eq!(draw_offscreens(&mut fixture, &mut drawer, true).len(), 1);
+    stream.read_late(stream.claimed().expect("it is drawn"));
+    drawer.complete();
+    fixture.state_mut().refresh_published();
+    assert_eq!(stream.take_queued(), []);
+
+    let (contents, queued) = iteration(&mut fixture, &stream, &mut drawer);
+    assert_eq!((contents, queued.len()), (vec![WITHHELD], 1));
+}
+
 /// What it shows went (the window closed, the output was unplugged): black, and it goes on.
 /// Another cast of the window ends as ever.
 #[test]

@@ -63,7 +63,7 @@ pub enum StreamEvent {
         /// Its memory.
         memory: BufferMemory,
     },
-    /// The buffer is free: the app may draw into it and queue it.
+    /// The buffer is free: the app may [claim](VideoStream::claim) it, draw into it and queue it.
     Free(BufferId),
     /// The buffer is gone (a new format, the end).
     Removed(BufferId),
@@ -319,6 +319,11 @@ impl VideoStream {
                     shared.events.push(StreamEvent::Free(id));
                 }
             }
+            for id in shared.table.done() {
+                if shared.current(id) {
+                    shared.events.push(StreamEvent::Free(id));
+                }
+            }
         }
         self.keep_from_a_paused_consumer();
         self.hand_over();
@@ -338,6 +343,13 @@ impl VideoStream {
     /// How many buffers the stream has.
     pub fn buffers(&self) -> usize {
         self.shared.borrow().table.len()
+    }
+
+    /// Whether the free buffer `id` may be drawn into now. A consumer that is behind may begin to
+    /// read the frame it held only after it was told to be free ([`StreamEvent::Free`]): it is
+    /// not then, until told so again.
+    pub fn claim(&mut self, id: BufferId) -> bool {
+        self.shared.borrow_mut().table.claim(id)
     }
 
     /// Hands the free buffer `id`, drawn into, to the consumer with `meta`, as the stream's
@@ -425,10 +437,10 @@ impl VideoStream {
 
     /// Has the buffers the consumer is done with come back, after a frame found no free one: they
     /// are looked for at the end of each graph cycle, for which one without a frame runs if no
-    /// other does or is to. Such a one may show the consumer an older frame than its last: while that may
-    /// be one from before others were taken back, the buffers the app has are waited for, and
-    /// without any the consumer negotiates again ([`StreamEvent::FormatLost`]). Nothing while it
-    /// takes no frames.
+    /// other does or is to. Such a one may show the consumer an older frame than its last: while
+    /// that may be one from before others were taken back, the buffers the app has are waited
+    /// for, and without any the consumer negotiates again ([`StreamEvent::FormatLost`]). Nothing
+    /// while it takes no frames.
     pub fn recycle(&mut self) {
         let (runs, waits) = {
             let mut shared = self.shared.borrow_mut();

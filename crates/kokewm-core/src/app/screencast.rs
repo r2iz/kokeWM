@@ -664,6 +664,9 @@ impl State {
             if let Some(at) = followed.drawn {
                 scheduler.taken(cast.sink.id, at);
             }
+            if followed.unwritten {
+                scheduler.repeat(cast.sink.id);
+            }
             if followed.unchanged {
                 scheduler.unchanged(cast.sink.id);
             }

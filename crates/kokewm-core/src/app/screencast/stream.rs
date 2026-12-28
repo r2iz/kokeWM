@@ -15,6 +15,10 @@ pub(crate) trait CastStream {
     /// What happened since the last call (the buffers the consumer gave back included).
     fn events(&mut self) -> Vec<StreamEvent>;
 
+    /// Whether the free buffer `id` may be drawn into now: not while the consumer reads it, which
+    /// it may begin to after it was told to be free. It is told so again once it is.
+    fn claim(&mut self, id: BufferId) -> bool;
+
     /// Hands the free buffer `id`, drawn into, to the consumer: the frame's sequence number.
     fn queue(&mut self, id: BufferId, meta: &FrameMeta) -> Result<u64, StreamError>;
 
@@ -36,6 +40,10 @@ pub(crate) trait CastStream {
 impl CastStream for VideoStream {
     fn events(&mut self) -> Vec<StreamEvent> {
         VideoStream::events(self)
+    }
+
+    fn claim(&mut self, id: BufferId) -> bool {
+        VideoStream::claim(self, id)
     }
 
     fn queue(&mut self, id: BufferId, meta: &FrameMeta) -> Result<u64, StreamError> {

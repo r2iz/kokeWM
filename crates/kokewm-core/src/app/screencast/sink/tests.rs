@@ -29,6 +29,10 @@ impl CastStream for Consumer {
         self.says.take()
     }
 
+    fn claim(&mut self, _: BufferId) -> bool {
+        true
+    }
+
     fn queue(&mut self, _: BufferId, _: &FrameMeta) -> Result<u64, StreamError> {
         Ok(0)
     }

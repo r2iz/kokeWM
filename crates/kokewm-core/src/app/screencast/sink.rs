@@ -3,11 +3,11 @@
 //! fed from its source's scene at the stream's interval.
 //!
 //! - The stream's buffers are the ring's targets ([`BufferRing`], four at most): a buffer
-//!   the consumer gave back is free; a frame is drawn into a free one (a dmabuf as a render
-//!   target, a memfd through the cast's own image and a readback), and queued once its GPU
-//!   work completed. A due frame that finds no free buffer is missed. A frame is told the
-//!   transform its source had when it was asked for, though the source turned before the
-//!   frame completed.
+//!   that came back is free, unless the consumer turns out to read it ([`CastStream::claim`]);
+//!   a frame is drawn into a free one (a dmabuf as a render target, a memfd through the cast's
+//!   own image and a readback), and queued once its GPU work completed. A due frame that finds
+//!   no free buffer is missed. A frame is told the transform its source had when it was asked
+//!   for, though the source turned before the frame completed.
 //! - Each buffer remembers what it shows, so that a frame redraws what changed since that
 //!   buffer's own frame (the consumer is told that much as damage, or more), and in which
 //!   tone: a frame of another tone (m5b-plan 4.11) is drawn whole.
@@ -268,6 +268,8 @@ pub(super) struct Followed {
     pub(super) unchanged: bool,
     /// The riding frame was not drawn: it rides again.
     pub(super) again: bool,
+    /// A drawn frame was not written, as the consumer reads its buffer: one is due again.
+    pub(super) unwritten: bool,
     /// A withdrawn frame's buffer is free now: a frame that was missed can be drawn.
     pub(super) freed: bool,
     /// Frames queued to the consumer.
@@ -597,6 +599,29 @@ impl CastSink {
         self.riding.is_some() || !self.drawn.is_empty()
     }
 
+    /// A free buffer the consumer does not read, of the device generation `generation`. One that
+    /// it reads is its own until the stream tells that it is free again.
+    fn acquire(&mut self, generation: u64) -> Option<(Lease, CastTarget)> {
+        loop {
+            let (fresh, buffers) = (&mut self.fresh, &self.buffers);
+            let acquired = self.ring.acquire(generation, || {
+                let id = fresh.pop_front().ok_or(())?;
+                let buffer = buffers.iter().find(|b| b.id == id).ok_or(())?;
+                Ok::<_, ()>(CastTarget {
+                    buffer: id,
+                    dest: buffer.dest.clone(),
+                })
+            });
+            let acquired = acquired.ok()??;
+            let (lease, target) = (acquired.lease, acquired.target.clone());
+            self.slots.retain(|(b, _)| *b != target.buffer);
+            self.slots.push((target.buffer, lease));
+            if self.stream.claim(target.buffer) {
+                return Some((lease, target));
+            }
+        }
+    }
+
     /// Picks a free buffer for a frame `force`d or drawn only on a change, of the device
     /// generation `generation`, and hands out its encode, encoded with `color`; a sink that
     /// tells the cursor draws it into this frame instead if `embeds`.
@@ -611,21 +636,9 @@ impl CastSink {
         if self.riding.is_some() {
             return Ride::Waiting;
         }
-        let (fresh, buffers) = (&mut self.fresh, &self.buffers);
-        let acquired = self.ring.acquire(generation, || {
-            let id = fresh.pop_front().ok_or(())?;
-            let buffer = buffers.iter().find(|b| b.id == id).ok_or(())?;
-            Ok::<_, ()>(CastTarget {
-                buffer: id,
-                dest: buffer.dest.clone(),
-            })
-        });
-        let (lease, target) = match acquired {
-            Ok(Some(a)) => (a.lease, a.target.clone()),
-            Ok(None) | Err(()) => return Ride::NoBuffer,
+        let Some((lease, target)) = self.acquire(generation) else {
+            return Ride::NoBuffer;
         };
-        self.slots.retain(|(b, _)| *b != target.buffer);
-        self.slots.push((target.buffer, lease));
         let cursor = self.frame_cursor(embeds);
         let embedded = cursor.showing == Showing::Embedded;
         // What shows another tone, or holds the cursor where this frame does not (or the
@@ -653,7 +666,7 @@ impl CastSink {
         self.next = Some((lease, target, mode));
         let Some(request) = self.wants(now) else {
             self.next = None;
-            self.ring.returned(lease, None);
+            self.ring.unused(lease, None);
             return Ride::NoBuffer;
         };
         self.next = None;
@@ -700,18 +713,18 @@ impl CastSink {
                 Receipt::Waiting => {}
                 Receipt::Dropped => {
                     let riding = self.riding.take().expect("a riding frame");
-                    self.ring.returned(riding.lease, None);
+                    self.ring.unused(riding.lease, None);
                     followed.again = true;
                 }
                 Receipt::Answered(CaptureOutcome::Unchanged) => {
                     let riding = self.riding.take().expect("a riding frame");
-                    self.ring.returned(riding.lease, None);
+                    self.ring.unused(riding.lease, None);
                     followed.unchanged = true;
                 }
                 Receipt::Answered(CaptureOutcome::Refused) => {
                     followed.hdr_refused = self.hdr();
                     let riding = self.riding.take().expect("a riding frame");
-                    self.ring.returned(riding.lease, None);
+                    self.ring.unused(riding.lease, None);
                     tracing::debug!("the renderer cannot draw into a cast's buffer");
                     followed.unchanged = true;
                 }
@@ -742,6 +755,14 @@ impl CastSink {
         while !followed.hdr_refused
             && let Some(first) = self.drawn.front_mut()
         {
+            // The GPU draws into a dmabuf already; a memfd is written by the poll.
+            let to_write = (self.buffers.iter())
+                .any(|b| b.id == first.buffer && !matches!(b.dest, CaptureDest::Dmabuf(_)));
+            if to_write && !self.stream.claim(first.buffer) {
+                self.drawn.pop_front();
+                (followed.again, followed.unwritten) = (true, true);
+                continue;
+            }
             match first.drawn.delivery.poll() {
                 Poll::Pending => break,
                 Poll::Ready(Ok(())) => {
