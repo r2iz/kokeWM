@@ -274,11 +274,12 @@ fn a_layer_kept_at_an_earlier_revision_keeps_the_decodes_it_was_drawn_with() {
     use koke_color::{NamedPrimaries, Tf};
 
     use super::{Keeping, Stored, kept_image};
-    use crate::capture::Names;
+    use crate::capture::{AllNames, Names};
     use crate::elements::commit::oracle::decode;
     use crate::vk_smithay::layer_store::LayerStore;
 
-    let called = |title: &str| vec![Arc::new(Names::new("org.example.Browser", title))];
+    let called =
+        |title: &str| AllNames::from(vec![Arc::new(Names::new("org.example.Browser", title))]);
     let now = || (Vec::new(), called("News"));
     let pq = decode(Tf::St2084Pq, NamedPrimaries::Bt2020, None);
     let revision = |content| LayerRevision {

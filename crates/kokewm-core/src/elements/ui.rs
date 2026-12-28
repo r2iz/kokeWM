@@ -45,8 +45,6 @@ pub(crate) mod ids;
 pub(crate) mod ops;
 pub(crate) mod place;
 
-use std::sync::Arc;
-
 use koke_geom::{Affine2, Homography, OutputPhysical, Point, Rect, Scale120, Size};
 use koke_render::ops::TextureColor;
 use koke_ui::{Color, Fill, Item, NodeId, Paint, Part, TextPaint, TextShadow, UiScene};
@@ -62,7 +60,7 @@ use super::commit::commit_of;
 use super::effect::{EffectRenderer, PlaneEffect, Radii, RoundedArea, SdfShape, ShapePlace};
 use super::plane::{PlaneElement, ShapeElement};
 use super::scene::EffectNamespace;
-use crate::capture::{Names, TextUnder};
+use crate::capture::{AllNames, TextUnder};
 use crate::geom_bridge::rect_to_smithay;
 use crate::wm::WindowId;
 
@@ -315,19 +313,11 @@ impl<T> UiPiece<T> {
     }
 }
 
-/// The names that count for the texts of `pieces`, each once.
-pub(crate) fn text_names<T>(pieces: &[UiPiece<T>]) -> Vec<Arc<Names>> {
-    let mut names: Vec<Arc<Names>> = Vec::new();
-    for name in pieces
-        .iter()
-        .filter_map(UiPiece::under)
-        .flat_map(TextUnder::names)
-    {
-        if !names.contains(name) {
-            names.push(Arc::clone(name));
-        }
-    }
-    names
+/// The names that count for the texts of `pieces`.
+pub(crate) fn text_names<T>(pieces: &[UiPiece<T>]) -> AllNames {
+    (pieces.iter().filter_map(UiPiece::under))
+        .flat_map(TextUnder::lists)
+        .collect()
 }
 
 /// How an effect draws a decoration's window (m4-plan E6, E7; as `elements::decoration`'s

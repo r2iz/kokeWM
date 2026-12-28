@@ -24,7 +24,7 @@ pub(crate) mod bent;
 pub(crate) mod decorated;
 
 use std::rc::Rc;
-use std::sync::{Arc, Once};
+use std::sync::Once;
 
 use koke_color::{AdaptKind, AdaptStage, SurfaceDecode};
 use koke_geom::Scale120;
@@ -41,7 +41,7 @@ use crate::app::capture::names_shown;
 use crate::app::color::planned_colors;
 use crate::app::color::revision::WindowColors;
 use crate::app::ui::paint::cards::CardDecorations;
-use crate::capture::Names;
+use crate::capture::AllNames;
 use crate::elements::color::{ColorRenderer, RootColor, SceneColor};
 use crate::elements::commit::commit_of;
 use crate::elements::declared::NodeContent;
@@ -152,7 +152,7 @@ struct LayerKey {
 struct Stored<I = OffscreenImage> {
     image: I,
     decodes: Vec<SurfaceDecode>,
-    names: Vec<Arc<Names>>,
+    names: AllNames,
 }
 
 /// The windows' raw layers, kept by what they show.
@@ -194,7 +194,7 @@ pub(crate) struct WindowLayer {
     /// from them).
     pub(crate) decodes: Vec<SurfaceDecode>,
     /// The names of its window's contents, as it shows them ([`names_shown`]).
-    pub(crate) names: Vec<Arc<Names>>,
+    pub(crate) names: AllNames,
 }
 
 /// Whether asking for a layer as it is kept keeps it from the maintenance's forgetting
@@ -238,7 +238,7 @@ struct Seen<E> {
     revision: LayerRevision,
     change: LayerChange,
     decodes: Vec<SurfaceDecode>,
-    names: Vec<Arc<Names>>,
+    names: AllNames,
 }
 
 impl WindowLayers {
@@ -330,7 +330,7 @@ impl WindowLayers {
         &mut self,
         key: &LayerKey,
         revision: &LayerRevision,
-        now: (Vec<SurfaceDecode>, Vec<Arc<Names>>),
+        now: (Vec<SurfaceDecode>, AllNames),
         keeping: Keeping,
         layer: impl FnOnce(Stored, LayerRevision) -> WindowLayer,
     ) -> Option<KeptLayer> {
@@ -427,7 +427,7 @@ impl WindowLayers {
         };
         let smithay_scale = render_scale_to_smithay(scale);
         let color = planned_colors();
-        let names = root.window().map_or_else(Vec::new, names_shown);
+        let names = root.window().map_or_else(AllNames::default, names_shown);
         let (mut elements, decodes, geometry, colors): (Vec<LayerSurfaceElement<_>>, _, _, _) =
             match root {
                 LayerRoot::Client(window) => (
@@ -799,7 +799,7 @@ fn kept_image<K: PartialEq, I: Clone, D: PartialEq>(
     store: &mut LayerStore<K, Stored<I>, D>,
     key: &K,
     revision: &LayerRevision,
-    (decodes, names): (Vec<SurfaceDecode>, Vec<Arc<Names>>),
+    (decodes, names): (Vec<SurfaceDecode>, AllNames),
     keeping: Keeping,
 ) -> Option<(Stored<I>, LayerRevision)> {
     let (stored, shows) = match keeping {

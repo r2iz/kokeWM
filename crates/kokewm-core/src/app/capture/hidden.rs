@@ -25,7 +25,6 @@
 //! contents it hid as they were taken ([`PictureOf`]).
 
 use std::collections::HashSet;
-use std::sync::Arc;
 
 use smithay::desktop::{LayerSurface, Window};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -33,7 +32,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use super::{drawn_names, names_shown};
 use crate::app::State;
 use crate::app::windows::root_surface;
-use crate::capture::{Audience, HideFrom, Names, PictureOf, Subject};
+use crate::capture::{AllNames, Audience, HideFrom, PictureOf, Subject};
 use crate::elements::declared::NodeContent;
 use crate::elements::scene::{SceneSnapshot, SceneWindow};
 use crate::elements::ui::{UiPiece, text_names};
@@ -52,7 +51,7 @@ impl State {
         let former = (self.capture.pictured.iter())
             .find(|&&(window, _)| window == id && self.may_show_former_contents(id))
             .map(|&(_, from)| from);
-        rules.hides_contents(&shown).max(former)
+        rules.hides_contents(shown.iter()).max(former)
     }
 
     /// From whom the rules hide `picture`.
@@ -69,7 +68,7 @@ impl State {
     ) -> bool {
         let rules = &self.config().capture;
         !rules.hide.is_empty()
-            && (rules.hides_contents(&text_names(pieces)))
+            && (rules.hides_contents(text_names(pieces).iter()))
                 .is_some_and(|from| from.includes(audience))
     }
 
@@ -101,13 +100,14 @@ impl State {
     pub(in crate::app) fn picture_of_seed(
         &self,
         id: WindowId,
-        texts: Vec<Arc<Names>>,
+        texts: AllNames,
     ) -> Option<PictureOf> {
         let mut picture = self.picture_of_window(id)?;
         let toplevel = self.windows.get(id)?.window().toplevel()?;
         if let Subject::Window(names) = &mut picture.subject {
-            names.extend(drawn_names::left_behind(toplevel.wl_surface()));
-            names.extend(texts);
+            let left = AllNames::from(drawn_names::left_behind(toplevel.wl_surface()));
+            names.extend(left.lists());
+            names.extend(texts.lists());
         }
         picture.hidden = self.picture_hidden(&picture);
         Some(picture)
@@ -252,10 +252,10 @@ impl State {
             .chain(on_faces.flat_map(|face| &face.windows))
             .collect();
         let mut shown: Vec<&Window> = Vec::new();
-        let mut pictures: Vec<(&Window, &[Arc<Names>])> = Vec::new();
+        let mut pictures: Vec<(&Window, &AllNames)> = Vec::new();
         for card in overview.iter().flat_map(|overview| &overview.windows) {
             shown.push(&card.window);
-            pictures.extend(card.thumbnail.iter().map(|t| (&card.window, &t.names[..])));
+            pictures.extend(card.thumbnail.iter().map(|t| (&card.window, &t.names)));
         }
         for node in declared.iter().flat_map(|declared| &declared.nodes) {
             match &node.content {
@@ -281,7 +281,7 @@ impl State {
         // A card may wait to be drawn anew: its picture goes by the names it was drawn under.
         for (window, names) in pictures {
             if let Some(toplevel) = window.toplevel()
-                && hides(self.config().capture.hides_contents(names))
+                && hides(self.config().capture.hides_contents(names.iter()))
             {
                 withheld.root(toplevel.wl_surface().clone());
             }
@@ -290,9 +290,9 @@ impl State {
         // raster come first.
         for window in &live {
             let ui = window.decoration.as_ref().map(|d| &d.ui);
-            let texts = ui.map_or_else(Vec::new, |ui| ui.text_names::<VkTexture>());
+            let texts = ui.map_or_else(AllNames::default, |ui| ui.text_names::<VkTexture>());
             if let Some(toplevel) = window.window.toplevel()
-                && hides(self.config().capture.hides_contents(&texts))
+                && hides(self.config().capture.hides_contents(texts.iter()))
             {
                 withheld.root(toplevel.wl_surface().clone());
             }

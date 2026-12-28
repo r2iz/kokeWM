@@ -29,8 +29,6 @@
 //! adaptation (the callers' rule: one image cannot be adapted for its surfaces and not for its
 //! decoration).
 
-use std::sync::Arc;
-
 use koke_geom::{Homography, Scale120};
 use koke_render::ops::TextureColor;
 use smithay::backend::renderer::ImportAll;
@@ -48,7 +46,7 @@ use super::{
 use crate::app::capture::names_shown;
 use crate::app::color::planned_colors;
 use crate::app::color::revision::WindowColors;
-use crate::capture::Names;
+use crate::capture::AllNames;
 use crate::elements::commit::{DrawnBits, commit_of};
 use crate::elements::effect::{EffectRenderer, PlaneEffect, Radii, RoundedArea};
 use crate::elements::layer::{
@@ -125,9 +123,9 @@ impl<T> LayerDecoration<'_, T> {
 
     /// The names that count for the layer of `window` it draws: those of the window's contents,
     /// and those of the decoration's texts, which follow them later.
-    pub(crate) fn names(self, window: &Window) -> Vec<Arc<Names>> {
+    pub(crate) fn names(self, window: &Window) -> AllNames {
         let mut names = names_shown(window);
-        names.extend(text_names(self.pieces));
+        names.extend(text_names(self.pieces).lists());
         names
     }
 

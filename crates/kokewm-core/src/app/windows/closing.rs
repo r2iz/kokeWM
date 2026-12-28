@@ -77,7 +77,7 @@ use crate::app::color::planned_colors;
 use crate::app::effects::Effect;
 use crate::app::policy::bridge;
 use crate::app::transitions::{self, AnimationCurve, AnimationEffect};
-use crate::capture::PictureOf;
+use crate::capture::{AllNames, PictureOf};
 use crate::elements::effect::Radii;
 use crate::elements::ghost::{GhostGlass, GhostMask};
 use crate::elements::layer::ClientClip;
@@ -299,7 +299,8 @@ impl State {
             TransitionChoice::AtOnce | TransitionChoice::Animate(_) => None,
         };
         if let Some(ghost) = self.fx.close(id, start.frame, start.area, &choice, now) {
-            let texts = (start.decoration.as_ref()).map_or_else(Vec::new, |d| d.text_names());
+            let texts =
+                (start.decoration.as_ref()).map_or_else(AllNames::default, |d| d.text_names());
             let what = SeedFor {
                 image: ImageFor::Ghost(ghost),
                 of: self.picture_of_seed(id, texts),

@@ -3,6 +3,7 @@
 //! picture outlives what it was taken of, and the rules may change after: it keeps the names,
 //! which the rules of the moment are read against, not only what they said then.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::HideFrom;
@@ -51,19 +52,63 @@ pub(crate) struct TextUnder {
 }
 
 impl TextUnder {
-    /// Each of the names.
-    pub(crate) fn names(&self) -> impl Iterator<Item = &Arc<Names>> {
-        self.made
-            .iter()
-            .chain(self.former.iter().flat_map(|f| f.iter()))
+    /// The lists of the names.
+    pub(crate) fn lists(&self) -> impl Iterator<Item = &SharedNames> {
+        std::iter::once(&self.made).chain(&self.former)
+    }
+}
+
+/// All the names that count for something made of many parts: the list each part goes by, held
+/// once however many parts share it, and read when a rule asks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AllNames(Vec<SharedNames>);
+
+impl AllNames {
+    /// The lists it holds.
+    pub(crate) fn lists(&self) -> &[SharedNames] {
+        &self.0
+    }
+
+    /// Each name the lists share, once.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Arc<Names>> {
+        let mut read = HashSet::new();
+        (self.0.iter())
+            .flat_map(|list| list.iter())
+            .filter(move |names| read.insert(Arc::as_ptr(names)))
+    }
+}
+
+impl From<Vec<Arc<Names>>> for AllNames {
+    fn from(names: Vec<Arc<Names>>) -> Self {
+        [&SharedNames::from(names)].into_iter().collect()
+    }
+}
+
+impl<'a> Extend<&'a SharedNames> for AllNames {
+    fn extend<L: IntoIterator<Item = &'a SharedNames>>(&mut self, lists: L) {
+        for list in lists {
+            // Neighbours often share theirs.
+            let held = self.0.iter().rev().any(|held| Arc::ptr_eq(held, list));
+            if !held && !list.is_empty() {
+                self.0.push(Arc::clone(list));
+            }
+        }
+    }
+}
+
+impl<'a> FromIterator<&'a SharedNames> for AllNames {
+    fn from_iter<L: IntoIterator<Item = &'a SharedNames>>(lists: L) -> Self {
+        let mut all = Self::default();
+        all.extend(lists);
+        all
     }
 }
 
 /// What is shown, by all it is called.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Subject {
-    /// A window: each of the names that count for its contents.
-    Window(Vec<Arc<Names>>),
+    /// A window: the names that count for its contents.
+    Window(AllNames),
     /// A layer-shell surface, by its namespace.
     Panel(String),
 }

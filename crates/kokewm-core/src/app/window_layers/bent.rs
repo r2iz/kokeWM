@@ -37,6 +37,7 @@ use smithay::utils::{Physical, Point, Rectangle};
 use super::decorated::LayerDecoration;
 use super::{LayerKey, LayerRoot, Stored, WindowLayer, WindowLayers, revision_count};
 use crate::app::color::planned_colors;
+use crate::capture::AllNames;
 use crate::elements::color::SceneColor;
 use crate::elements::effect::Radii;
 use crate::elements::layer::{client_geometry, client_layer_elements, window_layer_elements};
@@ -305,7 +306,7 @@ impl WindowLayers {
         let stored = Stored {
             image: image.clone(),
             decodes: Vec::new(),
-            names: Vec::new(),
+            names: AllNames::default(),
         };
         self.store.drawing(key, stored, revision, draw);
         Ok(Some((image, revision)))

@@ -1203,7 +1203,7 @@ fn a_thumbnail_is_adapted_from_the_decodes_it_copied() {
                     rest: Rect::new(loc, Size::new(64.0, 48.0).expect("a size")).expect("a rect"),
                     revision: 1,
                     decodes,
-                    names: Vec::new(),
+                    names: crate::capture::AllNames::default(),
                 }),
             }],
         });

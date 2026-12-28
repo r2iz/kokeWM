@@ -17,7 +17,7 @@ use smithay::wayland::compositor::{
 };
 use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
 
-use crate::capture::Names;
+use crate::capture::{AllNames, Names};
 use crate::vk_smithay::renderer::snapshots::LastImport;
 
 impl Names {
@@ -74,8 +74,11 @@ pub(super) fn counting(root: &WlSurface) -> Vec<Arc<Names>> {
 }
 
 /// The names that count for what `window` shows ([`counting`]): a picture of it keeps them.
-pub(in crate::app) fn names_shown(window: &Window) -> Vec<Arc<Names>> {
-    (window.toplevel()).map_or_else(Vec::new, |toplevel| counting(toplevel.wl_surface()))
+pub(in crate::app) fn names_shown(window: &Window) -> AllNames {
+    let toplevel = window.toplevel();
+    toplevel.map_or_else(AllNames::default, |toplevel| {
+        counting(toplevel.wl_surface()).into()
+    })
 }
 
 /// The names under which what a renderer still holds of toplevel `root` was drawn, of the

@@ -22,7 +22,6 @@
 
 use std::any::Any;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use koke_color::SurfaceDecode;
 use koke_geom::{GlobalLogical, Homography, OutputFrame, OutputPhysical, Point, Rect};
@@ -42,7 +41,7 @@ use super::scene::{
 };
 use super::sky::SkyElement;
 use super::withheld::blacked_out;
-use crate::capture::Names;
+use crate::capture::AllNames;
 
 /// What a declared overview mode draws on its output (O2): its nodes over its background.
 #[derive(Debug)]
@@ -148,7 +147,7 @@ impl NodePicture {
     }
 
     /// The names of what it shows.
-    pub(crate) fn names(&self) -> &[Arc<Names>] {
+    pub(crate) fn names(&self) -> &AllNames {
         match self {
             Self::Thumbnail(thumbnail) => &thumbnail.names,
             Self::Layer(layer) => &layer.names,
@@ -175,7 +174,7 @@ pub(crate) struct SceneCardLayer {
     /// The decodes of the surfaces it shows: what its adaptation is made from.
     pub(crate) decodes: Vec<SurfaceDecode>,
     /// The names of what it shows ([`SceneThumbnail::names`]).
-    pub(crate) names: Vec<Arc<Names>>,
+    pub(crate) names: AllNames,
 }
 
 /// The elements of `declared` on `out` (whose namespace is `effects`), front to back: see

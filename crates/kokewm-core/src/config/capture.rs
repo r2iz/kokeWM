@@ -73,8 +73,14 @@ impl CaptureConfig {
 
     /// What a window's contents are hidden from, if a rule matches any of the `names` that count
     /// for them.
-    pub(crate) fn hides_contents(&self, names: &[Arc<Names>]) -> Option<HideFrom> {
-        (names.iter())
+    pub(crate) fn hides_contents<'a>(
+        &self,
+        names: impl IntoIterator<Item = &'a Arc<Names>>,
+    ) -> Option<HideFrom> {
+        if self.hide.is_empty() {
+            return None;
+        }
+        (names.into_iter())
             .filter_map(|names| match names.are_lost() {
                 true => self.widest(|what| matches!(what, Hidden::Window { .. })),
                 false => self.hides_window(&names.app_id, &names.title),
@@ -85,7 +91,7 @@ impl CaptureConfig {
     /// What `subject` is hidden from, if a rule matches it.
     pub(crate) fn hides(&self, subject: &Subject) -> Option<HideFrom> {
         match subject {
-            Subject::Window(names) => self.hides_contents(names),
+            Subject::Window(names) => self.hides_contents(names.iter()),
             Subject::Panel(namespace) => self.hides_layer(namespace),
         }
     }
@@ -307,7 +313,10 @@ mod tests {
             "#,
         );
         let called = |title: &str| Arc::new(Names::new("browser", title));
-        let window = |titles: &[&str]| Subject::Window(titles.iter().map(|t| called(t)).collect());
+        let window = |titles: &[&str]| {
+            let names: Vec<_> = titles.iter().map(|t| called(t)).collect();
+            Subject::Window(names.into())
+        };
         let (shares, captures) = (Some(HideFrom::Shares), Some(HideFrom::Captures));
         assert_eq!(config.hides(&window(&["News"])), shares);
         assert_eq!(config.hides(&window(&["News", "My Bank"])), captures);

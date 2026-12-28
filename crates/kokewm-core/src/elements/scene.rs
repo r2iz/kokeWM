@@ -6,7 +6,7 @@ mod ghost_look;
 
 use std::any::Any;
 use std::rc::Rc;
-use std::sync::{Arc, Once};
+use std::sync::Once;
 
 use koke_color::{AdaptStage, OutputAdapt, ScanoutEligibility, SurfaceDecode};
 use koke_geom::{
@@ -70,7 +70,7 @@ use super::sky::{SceneSky, SkyElement};
 use super::ui::aero::{BentGlassElement, BentPicture, GlassDrawn, GlassMap, MaskDraw, MaskReach};
 use super::ui::{UiElement, UiPiece, UiUnder, text_names, ui_elements};
 use super::withheld::{blacked_out, frame_box};
-use crate::capture::Names;
+use crate::capture::AllNames;
 use crate::fx::{GhostLook, ShaderSecond, Squeeze, VisualState, before_placement};
 use crate::geom_bridge::{
     global_point_from_smithay, point_to_smithay, rect_from_smithay, rect_to_smithay,
@@ -830,7 +830,7 @@ pub(crate) struct SceneThumbnail {
     pub(crate) decodes: Vec<SurfaceDecode>,
     /// The names of what it shows, kept as the decodes are: the captures it is hidden from
     /// follow them (ADR-045 decision 5).
-    pub(crate) names: Vec<Arc<Names>>,
+    pub(crate) names: AllNames,
 }
 
 /// A black cover over a whole output, at `alpha` (m4-plan E4: the start's fade). Its element
@@ -1525,11 +1525,11 @@ impl SceneUi {
     }
 
     /// The names that count for the texts it draws with textures `T` ([`text_names`]).
-    pub(crate) fn text_names<T: 'static>(&self) -> Vec<Arc<Names>> {
+    pub(crate) fn text_names<T: 'static>(&self) -> AllNames {
         let drawn = self.pieces.as_ref().or(self.on_face.as_ref());
         drawn
             .and_then(|pieces| pieces.downcast_ref::<Vec<UiPiece<T>>>())
-            .map_or_else(Vec::new, |pieces| text_names(pieces))
+            .map_or_else(AllNames::default, |pieces| text_names(pieces))
     }
 }
 

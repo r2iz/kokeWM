@@ -36,6 +36,7 @@ use crate::app::State;
 use crate::app::effects::Effect;
 use crate::app::transitions::TransitionTarget;
 use crate::app::window_layers::{WindowLayers, revision_count};
+use crate::capture::AllNames;
 use crate::elements::effect::Radii;
 use crate::elements::scene::{SceneSample, SceneSnapshot};
 use crate::fx::{EffectKind, TransitionChoice, Trigger};
@@ -123,7 +124,7 @@ impl State {
             let what = SeedFor {
                 image: ImageFor::Crossfade(crossfade, src),
                 // Its surfaces alone: the decoration is drawn live.
-                of: self.picture_of_seed(id, Vec::new()),
+                of: self.picture_of_seed(id, AllNames::default()),
             };
             self.queue_seed(what, start.seed, clip);
         }

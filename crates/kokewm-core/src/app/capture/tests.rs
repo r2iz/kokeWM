@@ -37,6 +37,7 @@ use crate::wm::ops::WmOp;
 
 mod hidden;
 mod locked;
+mod names_cost;
 mod screencopy;
 mod shared;
 mod tone;

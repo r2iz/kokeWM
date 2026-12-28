@@ -33,7 +33,6 @@
 //! last (judgment-log 145; the live mix is appendix A's).
 
 use std::rc::Rc;
-use std::sync::Arc;
 
 use koke_geom::{GlobalLogical, Homography, OutputFrame, Rect, Scale120};
 use koke_render::ops::TextureColor;
@@ -45,7 +44,7 @@ use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Size, Transfor
 
 use super::WaitingSeed;
 use crate::app::ui::paint::decorations::LatestPieces;
-use crate::capture::Names;
+use crate::capture::AllNames;
 use crate::elements::effect::{EffectRenderer, PlaneEffect, Radii, RoundedArea};
 use crate::elements::ghost::{GhostElement, GhostGlass, GhostMask};
 use crate::elements::layer::{ClientClip, bounding_rect, client_geometry};
@@ -233,7 +232,7 @@ impl<T: Clone> GhostDecoration<T> {
     }
 
     /// The names that count for the texts it draws.
-    pub(crate) fn text_names(&self) -> Vec<Arc<Names>> {
+    pub(crate) fn text_names(&self) -> AllNames {
         text_names(&self.pieces)
     }
 

@@ -51,7 +51,6 @@
 //! forgets them, and the next frame of a mode draws new ones.
 
 use std::rc::Rc;
-use std::sync::Arc;
 
 use koke_color::SurfaceDecode;
 use koke_geom::{
@@ -67,7 +66,7 @@ use super::ui::paint::cards::{CardDecorations, CardPieces};
 use super::window_layers::decorated::LayerDecoration;
 use super::window_layers::{Keeping, KeptLayer, WindowLayer, WindowLayers};
 use crate::app::capture::names_shown;
-use crate::capture::Names;
+use crate::capture::AllNames;
 use crate::elements::declared::{NodeContent, NodePicture, SceneCardLayer, SceneDeclared};
 use crate::elements::effect::Radii;
 use crate::elements::layer::layer_geometry;
@@ -158,7 +157,7 @@ struct Kept {
     geometry: Rectangle<i32, Physical>,
     decodes: Vec<SurfaceDecode>,
     /// The names of the contents it shows (ADR-045).
-    names: Vec<Arc<Names>>,
+    names: AllNames,
 }
 
 /// What a frame's preparation did with an overview's thumbnails.

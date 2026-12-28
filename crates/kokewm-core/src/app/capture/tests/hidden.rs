@@ -729,7 +729,7 @@ fn thumbnail(key: ThumbnailKey, rest: Rect<f64, GlobalLogical>) -> SceneThumbnai
         rest,
         revision: 1,
         decodes: Vec::new(),
-        names: Vec::new(),
+        names: crate::capture::AllNames::default(),
     }
 }
 

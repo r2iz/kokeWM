@@ -1333,7 +1333,7 @@ fn an_overview_modes_windows_have_no_blur() {
                     rest: Rect::new(w.loc, size).expect("a rectangle"),
                     revision: 1,
                     decodes: Vec::new(),
-                    names: Vec::new(),
+                    names: crate::capture::AllNames::default(),
                 }),
             }],
         }
