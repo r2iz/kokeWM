@@ -170,12 +170,23 @@ impl State {
     }
 
     /// Whether window `id` may go with the pointer onto `desk`, the pointer's, because its
-    /// client says so: it is on that desk already, or the user has hold of that very window, or
-    /// it had not mapped at the press (a tab that was just taken out). Any other goes to a
-    /// virtual output, or off one, only as the user takes it there (ADR-051).
+    /// client says so: it is on that desk already (or goes there, once its client took a size), or
+    /// the user has hold of that very window, or it had not mapped at the press (a tab that was
+    /// just taken out). Any other goes to a virtual output, or off one, only as the user takes it
+    /// there (ADR-051).
     pub(in crate::app) fn may_go_along(&self, id: WindowId, desk: Desk) -> bool {
         let pressed = &self.input.pressed;
-        self.windows.desk(id) == desk || pressed.on == Some(id) || !pressed.among.contains(&id)
+        self.desk_bound_for(id) == desk || pressed.on == Some(id) || !pressed.among.contains(&id)
+    }
+
+    /// Window `id` is sent to another desk, by the user or the policy and not by the pointer: its
+    /// client does not take it back with the press from before ([`Self::may_go_along`]).
+    pub(in crate::app) fn press_lets_go(&mut self, id: WindowId) {
+        let pressed = &mut self.input.pressed;
+        pressed.on.take_if(|on| *on == id);
+        if !pressed.among.contains(&id) {
+            pressed.among.push(id);
+        }
     }
 
     /// Whether the pointer may have hold of a window: it drags one, or a button is down, with

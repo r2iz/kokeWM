@@ -294,6 +294,14 @@ impl State {
             .unwrap_or_else(|| self.desk_bound_for(id))
     }
 
+    /// Window `id` is to go to `desk`, as `batch` decides now: if that is another one than it went
+    /// to, a press on it before has it no more.
+    fn sent_to(&mut self, id: WindowId, desk: Desk, batch: &Batch) {
+        if desk != self.going_desk(id, batch) {
+            self.press_lets_go(id);
+        }
+    }
+
     /// The desk window `id` goes to: where the batches that wait put it last, or the one it is
     /// on.
     pub(super) fn desk_bound_for(&self, id: WindowId) -> Desk {
@@ -448,7 +456,8 @@ impl State {
                 let desk = self.going_desk(id, batch);
                 self.batch_op(WmOp::PlaceOn(id, rect, desk), batch);
             }
-            WmOp::PlaceOn(id, rect, _) => {
+            WmOp::PlaceOn(id, rect, desk) => {
+                self.sent_to(id, desk, batch);
                 self.seed_crossfade(id);
                 self.supersede_places(id, rect, batch);
                 match self.resize_to(id, rect.size(), batch) {
@@ -588,6 +597,7 @@ impl State {
                 return false;
             }
         };
+        self.sent_to(id, desk, batch);
         // The change cross-fades to the place it puts the window in (a maximize, a restore, a
         // fullscreen's cover); a place the window's new size decides (the middle of its
         // output) takes no seed of the crossfade it was chosen for (J-1228; judgment-log 129).

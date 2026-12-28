@@ -197,6 +197,78 @@ fn a_press_on_a_shared_window_takes_it_and_its_new_tabs_along() {
     }
 }
 
+/// The user, or the policy, sends the window back after the press, and its client has it go with
+/// the pointer then, which is on the shared output still: it stays on the monitor, also while it
+/// has yet to take a size it waits for there.
+#[test]
+fn a_shared_window_sent_back_after_the_press_stays_there() {
+    #[derive(Copy, Clone, Debug, PartialEq)]
+    enum Waits {
+        No,
+        Resized,
+        Maximized,
+    }
+    let ways = [
+        (Waits::No, false),
+        (Waits::No, true),
+        (Waits::Resized, false),
+        (Waits::Resized, true),
+        (Waits::Maximized, false),
+    ];
+    let cases = ways.into_iter().flat_map(|way| {
+        let asked = [(true, true), (true, false), (false, true), (false, false)];
+        asked.map(|(drags, answers_first)| (way, drags, answers_first))
+    });
+    for ((waits, policy), drags, answers_first) in cases {
+        let case = format!("{waits:?}, policy: {policy}, {drags}, {answers_first}");
+        let mut tabs = Tabs::new();
+        let monitor = tabs.fixture.output_id();
+        let (_, made) = tabs.come();
+        let id = tabs.strip_id;
+        if waits == Waits::Maximized {
+            let mode = Effect::Wm(WmOp::SetMode(id, WindowMode::Maximized));
+            tabs.fixture.state_mut().apply_effect(mode);
+            tabs.answer();
+        }
+        let drag = tabs.browser.prepare_toplevel_drag(MIME).expect("a drag");
+        tabs.press_shared(made);
+        if drags {
+            tabs.start();
+        }
+        let state = tabs.fixture.state_mut();
+        if waits == Waits::Resized {
+            state.resize_window(id, (200.0, 150.0)).expect("asked");
+        }
+        if policy {
+            let to = rect(100.0, 100.0, 64.0, 48.0);
+            state.apply_batch(vec![Effect::Wm(WmOp::Place(id, to))]);
+        } else {
+            let sent = state.send_window(id, None, Some("fixture-1"));
+            sent.expect("sent");
+        }
+        if answers_first {
+            tabs.answer();
+        }
+
+        if drags {
+            tabs.attach(&drag, tabs.strip);
+        } else {
+            tabs.browser.request_move(tabs.strip).expect("a request");
+            tabs.both();
+        }
+        tabs.answer();
+        assert_eq!(tabs.output_of(id), Some(monitor), "{case}");
+        tabs.fixture.pointer_by(30.0, 20.0);
+        tabs.both();
+        assert_eq!(tabs.output_of(id), Some(monitor), "{case}, moved");
+        tabs.release();
+        tabs.answer();
+        assert_eq!(tabs.output_of(id), Some(monitor), "{case}, let go");
+        let entered = tabs.browser.entered_output_names(tabs.strip);
+        assert_eq!(entered, ["fixture-1"], "{case}");
+    }
+}
+
 /// Nor does a drag from a monitor's window that the user has taken there already.
 #[test]
 fn a_drag_over_a_virtual_output_brings_no_other_window_there() {
