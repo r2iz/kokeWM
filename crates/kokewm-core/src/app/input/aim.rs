@@ -6,7 +6,8 @@
 //! there, or its device on another output, it is taken back: nobody has it, until it comes down
 //! again. What a finger itself does in its turn (a window it raises) takes back none that is down
 //! beside it on the same screen, as long as that lies where it did: the fingers of a gesture are one
-//! hand's.
+//! hand's. One that comes down in the frame the other goes up in takes over from it, whichever the
+//! screen tells first, and is for what it was put down on alone.
 //!
 //! The pointer needs none of this: it is where it is, and a mouse presses what is there by then.
 
@@ -19,7 +20,7 @@ use super::{State, tablet, touch};
 use crate::app::focus::Hit;
 use crate::decor::Part;
 use crate::input::tablet::{Contact, ToolAction, ToolEvent};
-use crate::input::touch::{FingerAction, TouchFrame};
+use crate::input::touch::{FingerAction, TouchFrame, goes_up};
 use crate::input::{DeviceId, InputEvent, OutputId};
 use crate::wm::WindowId;
 
@@ -147,6 +148,7 @@ fn look_at_fingers(
     down: &mut Vec<Pressed>,
     by_hand: bool,
 ) {
+    let told = frame.changes.clone();
     for (nth, change) in frame.changes.iter_mut().enumerate() {
         let finger = Pressed::Finger(frame.screen, change.slot);
         let at = match change.action {
@@ -158,8 +160,10 @@ fn look_at_fingers(
         let Some(at) = at else {
             continue;
         };
-        let is_beside =
-            |pressed: &Pressed| matches!(pressed, Pressed::Finger(on, _) if *on == frame.screen);
+        let is_beside = |pressed: &Pressed| {
+            matches!(pressed, Pressed::Finger(on, slot)
+                if *on == frame.screen && !goes_up(&told[nth..], *slot))
+        };
         let of_a_hand = by_hand && down.iter().any(is_beside);
         if aims.holds(nth, touch::aim(state, frame.screen, at), of_a_hand) {
             down.push(finger);
