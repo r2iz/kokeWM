@@ -7,6 +7,7 @@
 
 mod colors;
 mod dark;
+mod rest;
 mod walk;
 
 use std::cell::Cell;
@@ -744,7 +745,8 @@ fn an_opened_lid_lights_the_panel_beside_a_monitor_that_cannot_be_lit() {
 }
 
 /// The monitor the desktop is on under the lid is off for the idleness, or with all the others,
-/// and is put off by name then: what is wanted of it is as before, and why is not.
+/// and is put off by name then: what is wanted of it is as before, and why is not. The panel is as
+/// dark as long as the idleness lasts.
 #[test]
 fn a_dark_monitor_put_off_by_name_lights_the_covered_panel() {
     let _slot = GpuSlot::acquire();
@@ -772,6 +774,11 @@ fn a_dark_monitor_put_off_by_name_lights_the_covered_panel() {
         };
         assert_eq!(answer(&mut s.app, off), Response::Ok(Value::Null));
         s.iterate(None);
+        if what == "idle" {
+            assert_eq!(s.heads_on(), [], "{what}");
+            s.app.runtime.state_mut().user_activity();
+            s.iterate(None);
+        }
         assert_eq!(s.heads_on(), [PANEL], "{what}");
         s.end();
     }

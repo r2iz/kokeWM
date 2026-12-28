@@ -74,7 +74,7 @@ pub(crate) struct KeptOff {
     covers_panels: bool,
     /// Whoever put off all that showed the desktop, if nobody asked otherwise since.
     put_off: Option<sight::PutOff>,
-    /// The session's own reasons while they last, to know what ends.
+    /// The session's own reasons, as long as they last.
     rest: rest::Rest,
     /// The others are for the one that is lit alone.
     resort: Option<Resort>,
@@ -424,9 +424,11 @@ impl OutputWishes {
             .map(|(identity, _)| identity)
     }
 
+    /// Why the monitor of `identity` is off: its own reasons, and what lasts.
     fn hold(&self, identity: &HeadIdentity) -> PowerHold {
         let held = self.kept_off.holds.get(identity);
-        held.copied().unwrap_or_default()
+        let held = held.copied().unwrap_or_default();
+        held.and(self.kept_off.rest.hold(identity))
     }
 
     fn with_hold(&self, identity: &HeadIdentity, held: PowerHold) -> Self {

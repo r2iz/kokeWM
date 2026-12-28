@@ -38,7 +38,11 @@ pub(super) struct PutOff {
 impl OutputWishes {
     /// What there is to see of the desktop on `heads`, which show `shown`.
     pub(crate) fn sight(&self, heads: &[Head], shown: &DesiredOutputs) -> Sight {
-        let mut sight = Sight::Dark;
+        let mut sight = if self.kept_off.rest.lasts() {
+            Sight::Returns
+        } else {
+            Sight::Dark
+        };
         for head in heads {
             match laid_out(shown, head.id).map(|output| output.power) {
                 Some(Power::On) => return Sight::Shown,
@@ -94,7 +98,11 @@ impl OutputWishes {
             return asked;
         }
         if lights_the_panel {
-            let light = |asked: Self, panel| asked.powered(panel, PowerAsk::AlwaysLit);
+            // Dark all the same as long as the idleness or a sleep lasts.
+            let light = |asked: Self, panel| {
+                let held = asked.hold(panel).asked(PowerAsk::AlwaysLit);
+                asked.with_hold(panel, held.and(asked.kept_off.rest.hold(panel)))
+            };
             return panels.iter().fold(asked, light);
         }
         let shown_by = |monitor: &HeadIdentity| {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The idleness and the machine's sleep while they last, beside the reasons each monitor is off
-//! for by itself ([`PowerHold`]): they end for all monitors at once.
+//! for by itself ([`PowerHold`]): one that comes to show the desktop meanwhile, as another goes, is
+//! as dark as that one was, until they end or it is asked on.
 
 use std::collections::BTreeSet;
 
@@ -16,6 +17,10 @@ pub(super) struct Rest {
 }
 
 impl Rest {
+    pub(super) fn lasts(&self) -> bool {
+        self.idle.is_some() || self.asleep.is_some()
+    }
+
     /// Why `monitor` is off for what lasts.
     pub(super) fn hold(&self, monitor: &HeadIdentity) -> PowerHold {
         let is_off =

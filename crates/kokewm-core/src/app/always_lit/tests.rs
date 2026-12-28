@@ -325,7 +325,7 @@ impl Asked {
 
     /// Whether the rule holds at `desk` after `event` at what was `before`; what is wrong if not.
     fn check(&self, event: Event, before: &FakeDesk, desk: &FakeDesk) -> Result<(), &'static str> {
-        self.check_the_dark(desk)?;
+        self.check_the_dark(event, before, desk)?;
         if !desk.wants_what_is_wished() {
             return Err("something else is wished than is wanted of the heads");
         }
@@ -352,10 +352,33 @@ impl Asked {
     }
 
     /// Whether no monitor is on that is not to be.
-    fn check_the_dark(&self, desk: &FakeDesk) -> Result<(), &'static str> {
+    fn check_the_dark(
+        &self,
+        event: Event,
+        before: &FakeDesk,
+        desk: &FakeDesk,
+    ) -> Result<(), &'static str> {
         let mut lit = (0..desk.monitors.len()).filter(|&nth| desk.is_lit(nth));
         if self.all_off != AllOff::ButOneThatStaysOff && lit.any(|nth| self.stays_off(nth, desk)) {
             return Err("lit though it was put off with all the others");
+        }
+        // The user is there.
+        if is_opened(event, before) {
+            return Ok(());
+        }
+        let rests = |rest: &Rest, nth: &usize| rest.as_ref().is_some_and(|on| !on.contains(nth));
+        let is_to_be_off = |nth: &usize| {
+            let source = desk.monitors[*nth].mirrors.unwrap_or(*nth);
+            let of = |rest| rests(rest, nth) && rests(rest, &source);
+            let kms_keeps_it = |nth: usize| desk.monitors[nth].stays_on;
+            // So it did as the source went off, and nobody asks a mirror anything.
+            let was_kept = before.is_alight(*nth) && !before.is_alight(source);
+            let is_kept = was_kept || kms_keeps_it(*nth) || kms_keeps_it(source);
+            (of(&self.idle) || of(&self.asleep)) && !is_kept
+        };
+        let mut on = (0..desk.monitors.len()).filter(|&nth| desk.is_alight(nth));
+        if on.any(|nth| is_to_be_off(&nth)) {
+            return Err("on though the session rests");
         }
         Ok(())
     }

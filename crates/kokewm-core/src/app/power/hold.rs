@@ -134,6 +134,17 @@ impl PowerHold {
         }
     }
 
+    /// This hold and the `other`: a monitor either holds off is off for the reasons of both.
+    #[must_use]
+    pub(crate) fn and(self, other: Self) -> Self {
+        Self {
+            external: self.external || other.external,
+            idle: self.idle || other.idle,
+            sleep: self.sleep || other.sleep,
+            refused: self.refused || other.refused,
+        }
+    }
+
     /// This hold after `ask`: an off adds its reason, an on takes away the reasons it may.
     #[must_use]
     pub(crate) fn asked(self, ask: PowerAsk) -> Self {
