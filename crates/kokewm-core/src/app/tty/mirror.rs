@@ -113,10 +113,12 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let h = self.heads.get_mut(head)?;
         let target = h.output.adapt_target();
         let mirror = h.mirror.as_mut()?;
+        let fits = |image: &&MirrorImage| image.is_for(target);
         if draws {
-            mirror.drew(around);
+            let pictured = mirror.image(around.locked).filter(fits).is_some();
+            mirror.drew(around, pictured);
         }
-        let image = (mirror.image(around.locked)).filter(|image| image.is_for(target));
+        let image = mirror.image(around.locked).filter(fits);
         h.locked_scene = image.is_none_or(HidesDesktop::hides_desktop);
         Some(SceneSnapshot {
             mirrored: image.map(MirrorImage::shown),
@@ -218,7 +220,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
 
     /// Asks each mirror that is on for a frame when what shows around its image changed (the
     /// session's lock, the capture indicator), and its source for a scene when it has no image
-    /// of the color it shows. The state is told what each shows.
+    /// of the color it shows. The state is told what each shows, and whether that is on its
+    /// screen by now.
     pub(super) fn follow_mirrors(&mut self) {
         if !self.session.is_active() || self.recovery.blocks_rendering() {
             return;
@@ -235,13 +238,14 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 continue;
             };
             let shown = mirror.source();
+            let lit = mirror.is_pictured();
             let behind = mirror.is_behind(around);
             let source = mirror.ask_source(|image| image.is_for(target));
             let view = (shown.and_then(|head| self.heads.get(head))).map(|h| MirrorView {
                 connector,
                 source: h.id,
                 frame,
-                lit: true,
+                lit,
             });
             self.runtime.state_mut().mirror_shows(id, view);
             if behind {
@@ -295,7 +299,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 Ok(scene) => {
                     h.output
                         .reconfigure(frame, scene, InvalidateReason::Resized);
-                    mirror.redraw();
+                    mirror.laid_out_anew();
                 }
                 Err(e) => {
                     tracing::error!(%e, "cannot create the output scene");

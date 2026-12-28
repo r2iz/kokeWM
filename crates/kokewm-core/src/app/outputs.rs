@@ -41,7 +41,7 @@ pub(crate) struct MirrorView {
     pub(crate) source: OutputId,
     /// The mirror's own mode and transform.
     pub(crate) frame: OutputFrame,
-    /// Its screen shows something.
+    /// The output's image is on its screen: not while that is dark, nor black until it comes.
     pub(crate) lit: bool,
 }
 
@@ -99,10 +99,10 @@ impl Outputs {
         };
     }
 
-    /// The screen of the mirror `id` shows something from now on, or nothing.
-    pub(crate) fn set_mirror_lit(&mut self, id: OutputId, lit: bool) {
+    /// The screen of the mirror `id` shows nothing until [`Self::set_mirror`] says so.
+    pub(crate) fn mirror_went_dark(&mut self, id: OutputId) {
         if let Some(view) = self.mirrors.get_mut(&id) {
-            view.lit = lit;
+            view.lit = false;
         }
     }
 

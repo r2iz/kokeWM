@@ -74,7 +74,7 @@ fn a_change_around_the_image_is_a_frame_to_draw() {
     let mut mirror = mirror();
     let plain = Around::default();
     assert!(mirror.is_behind(plain), "its first frame");
-    mirror.drew(plain);
+    mirror.drew(plain, true);
     assert!(!mirror.is_behind(plain));
 
     let badge = Around {
@@ -86,7 +86,7 @@ fn a_change_around_the_image_is_a_frame_to_draw() {
         ..plain
     };
     assert!(mirror.is_behind(badge) && mirror.is_behind(locked));
-    mirror.drew(badge);
+    mirror.drew(badge, true);
     assert!(!mirror.is_behind(badge));
     let controlled = Around {
         indicator: Some(Badge::Controlled),
@@ -117,7 +117,7 @@ fn a_mirror_lit_again_asks_for_a_new_scene() {
     let mut mirror = mirror();
     mirror.hand_over(Shown(1, false));
     compose(&mut mirror, false);
-    mirror.drew(Around::default());
+    mirror.drew(Around::default(), true);
     mirror.hand_over(Shown(2, false));
 
     mirror.went_dark();
@@ -239,4 +239,52 @@ fn another_source_starts_anew() {
     assert_eq!(mirror.image(false), None);
     mirror.follow(None);
     assert_eq!(ask(&mut mirror), None);
+}
+
+/// Its power, or an image that is composed, is nothing on the screen yet.
+#[test]
+fn an_image_is_on_the_screen_once_its_frame_flipped() {
+    let around = Around::default();
+    let mut mirror = mirror();
+    let frame = |mirror: &mut Mirror<Shown, Shown>, pictured| {
+        mirror.drew(around, pictured);
+        mirror.queued(false);
+        mirror.flipped();
+        mirror.is_pictured()
+    };
+    assert!(!mirror.is_pictured());
+    assert!(!frame(&mut mirror, false), "black");
+    mirror.drew(around, true);
+    assert!(!mirror.is_pictured(), "drawn");
+    mirror.queued(false);
+    assert!(!mirror.is_pictured(), "queued");
+    mirror.flipped();
+    assert!(mirror.is_pictured());
+
+    // The flip of a frame from before it went dark, or of another source's image, is late.
+    let ends: [fn(&mut Mirror<Shown, Shown>); 4] = [
+        Mirror::went_dark,
+        Mirror::forget,
+        Mirror::laid_out_anew,
+        |mirror| mirror.follow(Some(HeadId(8))),
+    ];
+    for end in ends {
+        mirror.drew(around, true);
+        mirror.queued(false);
+        end(&mut mirror);
+        assert!(!mirror.is_pictured());
+        mirror.flipped();
+        assert!(!mirror.is_pictured());
+        // A frame that changes nothing is what is there.
+        mirror.drew(around, true);
+        mirror.unchanged(false);
+        assert!(mirror.is_pictured());
+        assert!(!frame(&mut mirror, false), "black again");
+        assert!(frame(&mut mirror, true));
+        // Its color is switched over black, without a scene of its own.
+        mirror.queued(true);
+        mirror.flipped();
+        assert!(!mirror.is_pictured());
+        assert!(frame(&mut mirror, true));
+    }
 }

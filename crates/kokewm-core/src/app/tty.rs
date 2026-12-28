@@ -850,6 +850,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             if std::mem::take(&mut h.locked_flip) {
                 self.runtime.state_mut().lock_frame_shown(h.id);
             }
+            if let Some(mirror) = &mut h.mirror {
+                mirror.flipped();
+            }
             if let Some(epoch) = h.flip_epoch.take()
                 && let Some(shows) = h.color_shown(epoch)
                 && h.mirror.is_none()
@@ -2276,6 +2279,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 // frame was drawn in.
                 h.locked_flip = h.locked_scene;
                 h.flip_epoch = Some(epoch);
+                if let Some(mirror) = &mut h.mirror {
+                    mirror.queued(matches!(of, FrameOf::Switch));
+                }
                 let queued = h.output.presenter_mut().last_queued();
                 let start = h.drawing.take();
                 let line = h.planes.stats_line(&planes);
@@ -2354,6 +2360,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 // The screen shows the same as the scene: the last flip's frame.
                 if h.locked_scene {
                     self.runtime.state_mut().lock_frame_shown(h.id);
+                }
+                if let Some(mirror) = &mut h.mirror {
+                    mirror.unchanged(matches!(of, FrameOf::Switch));
                 }
                 let t_damage = h.damage_since.take();
                 if let Some(stats) = &mut h.stats {

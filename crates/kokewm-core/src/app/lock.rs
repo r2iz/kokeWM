@@ -320,13 +320,15 @@ impl State {
         self.lock_covered(id);
     }
 
-    /// The mirror `id` (a [reserved](Self::reserve_output_id) id) shows an image from now on,
-    /// or none (it went dark or away).
+    /// The screen of the mirror `id` (a [reserved](Self::reserve_output_id) id) is on from now on,
+    /// or not (it went dark or away). What it shows once it is on, [`Self::mirror_shows`] tells.
     pub(crate) fn set_mirror_lit(&mut self, id: OutputId, lit: bool) {
-        self.outputs.set_mirror_lit(id, lit);
         if lit {
             self.lock.mirrors.insert(id);
-        } else if self.lock.mirrors.remove(&id) {
+            return;
+        }
+        self.outputs.mirror_went_dark(id);
+        if self.lock.mirrors.remove(&id) {
             self.lock_covered(id);
         }
     }

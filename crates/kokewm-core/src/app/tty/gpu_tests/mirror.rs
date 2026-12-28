@@ -38,7 +38,8 @@ use crate::app::selfcheck::ExitStatus;
 use crate::app::stop::Stop;
 use crate::app::tty::NO_ROOM;
 use crate::app::tty::mirror::NOT_COMPOSED;
-use crate::input::InputEvent;
+use crate::input::touch::{FingerAction, FingerChange, TouchFrame};
+use crate::input::{DeviceId, DeviceInfo, InputEvent};
 use crate::output::PresentError;
 use crate::output::configure::{DesiredColor, HeadId, Shows};
 use crate::output::render_state::{FrameError, InvalidateReason, RENDER_FAILED};
@@ -70,6 +71,8 @@ const RED: [u8; 3] = [255, 0, 0];
 const GREEN: [u8; 3] = [0, 255, 0];
 const BLACK: [u8; 3] = [0; 3];
 const PERCEPTUAL: u32 = 0;
+/// A touch screen.
+const PANEL: DeviceId = DeviceId(1);
 
 /// `outputs.toml`: HDMI-A-2 off, DP-2 at the origin with `dp2` and DP-4 with `dp4`.
 fn outputs(dp2: &str, dp4: &str) -> tempfile::TempDir {
@@ -221,6 +224,21 @@ impl Session {
             rests = if rests_now { rests + 1 } else { 0 };
             rests > 5
         });
+    }
+
+    /// Whether a finger that comes down where DP-4 shows the left half of DP-2, and goes up, is
+    /// `client`'s.
+    fn is_touched_at_the_left(&mut self, client: &mut TestClient) -> bool {
+        for action in [FingerAction::Down([0.25, 0.5]), FingerAction::Up] {
+            let changes = vec![FingerChange { slot: 0, action }];
+            self.app.on_input(InputEvent::Touch(TouchFrame {
+                screen: PANEL,
+                changes,
+                time_us: 0,
+            }));
+        }
+        self.iterate(Some(client));
+        !client.take_touch_events().is_empty()
     }
 
     /// `kokectl output NAME mirror SOURCE|off`.
@@ -941,6 +959,77 @@ fn a_mirror_whose_blur_finds_no_memory_composes_the_scene_without_it() {
 
     assert_eq!(rgb(&s.picture_on(DP4, &second), LEFT), GREEN);
     assert_eq!(s.frames()[0], dp2, "the source stays idle");
+    s.end();
+}
+
+/// Lit again, a mirror is black until its source's picture is on its screen: a finger on it is
+/// nobody's till then, though its power is on, and the next one is the window's under it.
+#[test]
+fn a_mirror_is_touched_once_it_shows_its_source() {
+    let env = GpuTestEnv::new("a_mirror_is_touched_once_it_shows_its_source");
+    let second = env.second_device();
+    let dir = outputs("", "mirror = \"DP-2\"");
+    let config = "[input.touch]\noutput = \"DP-4\"\n";
+    std::fs::write(dir.path().join("config.toml"), config).expect("written");
+    let mut s = start(&dir);
+    let screen = DeviceInfo {
+        touch: true,
+        ..DeviceInfo::new(PANEL, "a panel")
+    };
+    s.app.on_input(InputEvent::DeviceAdded(screen));
+    let mut client = s.connect();
+    s.until(&mut client, "the seat has fingers", |_, c| {
+        c.seat_capabilities().is_some_and(|has| has & 4 != 0)
+    });
+    client.take_touch().expect("the fingers");
+    s.show_white(&mut client, (0.0, 0.0), (300, 360));
+    assert!(s.is_touched_at_the_left(&mut client));
+
+    type Lights = fn(&mut Session, bool);
+    let ways: [(&str, Lights); 2] = [
+        ("power", |s, lit| {
+            let dp2 = OutputSelector::Named("DP-2".into());
+            assert_eq!(s.power_of(dp2, lit), Response::Ok(Value::Null));
+        }),
+        (
+            "the VT",
+            |s, lit| if lit { s.activate() } else { s.pause() },
+        ),
+    ];
+    for (way, light) in ways {
+        light(&mut s, false);
+        for _ in 0..5 {
+            s.iterate(Some(&mut client));
+        }
+        s.app.compose_fault = Some(FrameError {
+            error: PresentError::Render(Box::new(DamageError::Rendering(VkSmithayError::Render(
+                RenderError::BlurImages(GpuError::OutOfMemory {
+                    category: MemoryCategory::EffectCache,
+                }),
+            )))),
+            client_buffers: Vec::new(),
+        });
+        light(&mut s, true);
+        let mut black = 0;
+        let mut frames = 0;
+        loop {
+            let shown = s.scanout_of(DP4).on_screen();
+            let white = shown.is_some_and(|b| rgb(&read_image(&second, &b), LEFT) == WHITE);
+            let touched = s.is_touched_at_the_left(&mut client);
+            if touched {
+                assert!(white, "{way}: touched while black, after {frames} frames");
+                break;
+            }
+            black += u32::from(!white);
+            frames += 1;
+            assert!(frames < 200, "{way}: never touched again");
+        }
+        assert!(black > 0, "{way}: it was black");
+        assert!(s.app.compose_fault.is_none(), "{way}");
+        s.until_at_rest(&mut client);
+        assert!(s.is_touched_at_the_left(&mut client), "{way}");
+    }
+
     s.end();
 }
 
