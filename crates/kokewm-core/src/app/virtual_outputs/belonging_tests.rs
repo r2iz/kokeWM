@@ -10,6 +10,7 @@ use koke_geom::{GlobalLogical, OutputFrame, Point, Rect, Scale120, Size, Transfo
 use koke_time::{Clock as _, MonoTime};
 
 use super::desk_tests::{NAME, area, come, go, holds, rect_of, send, window_at};
+use crate::app::agent::Scope;
 use crate::app::arrange::Batch;
 use crate::app::clock::MonotonicClock;
 use crate::app::clock::pinned::Pin;
@@ -17,6 +18,7 @@ use crate::app::focus::{FocusTarget, Hit};
 use crate::app::policy::bridge::{Effect, policy_window};
 use crate::app::presentation::{FrameId, Redraw};
 use crate::fx::{EffectKind, EffectParams, TransitionDefaults, TransitionSpec, Trigger};
+use crate::input::binding::Crossing;
 use crate::input::{InputEvent, OutputId};
 use crate::output::configure::HeadId;
 use crate::testkit::client::{ClientToplevel, ShmContents, TestClient};
@@ -386,6 +388,48 @@ fn a_dialog_that_is_yet_to_show_leaves_with_its_window() {
     }
 }
 
+/// A dialog that shows while its window is on its way back to the monitors, its client yet to take
+/// a size, is on them.
+#[test]
+fn a_dialog_of_a_window_on_its_way_back_shows_on_the_monitors() {
+    // Whether the dialog was placed before the window was sent.
+    for placed in [true, false] {
+        let mut fixture = Fixture::new().expect("a fixture");
+        let (mut app, toplevel, window) = drawn_window(&mut fixture, 100.0, 100.0);
+        let monitor = fixture.output_id();
+        let (_, made) = come(&mut fixture);
+        bind_outputs(&mut fixture, &mut app);
+        send(&mut fixture, window);
+        set_mode(&mut fixture, window, WindowMode::Maximized);
+        take_size(&mut fixture, &mut app, toplevel);
+        let dialog = app.create_toplevel_without_commit().expect("a toplevel");
+        app.set_parent(dialog, toplevel).expect("a parent");
+        if placed {
+            app.commit(dialog).expect("a commit");
+        }
+        fixture.roundtrip(&mut app).expect("a roundtrip");
+        let state = fixture.state_mut();
+        let name = state.outputs.get(monitor).expect("there").output.name();
+        state.send_window(window, None, Some(&name)).expect("sent");
+        assert_eq!(state.windows().desk(window), Desk::Virtual(made));
+        if !placed {
+            app.commit(dialog).expect("a commit");
+            fixture.roundtrip(&mut app).expect("a roundtrip");
+        }
+        app.ack_configure_and_attach(dialog).expect("a buffer");
+        fixture.roundtrip(&mut app).expect("a roundtrip");
+
+        let windows = fixture.state().windows();
+        let new = windows.iter().map(|(id, _)| id).find(|id| *id != window);
+        let new = new.expect("a dialog");
+        assert_only_on(&mut fixture, new, Some(monitor));
+        take_size(&mut fixture, &mut app, toplevel);
+        for id in [window, new] {
+            assert_only_on(&mut fixture, id, Some(monitor));
+        }
+    }
+}
+
 /// A client cannot put its own window on a virtual output, by naming it for its fullscreen; the
 /// user's send of a fullscreen window does.
 #[test]
@@ -591,6 +635,86 @@ fn a_drag_takes_a_window_with_the_pointer() {
     assert_only_on(&mut fixture, window, Some(monitor));
     fixture.button(BTN_LEFT, false);
     assert_only_on(&mut fixture, window, Some(monitor));
+}
+
+/// How the user has hold of a window.
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Hold {
+    Move,
+    Resize,
+    /// Its client asks for the move once the pointer went on from the press.
+    MoveAskedLate,
+}
+
+/// While an agent works the user's mouse goes on from where the user had it, but not with a window
+/// that the user took hold of where a program had put the pointer since: that stays on its side.
+#[test]
+fn a_window_held_where_a_program_put_the_pointer_stays_on_its_side() {
+    let holds = [Hold::Move, Hold::Resize, Hold::MoveAskedLate];
+    // The user had the pointer on the virtual output, if the window is not, at its left edge or
+    // in its middle, and moves it to the left or to the right first.
+    let ways = [(false, -1.0), (false, 1.0), (true, 1.0)];
+    for (hold, (shared, by)) in holds.into_iter().flat_map(|h| ways.map(|way| (h, way))) {
+        let case = format!("{hold:?}, shared: {shared}, {by}");
+        let mut fixture = Fixture::new().expect("a fixture");
+        let (_other, agents) = window_at(&mut fixture, 700.0, 500.0);
+        let (mut app, toplevel, window) = drawn_window(&mut fixture, 100.0, 100.0);
+        grow(&mut fixture, (&mut app, toplevel), 400, 300);
+        let monitor = fixture.output_id();
+        let (_, made) = come(&mut fixture);
+        let state = fixture.state_mut();
+        let peer = state.agent_connect(200).expect("an agent");
+        (state.agent_propose(peer, Scope::Window(agents))).expect("asked");
+        point_at(&mut fixture, monitor, 600.0, 400.0);
+        let side = if shared {
+            send(&mut fixture, window);
+            made
+        } else {
+            fixture.state_mut().cross_on_a_binding(Crossing::Pointer);
+            if by < 0.0 {
+                point_at(&mut fixture, made, 0.0, 300.0);
+            }
+            assert_eq!(fixture.state().pointer_output(), Some(made));
+            monitor
+        };
+
+        let corner = rect_of(&fixture, window).origin();
+        let state = fixture.state_mut();
+        state.warp_cursor(Point::new(corner.x() + 20.0, corner.y() + 20.0));
+        assert_eq!(state.pointer_output(), Some(side), "{case}: put there");
+        fixture.button(BTN_LEFT, true);
+        fixture.roundtrip(&mut app).expect("the press");
+        if hold == Hold::MoveAskedLate {
+            fixture.pointer_by(by, 0.0);
+            app.request_move(toplevel).expect("a request");
+            fixture.roundtrip(&mut app).expect("asked");
+        } else {
+            let resize = Interaction::Resize(ResizeEdges {
+                right: true,
+                bottom: true,
+                ..ResizeEdges::default()
+            });
+            let how = [Interaction::Move, resize][usize::from(hold == Hold::Resize)];
+            let state = fixture.state_mut();
+            assert!(state.begin_interactive(window, how, BTN_LEFT));
+        }
+        assert_eq!(fixture.state().interactive.window(), Some(window), "{case}");
+        for by in [by, 30.0 * by] {
+            fixture.pointer_by(by, 0.0);
+            let on = fixture.state().pointer_output();
+            assert_eq!(on, Some(side), "{case}: the pointer");
+            assert_only_on(&mut fixture, window, Some(side));
+        }
+        if hold == Hold::Move {
+            let there = rect_of(&fixture, window).left();
+            assert_eq!(there, corner.x() + 31.0 * by, "{case}");
+        }
+        fixture.button(BTN_LEFT, false);
+        assert_only_on(&mut fixture, window, Some(side));
+        fixture.pointer_by(1.0, 0.0);
+        let on = fixture.state().pointer_output();
+        assert_eq!(on, Some(side), "{case}: it goes on from there");
+    }
 }
 
 /// Without a lit monitor a window the policy places does not go to the shared output instead.
@@ -996,6 +1120,158 @@ fn a_maximized_window_on_its_way_gets_there_as_the_outputs_change() {
             assert_eq!(rect.origin(), whole.origin(), "{case}");
             assert_eq!(rect.size() == whole.size(), answers, "{case}: {rect:?}");
         }
+    }
+}
+
+/// Where one batch takes a window.
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Way {
+    FromTheShare,
+    /// There is no monitor.
+    FromTheShareToWait,
+    ToTheShare,
+    ToAnotherMonitor,
+}
+
+/// One batch puts a window on another side, or another monitor, and changes its size mode: the
+/// mode is that of a window which is there already. It fills an output there, whenever its client
+/// answers, and goes back from it to where the batch put it, unless it had a mode before.
+#[test]
+fn a_window_taken_over_and_given_a_size_mode_in_one_batch_is_there() {
+    use WindowMode::{Fullscreen, Maximized, Normal};
+    let ways = [
+        Way::FromTheShare,
+        Way::FromTheShareToWait,
+        Way::ToTheShare,
+        Way::ToAnotherMonitor,
+    ];
+    // Whether it has a place of its own to go back to.
+    let starts = [
+        (Normal, true),
+        (Maximized, true),
+        (Fullscreen, true),
+        (Fullscreen, false),
+    ];
+    let cases = ways.into_iter().flat_map(|way| {
+        let starts = starts.into_iter();
+        starts.flat_map(move |start| [Normal, Maximized, Fullscreen].map(|end| (way, start, end)))
+    });
+    for ((way, (start, own), end), answers) in cases.flat_map(|case| [(case, true), (case, false)])
+    {
+        let case = format!("{way:?}, {start:?} (own: {own}) to {end:?}, answers: {answers}");
+        let mut fixture = Fixture::two_outputs().expect("a fixture");
+        let (mut app, toplevel, window) = drawn_window(&mut fixture, 100.0, 100.0);
+        let monitors = fixture.output_ids();
+        let (_, made) = come(&mut fixture);
+        bind_outputs(&mut fixture, &mut app);
+        if matches!(way, Way::FromTheShare | Way::FromTheShareToWait) {
+            send(&mut fixture, window);
+        }
+        if start != Normal {
+            set_mode(&mut fixture, window, start);
+            take_size(&mut fixture, &mut app, toplevel);
+        }
+        if !own {
+            let nothing = Size::new(0.0, 0.0).expect("no size");
+            let place = Rect::new(rect_of(&fixture, window).origin(), nothing);
+            let windows = &mut fixture.state_mut().windows;
+            windows.forget_restore(window);
+            windows.remember_restore(window, place.expect("a rect"));
+        }
+        let was = area(&fixture, monitors[1]);
+        let (mut to, desk) = match way {
+            Way::FromTheShareToWait => {
+                for &monitor in &monitors {
+                    assert!(fixture.state_mut().remove_output(monitor));
+                }
+                fixture.follow_virtual_outputs();
+                (None, Desk::Monitors)
+            }
+            Way::ToTheShare => (Some(made), Desk::Virtual(made)),
+            Way::FromTheShare | Way::ToAnotherMonitor => (Some(monitors[1]), Desk::Monitors),
+        };
+        let corner = to.map_or(was, |to| area(&fixture, to)).origin();
+        let size = Size::new(220.0, 160.0).expect("a size");
+        let place = Rect::new(Point::new(corner.x() + 60.0, corner.y() + 40.0), size);
+        let place = place.expect("a rect");
+        // Between monitors it goes back from the mode it had to the place it has remembered since.
+        let remembers = start != Normal && (own || end == Maximized);
+        let first = (way == Way::ToAnotherMonitor && remembers).then_some(monitors[0]);
+        if end == Normal {
+            to = first.or(to);
+        }
+        let had = rect_of(&fixture, window).size();
+
+        let ops = [
+            WmOp::PlaceOn(window, place, desk),
+            WmOp::SetMode(window, end),
+        ];
+        let state = fixture.state_mut();
+        state.apply_batch(ops.map(Effect::Wm).into());
+        settle(&mut fixture, answers.then_some((&mut app, toplevel)));
+        if first.is_some() && end == Normal && !answers {
+            // It is there at the size it had, which reaches over both monitors.
+            take_size(&mut fixture, &mut app, toplevel);
+        }
+
+        let shown = drawn_on(&mut fixture, made).contains(&window);
+        assert_eq!(shown, way == Way::ToTheShare, "{case}: in the share");
+        assert_only_on(&mut fixture, window, to);
+        if to.is_none() {
+            let mode = Size::new(1920, 1080).expect("a size");
+            let frame = OutputFrame::new(Point::new(0, 0), mode, Scale120::ONE, Transform::Normal);
+            let next = fixture.plug_output("fixture-3", frame.expect("a frame"), HeadId(7));
+            fixture.follow_virtual_outputs();
+            to = Some(next);
+            assert_only_on(&mut fixture, window, to);
+        } else if let Some(to) = to.filter(|_| end != Normal) {
+            let (rect, whole) = (rect_of(&fixture, window), area(&fixture, to));
+            assert_eq!(rect.origin(), whole.origin(), "{case}");
+            let fills = answers || had == whole.size();
+            assert_eq!(rect.size() == whole.size(), fills, "{case}: {rect:?}");
+        }
+        while fixture.state().windows().mode(window) != Some(Normal) {
+            set_mode(&mut fixture, window, Normal);
+            take_size(&mut fixture, &mut app, toplevel);
+        }
+        assert_only_on(&mut fixture, window, first.or(to));
+        if start == Normal && way != Way::FromTheShareToWait && (answers || end != Normal) {
+            assert_eq!(rect_of(&fixture, window), place, "{case}: back");
+        }
+    }
+}
+
+/// A window that leaves a mode and takes one in one batch takes it where it was to go back to:
+/// without a size of its own, on its monitor.
+#[test]
+fn a_window_that_changes_its_mode_twice_at_once_is_where_it_was_to_go_back_to() {
+    let ends = [WindowMode::Maximized, WindowMode::Fullscreen];
+    for (end, own) in ends.into_iter().flat_map(|end| [(end, false), (end, true)]) {
+        let mut fixture = Fixture::two_outputs().expect("a fixture");
+        let (mut app, toplevel, window) = drawn_window(&mut fixture, 1500.0, 100.0);
+        let [first, on] = fixture.output_ids()[..] else {
+            panic!("two monitors");
+        };
+        assert_only_on(&mut fixture, window, Some(on));
+        let (at, side) = if own {
+            (Point::new(100.0, 100.0), 200.0)
+        } else {
+            (rect_of(&fixture, window).origin(), 0.0)
+        };
+        let place = Rect::new(at, Size::new(side, side).expect("a size"));
+        let windows = &mut fixture.state_mut().windows;
+        windows.remember_restore(window, place.expect("a rect"));
+        set_mode(&mut fixture, window, WindowMode::Maximized);
+        take_size(&mut fixture, &mut app, toplevel);
+
+        let modes = [WindowMode::Normal, end].map(|mode| Effect::Wm(WmOp::SetMode(window, mode)));
+        fixture.state_mut().apply_batch(modes.into());
+        take_size(&mut fixture, &mut app, toplevel);
+
+        let there = if own { first } else { on };
+        assert_only_on(&mut fixture, window, Some(there));
+        let (rect, whole) = (rect_of(&fixture, window), area(&fixture, there));
+        assert_eq!(rect, whole, "{end:?}, own: {own}");
     }
 }
 

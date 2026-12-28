@@ -515,10 +515,10 @@ impl State {
         self.within_reach(desk, rect)
     }
 
-    /// The desk a new window `id` starts from: its parent's, else the monitors'.
+    /// The desk a new window `id` starts from: the one its parent goes to, else the monitors'.
     fn parent_desk(&self, id: WindowId) -> Desk {
         let parent = self.windows.parent(id);
-        parent.map_or(Desk::Monitors, |parent| self.windows.desk(parent))
+        parent.map_or(Desk::Monitors, |parent| self.desk_bound_for(parent))
     }
 
     /// Dialog `id`, about to map at `size`, was placed on a virtual output that its parent has
@@ -605,13 +605,13 @@ impl State {
 
     /// The output window `id` of `desk`, if it is fullscreen (its pending state), covers, and
     /// where (see [`cover_output`]): `on` if given, else the one its client or a taskbar asked
-    /// for, else its own. Its pending state then asks for that size, and the caller places it
+    /// for, else its `own`. Its pending state then asks for that size, and the caller places it
     /// (`app::arrange`: with the commit of that size). No client takes a window to another
     /// desk: one named there is as none.
     pub(super) fn fullscreen_cover(
         &mut self,
         id: WindowId,
-        on: Option<OutputId>,
+        (on, own): (Option<OutputId>, Option<OutputId>),
         desk: Desk,
     ) -> Option<(OutputId, Rect<f64, GlobalLogical>)> {
         let asked = self
@@ -619,7 +619,7 @@ impl State {
             .get_mut(id)
             .and_then(|record| record.fullscreen_output.take())
             .filter(|&output| self.outputs.on_desk(desk).any(|(there, _)| there == output));
-        let output = on.or(asked).or_else(|| self.output_bound_for(id))?;
+        let output = on.or(asked).or(own)?;
         let frame = self.output_frame(output);
         let record = self.windows.get(id)?;
         Some((output, cover_output(&record.window, frame.as_ref())?))

@@ -26,6 +26,7 @@ use koke_time::Clock as _;
 use super::VirtualId;
 use super::belonging_tests::{drawn_on, drawn_window, hit_at};
 use super::desk_tests::{area, come, go, rect_of};
+use crate::app::agent::Scope;
 use crate::app::clock::MonotonicClock;
 use crate::app::clock::pinned::Pin;
 use crate::app::policy::bridge::Effect;
@@ -44,6 +45,11 @@ use crate::wm::{Desk, WindowId};
 const SEQUENCES: u64 = 300;
 const STEPS: usize = 60;
 const MIME: &str = "application/x-tab";
+const MODES: [WindowMode; 3] = [
+    WindowMode::Normal,
+    WindowMode::Maximized,
+    WindowMode::Fullscreen,
+];
 /// How much of a window shows at the least, each way, unless the user left it so.
 const SEEN: f64 = 32.0;
 /// Where the user takes hold of a window, from its corner, and where the client says so.
@@ -150,12 +156,16 @@ struct Desktop {
     /// The side that the user took the pointer to, and where it was last.
     pointer_on: Side,
     pointer_at: Point<f64, GlobalLogical>,
+    /// The side that the user had the pointer on last, if the policy put it elsewhere since.
+    hand_on: Option<Side>,
     left: BTreeMap<WindowId, Left>,
     /// A tab that was let go of before it opened, and the outputs changed since: where it was let
     /// go may be elsewhere now, and then it opens on the monitors.
     stray: Option<WindowId>,
     /// The window of the last step, which the next is often about too.
     last: Option<WindowId>,
+    /// An agent that asks for a window, once the policy put the pointer somewhere.
+    agent: Option<u64>,
     done: Vec<String>,
     _clock: Pin,
 }
@@ -184,9 +194,11 @@ impl Desktop {
             before: Vec::new(),
             pointer_on: MONITORS,
             pointer_at: Point::new(0.0, 0.0),
+            hand_on: None,
             left: BTreeMap::new(),
             stray: None,
             last: None,
+            agent: None,
             done: Vec::new(),
             _clock: clock,
         };
@@ -228,7 +240,11 @@ impl Desktop {
     /// The policy places a window by coordinates, which alone take none to a virtual output.
     fn place(&mut self, id: WindowId, at: (f64, f64)) {
         let to = Rect::new(Point::new(at.0, at.1), rect_of(&self.fixture, id).size());
-        let to = to.expect("a rect");
+        self.place_and(id, to.expect("a rect"), None);
+    }
+
+    /// The policy places a window, and has it in a size mode, both in one batch.
+    fn place_and(&mut self, id: WindowId, to: Rect<f64, GlobalLogical>, mode: Option<WindowMode>) {
         let stays = self.on.get(&id).is_some_and(|&on| {
             let there = area(&self.fixture, on);
             there.intersects(&to) || there.contains_point(to.origin())
@@ -241,8 +257,12 @@ impl Desktop {
             self.sent(id, MONITORS);
         }
         self.put(id, Hand::Policy);
-        let place = Effect::Wm(WmOp::Place(id, to));
-        self.fixture.state_mut().apply_batch(vec![place]);
+        let ops = [
+            Some(WmOp::Place(id, to)),
+            mode.map(|mode| WmOp::SetMode(id, mode)),
+        ];
+        let batch = ops.into_iter().flatten().map(Effect::Wm).collect();
+        self.fixture.state_mut().apply_batch(batch);
     }
 
     /// Something else than the user's hand decides where window `id` goes from now on.
@@ -339,6 +359,7 @@ impl Desktop {
     fn point_at(&mut self, output: OutputId, at: (f64, f64)) {
         let there = |(_, id): &(VirtualId, OutputId)| *id == output;
         self.pointer_on = self.shares.iter().any(there).then_some(output);
+        self.hand_on = None;
         self.fixture.inject(InputEvent::PointerMotionAbsolute {
             output,
             at: Point::new(at.0, at.1),
@@ -347,14 +368,45 @@ impl Desktop {
         self.take_along();
     }
 
+    /// While an agent works, the policy puts the pointer at `at` of a monitor, wherever the user's
+    /// mouse had it. Whether it could.
+    fn warp(&mut self, random: &mut Random, at: Point<f64, GlobalLogical>) -> bool {
+        let (_, agents) = random.of(&self.windows).expect("one");
+        let state = self.fixture.state_mut();
+        if !state.agent_controls() {
+            let peer = *(self.agent).get_or_insert_with(|| state.agent_connect(200).expect("one"));
+            if state.agent_propose(peer, Scope::Window(agents)).is_err() {
+                return false;
+            }
+        }
+        state.warp_cursor(at);
+        let there = state.pointer_desk() == Desk::Monitors && state.pointer_location() == at;
+        if there {
+            self.note(format!("the policy points at {at:?}"));
+            self.hand_on.get_or_insert(self.pointer_on);
+            (self.pointer_on, self.pointer_at) = (MONITORS, at);
+        }
+        there
+    }
+
     /// The user moves the pointer by `by`, which leaves a virtual output over its left edge, if
-    /// there is a monitor to go to.
+    /// there is a monitor to go to. While an agent works, a mouse that has hold of nothing goes on
+    /// from where the user had it.
     fn point_by(&mut self, by: (f64, f64)) {
         let from = self.fixture.state().pointer_location();
+        let hand_on = match self.fixture.state().agent_controls() {
+            true => self.hand_on.take().filter(|_| self.held.is_none()),
+            false => None,
+        };
         let leaves = |&on: &OutputId| from.x() + by.0 < area(&self.fixture, on).left();
         let stays = |on: &OutputId| self.monitors.is_empty() || !leaves(on);
         self.pointer_on = self.pointer_on.filter(stays);
         self.fixture.pointer_by(by.0, by.1);
+        if let Some(on) = hand_on.flatten()
+            && self.fixture.state().pointer_desk() == Desk::Virtual(on)
+        {
+            self.pointer_on = Some(on);
+        }
         // There may be nowhere to go.
         if self.fixture.state().pointer_location() != from {
             self.take_along();
@@ -370,7 +422,10 @@ impl Desktop {
         let on = outputs.find(|&on| area(&self.fixture, on).contains_point(at))?;
         drop(outputs);
         let corner = area(&self.fixture, on).origin();
-        self.point_at(on, (at.x() - corner.x(), at.y() - corner.y()));
+        let may = self.monitors.contains(&on) && random.below(3) == 0;
+        if !(may && self.warp(random, at)) {
+            self.point_at(on, (at.x() - corner.x(), at.y() - corner.y()));
+        }
         let hit = hit_at(&self.fixture, self.fixture.state().pointer_location())?;
         self.fixture.button(BTN_LEFT, true);
         self.settle();
@@ -531,12 +586,7 @@ impl Desktop {
             20 => {
                 let (_, id) = self.some_window(random);
                 if self.carried().is_none_or(|grab| grab.id != id) {
-                    let modes = [
-                        WindowMode::Normal,
-                        WindowMode::Maximized,
-                        WindowMode::Fullscreen,
-                    ];
-                    let mode = random.of(&modes).expect("one");
+                    let mode = random.of(&MODES).expect("one");
                     self.note(format!("{mode:?} {id:?}"));
                     let mode = Effect::Wm(WmOp::SetMode(id, mode));
                     self.fixture.state_mut().apply_batch(vec![mode]);
@@ -553,8 +603,18 @@ impl Desktop {
                     corner.x() + random.within(1000.0),
                     corner.y() + random.within(600.0),
                 );
-                self.note(format!("place {id:?} at {at:?}"));
-                self.place(id, at);
+                let mode = random.of(&MODES).filter(|_| random.below(2) == 0);
+                // As for a mode alone.
+                let mode = mode.filter(|_| self.carried().is_none_or(|grab| grab.id != id));
+                self.note(format!("place {id:?} at {at:?}, {mode:?}"));
+                if mode.is_none() {
+                    self.place(id, at);
+                } else {
+                    let size = (100.0 + random.within(500.0), 80.0 + random.within(400.0));
+                    let size = Size::new(size.0, size.1).expect("a size");
+                    let to = Rect::new(Point::new(at.0, at.1), size).expect("a rect");
+                    self.place_and(id, to, mode);
+                }
             }
             _ => {
                 let answers = random.below(3) > 0;

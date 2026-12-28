@@ -44,6 +44,7 @@ use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::xdg::{ToplevelSurface, XdgToplevelSurfaceData};
 
 use super::State;
+use super::output::to_be_seen;
 use super::policy::bridge::{Change, Effect};
 use super::transitions::TransitionTarget;
 use crate::input::OutputId;
@@ -172,6 +173,21 @@ impl Batch {
         self.waiting.iter().any(|&(w, _)| w == id)
     }
 
+    /// The place the batch has for window `id`, and its desk, once the client took its size.
+    fn place_of(&self, id: WindowId) -> Option<(Rect<f64, GlobalLogical>, Desk)> {
+        self.held.iter().rev().find_map(|op| match *op {
+            WmOp::PlaceOn(w, rect, desk) if w == id => Some((rect, desk)),
+            _ => None,
+        })
+    }
+
+    /// Where the batch takes window `id`: to its place, or to the middle of the area.
+    fn takes(&self, id: WindowId) -> Option<(Rect<f64, GlobalLogical>, Desk)> {
+        let centered = || self.centered.iter().rev().find(|&&(w, ..)| w == id);
+        self.place_of(id)
+            .or_else(|| centered().map(|&(_, area, desk)| (area, desk)))
+    }
+
     /// A newer place of window `id` at `to` takes the place of the batch's own: the batch no
     /// longer puts the window anywhere, and its drops' joins of the window go by `to`.
     fn superseded(&mut self, id: WindowId, to: Rect<f64, GlobalLogical>) {
@@ -285,13 +301,16 @@ impl State {
     /// The desk window `id` goes to: where `batch`, else the batches that wait, put it last,
     /// or the one it is on.
     fn going_desk(&self, id: WindowId, batch: &Batch) -> Desk {
-        let own = batch.held.iter().rev().find_map(|op| match *op {
-            WmOp::PlaceOn(w, _, desk) if w == id => Some(desk),
-            _ => None,
-        });
-        let centered = || (batch.centered.iter().rev()).find(|&&(w, ..)| w == id);
-        own.or_else(|| centered().map(|&(.., desk)| desk))
-            .unwrap_or_else(|| self.desk_bound_for(id))
+        (batch.takes(id)).map_or_else(|| self.desk_bound_for(id), |(_, desk)| desk)
+    }
+
+    /// The output window `id` is on for its size modes: where `batch` put it last, if it did,
+    /// else as [`Self::output_bound_for`] says.
+    fn output_bound_in(&self, id: WindowId, batch: &Batch) -> Option<OutputId> {
+        match batch.takes(id) {
+            Some((there, desk)) => self.output_toward(desk, there),
+            None => self.output_bound_for(id),
+        }
     }
 
     /// Window `id` is to go to `desk`, as `batch` decides now: if that is another one than it went
@@ -545,24 +564,25 @@ impl State {
         }
         self.retile(id, mode);
         let mut desk = self.going_desk(id, batch);
+        let on = self.output_bound_in(id, batch);
         let place = match (mode, before) {
             (WindowMode::Fullscreen, _) => {
                 // For a maximize from fullscreen, and its end, to go back to the window's own
                 // place.
-                self.keep_restore(id);
+                self.keep_restore(id, batch);
                 toplevel.with_pending_state(|state| {
                     state.states.unset(xdg_toplevel::State::Maximized);
                     state.states.set(xdg_toplevel::State::Fullscreen);
                 });
-                self.fullscreen_cover(id, output, desk)
+                self.fullscreen_cover(id, (output, on), desk)
                     .map(|(output, cover)| {
                         desk = self.outputs.desk_of(output);
                         Goes::To(cover)
                     })
             }
             (WindowMode::Maximized, _) => {
-                self.keep_restore(id);
-                let output = output.or_else(|| self.output_bound_for(id));
+                self.keep_restore(id, batch);
+                let output = output.or(on);
                 let area = output.and_then(|output| self.usable_area(output));
                 desk = output.map_or(desk, |output| self.outputs.desk_of(output));
                 toplevel.with_pending_state(|state| {
@@ -585,10 +605,10 @@ impl State {
                 match (own, before) {
                     // A window that started fullscreen has no place of its own (the one it
                     // mapped at was chosen without its size).
-                    (None, WindowMode::Fullscreen) if !self.restores_under_pointer(id) => (self
-                        .output_bound_for(id))
-                    .and_then(|output| self.usable_area(output))
-                    .map(Goes::Centered),
+                    (None, WindowMode::Fullscreen) if !self.restores_under_pointer(id) => {
+                        let area = on.and_then(|output| self.usable_area(output));
+                        area.map(Goes::Centered)
+                    }
                     _ => restore.map(Goes::To),
                 }
             }
@@ -1038,12 +1058,19 @@ impl State {
         let desk = self.desk_bound_for(id);
         if desk != self.windows.desk(id) {
             let there = self.held_place(id).or_else(|| self.windows.rect(id))?;
-            let on = self.windows.output_at(desk, self.within_reach(desk, there));
-            return on.or_else(|| self.outputs.on_desk(desk).next().map(|(first, _)| first));
+            return self.output_toward(desk, there);
         }
         (self.requested_frame(id))
             .and_then(|frame| self.windows.output_at(desk, frame))
             .or_else(|| self.output_of_window(id))
+    }
+
+    /// The output of `desk` that a window which goes to `there` on it is on; the nearest, if it
+    /// is on none.
+    fn output_toward(&self, desk: Desk, there: Rect<f64, GlobalLogical>) -> Option<OutputId> {
+        let there = to_be_seen(self.within_reach(desk, there));
+        let on = self.windows.output_at(desk, there);
+        on.or_else(|| self.outputs.on_desk(desk).next().map(|(first, _)| first))
     }
 
     /// Where a request takes window `id` (`app::policy::window_requests`), until it arrives.
@@ -1055,9 +1082,10 @@ impl State {
     }
 
     /// Remembers where window `id` goes back to from a size mode (`wm::Windows::keep_restore`):
-    /// for one a request takes somewhere, that place.
-    fn keep_restore(&mut self, id: WindowId) {
-        if let Some(there) = self.requested_frame(id) {
+    /// for one that `batch` places, or a request takes somewhere, that place.
+    fn keep_restore(&mut self, id: WindowId, batch: &Batch) {
+        let placed = batch.place_of(id).map(|(there, _)| there);
+        if let Some(there) = placed.or_else(|| self.requested_frame(id)) {
             self.windows.remember_restore(id, there);
         }
         self.windows.keep_restore(id);

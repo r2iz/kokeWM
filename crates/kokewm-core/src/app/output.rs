@@ -634,7 +634,7 @@ fn followed(
 
 /// What an output has to show of a window at `rect`: its frame, or, while it has no size yet,
 /// its corner.
-fn to_be_seen(rect: Rect<f64, GlobalLogical>) -> Rect<f64, GlobalLogical> {
+pub(super) fn to_be_seen(rect: Rect<f64, GlobalLogical>) -> Rect<f64, GlobalLogical> {
     if !rect.size().is_empty() {
         return rect;
     }
