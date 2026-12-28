@@ -6,6 +6,7 @@ use super::*;
 use crate::app::virtual_outputs::{VirtualId, mode};
 use crate::input::OutputId;
 use crate::output::configure::HeadId;
+use crate::testkit::client::ClientError;
 
 impl Tabs {
     fn come(&mut self) -> (VirtualId, OutputId) {
@@ -32,6 +33,14 @@ impl Tabs {
         self.both();
     }
 
+    /// The browser's window takes the size it was asked for last, if it was asked for one since.
+    fn answer(&mut self) {
+        self.both();
+        let taken = self.browser.ack_configure_and_attach(self.strip);
+        assert!(matches!(taken, Ok(()) | Err(ClientError::NotConfigured)));
+        self.both();
+    }
+
     fn output_of(&self, id: WindowId) -> Option<OutputId> {
         self.fixture.state().windows().output_of(id)
     }
@@ -42,7 +51,7 @@ impl Tabs {
         let name = state.outputs.get(made).expect("there").output.name();
         let sent = state.send_window(self.strip_id, None, Some(&name));
         sent.expect("sent");
-        self.both();
+        self.answer();
         assert_eq!(self.output_of(self.strip_id), Some(made));
         let frame = self.fixture.state().output_frame(made).expect("there");
         let there = self.rect(self.strip_id).origin();
@@ -261,4 +270,39 @@ fn a_window_that_may_not_land_at_the_drop_does_not_land_later() {
     assert_eq!(tabs.output_of(other_id), Some(monitor));
     assert_eq!(tabs.browser.entered_output_names(other), ["fixture-1"]);
     tabs.fixture.button(BTN_LEFT, false);
+}
+
+/// The client has a shared window go with the pointer once that is off the shared output, and only
+/// then takes a size it was asked for there: the window is where the pointer has it.
+#[test]
+fn a_window_that_waits_for_a_size_is_where_its_client_has_it_carried() {
+    for drags in [true, false] {
+        let mut tabs = Tabs::new();
+        let monitor = tabs.fixture.output_id();
+        let (_, made) = tabs.come();
+        let id = tabs.strip_id;
+        let drag = tabs.browser.prepare_toplevel_drag(MIME).expect("a drag");
+        tabs.press_shared(made);
+        if drags {
+            tabs.start();
+        }
+        let state = tabs.fixture.state_mut();
+        state.resize_window(id, (200.0, 150.0)).expect("asked");
+        tabs.move_onto(monitor, (300.0, 200.0));
+        if drags {
+            tabs.attach(&drag, tabs.strip);
+        } else {
+            tabs.browser.request_move(tabs.strip).expect("a request");
+            tabs.both();
+        }
+        assert_eq!(tabs.output_of(id), Some(monitor), "drags: {drags}");
+        let there = tabs.rect(id).origin();
+
+        tabs.answer();
+
+        assert_eq!(tabs.output_of(id), Some(monitor), "drags: {drags}");
+        assert_eq!(tabs.rect(id).origin(), there, "drags: {drags}");
+        tabs.release();
+        assert_eq!(tabs.rect(id).origin(), there, "drags: {drags}, let go");
+    }
 }

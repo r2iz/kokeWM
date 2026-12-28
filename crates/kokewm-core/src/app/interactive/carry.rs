@@ -92,8 +92,10 @@ impl State {
     /// unless that is to take its own size first.
     pub(super) fn hold_at(&mut self, dragging: Dragging, rect: Rect<f64, GlobalLogical>) {
         let id = dragging.window;
-        let place = WmOp::PlaceOn(id, rect, self.pointer_desk());
+        let desk = self.pointer_desk();
+        let place = WmOp::PlaceOn(id, rect, desk);
         if dragging.stage == Stage::Following && self.windows.apply(place).is_ok() {
+            self.held_places_go_to(id, rect.origin(), desk);
             self.interactive.drag = Some(Dragging {
                 drag: dragging.drag.rebased(rect, dragging.pointer),
                 ..dragging

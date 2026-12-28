@@ -604,6 +604,342 @@ fn a_size_taken_late_is_where_the_next_monitor_is() {
     }
 }
 
+/// The user takes hold of `window`, on output `on`, near its corner, to move it.
+fn take_hold(fixture: &mut Fixture, window: WindowId, on: OutputId) {
+    take_hold_to(fixture, window, on, Interaction::Move);
+}
+
+fn take_hold_to(fixture: &mut Fixture, window: WindowId, on: OutputId, how: Interaction) {
+    let (corner, from) = (
+        rect_of(fixture, window).origin(),
+        area(fixture, on).origin(),
+    );
+    let (x, y) = (corner.x() - from.x(), corner.y() - from.y());
+    point_at(fixture, on, x + 10.0, y + 10.0);
+    fixture.button(BTN_LEFT, true);
+    let state = fixture.state_mut();
+    assert!(state.begin_interactive(window, how, BTN_LEFT));
+}
+
+fn set_mode(fixture: &mut Fixture, window: WindowId, mode: WindowMode) {
+    let op = Effect::Wm(WmOp::SetMode(window, mode));
+    fixture.state_mut().apply_effect(op);
+}
+
+/// What a window that the user moves has yet to take a size for.
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Asked {
+    Resize,
+    /// The user resized it, and let go.
+    ResizeByHand,
+    /// Its maximize ended before the user took hold of it.
+    Restore,
+    /// Its maximize ended, not by the move, as the user had hold of it already.
+    RestoreInHand,
+}
+
+/// The client takes the size it was asked for only once the user has the window elsewhere, or not
+/// in time: the window is where the user has it, among monitors alone too, held still or let go,
+/// and goes back there from its next maximize.
+#[test]
+fn a_size_taken_late_leaves_a_window_where_the_user_took_it() {
+    let asks = [
+        Asked::Resize,
+        Asked::ResizeByHand,
+        Asked::Restore,
+        Asked::RestoreInHand,
+    ];
+    let ways = [(true, false), (false, true), (false, false)];
+    let cases = asks.into_iter().flat_map(|asked| {
+        let held = [false, true].into_iter();
+        let held = held.filter(move |held| !held || asked != Asked::RestoreInHand);
+        held.flat_map(move |held| ways.map(|way| (asked, held, way)))
+    });
+    for ((asked, held, (from, to)), answers) in cases.flat_map(|case| [(case, true), (case, false)])
+    {
+        let case = format!("{asked:?}, held: {held}, {from} to {to}, answers: {answers}");
+        let mut fixture = Fixture::new().expect("a fixture");
+        let (mut app, toplevel, window) = drawn_window(&mut fixture, 100.0, 100.0);
+        let monitor = fixture.output_id();
+        let (_, made) = come(&mut fixture);
+        bind_outputs(&mut fixture, &mut app);
+        let side = |shared| if shared { made } else { monitor };
+        if from {
+            send(&mut fixture, window);
+        }
+        if asked == Asked::Resize {
+            let state = fixture.state_mut();
+            state.resize_window(window, (200.0, 150.0)).expect("asked");
+        } else if asked == Asked::ResizeByHand {
+            let edges = ResizeEdges {
+                right: true,
+                bottom: true,
+                ..ResizeEdges::default()
+            };
+            take_hold_to(&mut fixture, window, side(from), Interaction::Resize(edges));
+            fixture.pointer_by(136.0, 102.0);
+            fixture.button(BTN_LEFT, false);
+        } else {
+            set_mode(&mut fixture, window, WindowMode::Maximized);
+            take_size(&mut fixture, &mut app, toplevel);
+        }
+        if asked == Asked::Restore {
+            set_mode(&mut fixture, window, WindowMode::Normal);
+        }
+        take_hold(&mut fixture, window, side(from));
+        if asked == Asked::RestoreInHand {
+            set_mode(&mut fixture, window, WindowMode::Normal);
+        }
+        point_at(&mut fixture, side(to), 400.0, 300.0);
+        if !held {
+            fixture.button(BTN_LEFT, false);
+        }
+        let there = rect_of(&fixture, window).origin();
+        let corner = area(&fixture, side(to)).origin();
+        assert_eq!(there, Point::new(corner.x() + 390.0, corner.y() + 290.0));
+
+        settle(&mut fixture, answers.then_some((&mut app, toplevel)));
+
+        assert_eq!(rect_of(&fixture, window).origin(), there, "{case}");
+        assert_only_on(&mut fixture, window, Some(side(to)));
+        let resized = matches!(asked, Asked::Resize | Asked::ResizeByHand);
+        let size = if resized { 200.0 } else { 64.0 };
+        let width = rect_of(&fixture, window).width();
+        assert_eq!(width == size, answers, "{case}: {width}");
+        if held {
+            fixture.pointer_by(5.0, 7.0);
+            let on = Point::new(there.x() + 5.0, there.y() + 7.0);
+            assert_eq!(rect_of(&fixture, window).origin(), on, "{case}: it goes on");
+            fixture.button(BTN_LEFT, false);
+            continue;
+        }
+        for mode in [WindowMode::Maximized, WindowMode::Normal] {
+            set_mode(&mut fixture, window, mode);
+            take_size(&mut fixture, &mut app, toplevel);
+        }
+        assert_eq!(rect_of(&fixture, window).origin(), there, "{case}: back");
+        assert_only_on(&mut fixture, window, Some(side(to)));
+    }
+}
+
+/// A maximized window that the user takes to the other side, and lets go before its client has
+/// taken the size it goes back to, is there.
+#[test]
+fn a_maximized_window_let_go_on_the_other_side_is_there() {
+    for (from, stops) in [(true, false), (true, true), (false, false), (false, true)] {
+        for answers in [true, false] {
+            let mut fixture = Fixture::new().expect("a fixture");
+            let (mut app, toplevel, window) = drawn_window(&mut fixture, 100.0, 100.0);
+            let monitor = fixture.output_id();
+            let (_, made) = come(&mut fixture);
+            bind_outputs(&mut fixture, &mut app);
+            let (here, there) = if from {
+                send(&mut fixture, window);
+                (made, monitor)
+            } else {
+                (monitor, made)
+            };
+            set_mode(&mut fixture, window, WindowMode::Maximized);
+            take_size(&mut fixture, &mut app, toplevel);
+            take_hold(&mut fixture, window, here);
+            if stops {
+                // It leaves its maximize on the side it is on.
+                point_at(&mut fixture, here, 200.0, 200.0);
+            }
+            point_at(&mut fixture, there, 400.0, 300.0);
+            fixture.button(BTN_LEFT, false);
+
+            settle(&mut fixture, answers.then_some((&mut app, toplevel)));
+
+            assert_only_on(&mut fixture, window, Some(there));
+            let shown = rect_of(&fixture, window);
+            assert!(shown.contains_point(fixture.state().pointer_location()));
+        }
+    }
+}
+
+/// How the outputs change while a window is on its way to one.
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Change {
+    ItsMonitorGoes,
+    NoMonitorStays,
+    MonitorComes,
+    ShareComes,
+}
+
+/// A maximized window that is sent to the other side, or placed there by the policy, gets there
+/// however the outputs change before its client takes the size: it does not stay in a share.
+#[test]
+fn a_maximized_window_on_its_way_gets_there_as_the_outputs_change() {
+    let back = [
+        Change::ItsMonitorGoes,
+        Change::NoMonitorStays,
+        Change::MonitorComes,
+        Change::ShareComes,
+    ];
+    let sent = back.map(|change| (true, false, change));
+    let placed = back.map(|change| (true, true, change));
+    let there = [Change::MonitorComes, Change::ShareComes].map(|change| (false, false, change));
+    let cases = sent.into_iter().chain(placed).chain(there);
+    for ((back, places, change), answers) in cases.flat_map(|case| [(case, true), (case, false)]) {
+        let case = format!("back: {back}, placed: {places}, {change:?}, answers: {answers}");
+        let mut fixture = Fixture::two_outputs().expect("a fixture");
+        let (mut app, toplevel, window) = drawn_window(&mut fixture, 100.0, 100.0);
+        let monitors = fixture.output_ids();
+        let (_, made) = come(&mut fixture);
+        bind_outputs(&mut fixture, &mut app);
+        if back {
+            send(&mut fixture, window);
+        }
+        set_mode(&mut fixture, window, WindowMode::Maximized);
+        take_size(&mut fixture, &mut app, toplevel);
+        if places {
+            let size = Size::new(220.0, 160.0).expect("a size");
+            let to = Rect::new(Point::new(300.0, 50.0), size).expect("a rect");
+            let place = Effect::Wm(WmOp::Place(window, to));
+            fixture.state_mut().apply_batch(vec![place]);
+        } else if back {
+            let state = fixture.state_mut();
+            let name = state.outputs.get(monitors[0]).expect("one").output.name();
+            state.send_window(window, None, Some(&name)).expect("sent");
+        } else {
+            send(&mut fixture, window);
+        }
+
+        match change {
+            Change::ItsMonitorGoes => assert!(fixture.state_mut().remove_output(monitors[0])),
+            Change::NoMonitorStays => {
+                for &monitor in &monitors {
+                    assert!(fixture.state_mut().remove_output(monitor));
+                }
+            }
+            Change::MonitorComes => {
+                let mode = Size::new(1920, 1080).expect("a size");
+                let frame =
+                    OutputFrame::new(Point::new(2560, 0), mode, Scale120::ONE, Transform::Normal);
+                fixture.plug_output("fixture-3", frame.expect("a frame"), HeadId(7));
+            }
+            Change::ShareComes => {
+                come(&mut fixture);
+            }
+        }
+        fixture.follow_virtual_outputs();
+        bind_outputs(&mut fixture, &mut app);
+        settle(&mut fixture, answers.then_some((&mut app, toplevel)));
+
+        let there = match change {
+            _ if !back => Some(made),
+            Change::NoMonitorStays => None,
+            Change::ItsMonitorGoes => Some(monitors[1]),
+            Change::MonitorComes | Change::ShareComes => Some(monitors[0]),
+        };
+        let shown = drawn_on(&mut fixture, made).contains(&window);
+        assert_eq!(shown, !back, "{case}: in the share");
+        assert_only_on(&mut fixture, window, there);
+        if let Some(there) = there {
+            let (rect, whole) = (rect_of(&fixture, window), area(&fixture, there));
+            assert_eq!(rect.origin(), whole.origin(), "{case}");
+            assert_eq!(rect.size() == whole.size(), answers, "{case}: {rect:?}");
+        }
+    }
+}
+
+/// What is decided after the user moved a window that waits for its size is not undone by the
+/// move: a snap at the drop, or a place of the policy's.
+#[test]
+fn what_is_decided_after_a_move_wins_over_it() {
+    for (snaps, answers) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut fixture = Fixture::new().expect("a fixture");
+        let (mut app, toplevel, window) = drawn_window(&mut fixture, 100.0, 100.0);
+        let monitor = fixture.output_id();
+        come(&mut fixture);
+        bind_outputs(&mut fixture, &mut app);
+        send(&mut fixture, window);
+        let state = fixture.state_mut();
+        state.resize_window(window, (200.0, 150.0)).expect("asked");
+        let on = fixture.state().windows().output_of(window).expect("one");
+        take_hold(&mut fixture, window, on);
+        point_at(&mut fixture, monitor, 400.0, 300.0);
+        let to = if snaps {
+            point_at(&mut fixture, monitor, 400.0, 1.0);
+            fixture.button(BTN_LEFT, false);
+            assert_eq!(
+                fixture.state().windows().mode(window),
+                Some(WindowMode::Maximized)
+            );
+            area(&fixture, monitor)
+        } else {
+            fixture.button(BTN_LEFT, false);
+            let size = Size::new(220.0, 160.0).expect("a size");
+            let to = Rect::new(Point::new(300.0, 50.0), size).expect("a rect");
+            let place = Effect::Wm(WmOp::Place(window, to));
+            fixture.state_mut().apply_batch(vec![place]);
+            to
+        };
+
+        settle(&mut fixture, answers.then_some((&mut app, toplevel)));
+
+        assert_only_on(&mut fixture, window, Some(monitor));
+        let rect = rect_of(&fixture, window);
+        assert_eq!(rect.origin(), to.origin(), "snaps: {snaps}, {answers}");
+        assert_eq!(rect.size() == to.size(), answers, "{rect:?}");
+    }
+}
+
+/// The same of a maximized window, which has yet to go back to its own size in the user's hand: the
+/// policy's place is where it is once let go.
+#[test]
+fn a_place_after_a_maximize_was_left_wins_over_the_pointer() {
+    for answers in [true, false] {
+        let mut fixture = Fixture::new().expect("a fixture");
+        let (mut app, toplevel, window) = drawn_window(&mut fixture, 100.0, 100.0);
+        let monitor = fixture.output_id();
+        let (_, made) = come(&mut fixture);
+        bind_outputs(&mut fixture, &mut app);
+        set_mode(&mut fixture, window, WindowMode::Maximized);
+        take_size(&mut fixture, &mut app, toplevel);
+        take_hold(&mut fixture, window, monitor);
+        point_at(&mut fixture, made, 400.0, 300.0);
+        let size = rect_of(&fixture, window).size();
+        let to = Rect::new(Point::new(300.0, 50.0), size).expect("a rect");
+        let place = Effect::Wm(WmOp::Place(window, to));
+        fixture.state_mut().apply_batch(vec![place]);
+        fixture.button(BTN_LEFT, false);
+
+        settle(&mut fixture, answers.then_some((&mut app, toplevel)));
+
+        assert_only_on(&mut fixture, window, Some(monitor));
+        assert_eq!(rect_of(&fixture, window).origin(), to.origin());
+    }
+}
+
+/// The share a maximized window was dragged onto ends before the client took the size it goes back
+/// to: the window comes to the pointer as that moves on.
+#[test]
+fn a_maximized_window_dragged_onto_a_share_that_ends_stays_in_hand() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let (mut app, toplevel, window) = drawn_window(&mut fixture, 100.0, 100.0);
+    let monitor = fixture.output_id();
+    let (of, made) = come(&mut fixture);
+    bind_outputs(&mut fixture, &mut app);
+    set_mode(&mut fixture, window, WindowMode::Maximized);
+    take_size(&mut fixture, &mut app, toplevel);
+    take_hold(&mut fixture, window, monitor);
+    point_at(&mut fixture, made, 400.0, 300.0);
+    go(&mut fixture, of);
+    point_at(&mut fixture, monitor, 500.0, 300.0);
+    take_size(&mut fixture, &mut app, toplevel);
+
+    fixture.pointer_by(20.0, 30.0);
+
+    let at = fixture.state().pointer_location();
+    assert_eq!(at, Point::new(520.0, 330.0));
+    let rect = rect_of(&fixture, window);
+    assert!(rect.contains_point(at), "{rect:?}");
+    fixture.button(BTN_LEFT, false);
+    assert_only_on(&mut fixture, window, Some(monitor));
+}
+
 /// A window at its own size waits for its client too, where a send changes its size (it leaves
 /// a snap) or the client has yet to take an earlier one: it goes there then, or stays if the
 /// output went meanwhile.
