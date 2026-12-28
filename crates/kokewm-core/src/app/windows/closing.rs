@@ -39,7 +39,8 @@
 //! A policy's own close effect that squeezes bends the ghost on squeezimize's mesh, so the
 //! closing commit asks the gate for `Effect::Squeezimize` too: refused, the ghost runs the
 //! rule's fallback; stopped on its way, it is drawn unbent for the rest of its time
-//! ([`State::scene_ghosts`]). How a ghost bends, turns or is shaded: `elements::scene::ghost_look`.
+//! ([`State::scene_ghosts`]), as is one that goes on with the squeeze its window closed in
+//! (admitted as that began). How a ghost bends, turns or is shaded: `elements::scene::ghost_look`.
 //!
 //! An overlay panel that unmaps (or goes) fades out the same way, from a snapshot of its last
 //! contents, as config.toml's `[animations]` fade the overlay panels (m4-plan E4; Wayfire's

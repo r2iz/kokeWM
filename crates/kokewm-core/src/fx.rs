@@ -1859,6 +1859,7 @@ impl<G> Fx<G> {
                 Interrupted::Nothing => None,
             },
         };
+        let squeezed_into = going_on.as_ref().and_then(|going_on| going_on.into);
         let cpu = Rc::clone(&self.cpu);
         let spent_from = cpu.taken();
         let started = Run::start(
@@ -1866,6 +1867,7 @@ impl<G> Fx<G> {
             &context,
             &self.config,
             taken,
+            squeezed_into,
             now,
             self.solver.get_mut(),
         );

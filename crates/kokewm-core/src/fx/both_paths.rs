@@ -134,6 +134,16 @@ pub(crate) fn driven<G>(mut fx: Fx<G>, rest: Rect<f64, GlobalLogical>) -> Driven
 }
 
 impl<G> Driven<G> {
+    /// `fx` driven on the built-in path whatever the test's, to hold the other to.
+    pub(crate) fn built_in(fx: Fx<G>, rest: Rect<f64, GlobalLogical>) -> Self {
+        Self {
+            fx,
+            ids: HashMap::new(),
+            rest,
+            slid: BTreeMap::new(),
+        }
+    }
+
     /// `choice` on the test's path for a change of window `id` (resting at `rest`) of
     /// `trigger` (`kind`) toward shown or hidden: the default effect standing for its
     /// built-in, if one does, with the context the app gathers.
