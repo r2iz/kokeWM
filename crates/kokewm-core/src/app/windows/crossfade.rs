@@ -99,7 +99,9 @@ impl State {
             }
             Err(NoGhost::Gone) => return false,
         };
-        let Some(src) = self.old_geometry(id, &start.frame, &start.area, start.seed.scale()) else {
+        let Some(src) =
+            self.old_geometry(id, &start.rest.frame, &start.rest.area, start.seed.scale())
+        else {
             return false;
         };
         if !self.admit_heavy(Effect::Crossfade, now) {
@@ -108,9 +110,11 @@ impl State {
         let crossfade = match &choice {
             TransitionChoice::Declared(declared) => {
                 self.fx
-                    .seed_declared_crossfade(id, start.frame, declared, now)
+                    .seed_declared_crossfade(id, start.rest.frame, declared, now)
             }
-            TransitionChoice::Animate(spec) => self.fx.seed_crossfade(id, start.frame, spec, now),
+            TransitionChoice::Animate(spec) => {
+                self.fx.seed_crossfade(id, start.rest.frame, spec, now)
+            }
             TransitionChoice::AtOnce => None,
         };
         // A declared effect's crossfade may be drawn by a user's shader that does not read

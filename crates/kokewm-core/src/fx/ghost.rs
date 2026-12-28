@@ -27,11 +27,13 @@ use std::collections::BTreeMap;
 
 use koke_anim::Anim;
 use koke_geom::{GlobalLogical, Point, Rect, Size};
+use koke_render::ops::MeshPart;
 use koke_time::MonoTime;
 
 use super::cpu_watch::WatchKind;
 use super::declared::{Evaluated, Run};
 use super::look::Look;
+use super::reach::part_of;
 use super::slide::moved;
 use super::{Fx, Instead, Place, SurfaceKey, TransitionChoice, VisualState};
 use crate::input::OutputId;
@@ -67,13 +69,34 @@ pub(super) struct Ghost<G> {
     footprint: BTreeMap<OutputId, Rect<f64, GlobalLogical>>,
 }
 
+/// Where a closed window's frame and the image of its last contents lie while it rests.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct ImageAtRest {
+    /// The frame: what the transition moves.
+    pub(crate) frame: Rect<f64, GlobalLogical>,
+    /// What the image covers.
+    pub(crate) area: Rect<f64, GlobalLogical>,
+    /// The part of the frame that the image is on a mesh: as the window's last frame laid the two
+    /// on its output's pixels. Each is rounded to them for itself, and what a low window's rows
+    /// would be ahead by the difference is many px across.
+    pub(crate) part: MeshPart,
+}
+
+impl ImageAtRest {
+    /// The image over `area` as it lies on `frame`, no pixels asked.
+    pub(crate) fn of(frame: Rect<f64, GlobalLogical>, area: Rect<f64, GlobalLogical>) -> Self {
+        Self {
+            frame,
+            area,
+            part: part_of(area, frame),
+        }
+    }
+}
+
 /// What a closed window left its ghost, which stays as it animates out.
 #[derive(Copy, Clone, Debug)]
 struct LeftBy {
-    /// The window's frame where it rested when it closed: what the transition moves.
-    frame: Rect<f64, GlobalLogical>,
-    /// What the image covers at rest, mapped as the frame is.
-    area: Rect<f64, GlobalLogical>,
+    rest: ImageAtRest,
     /// Multiplies the look's alpha: the window's standing alpha when it closed (its own
     /// opacity, its alpha in place), which its look never held.
     alpha: f64,
@@ -101,11 +124,12 @@ impl LeftBy {
         visual.squeeze = visual.squeeze.filter(|_| bends);
         visual.alpha *= self.alpha;
         Laid {
-            drawn: mapped(self.area, self.frame, visual.drawn),
+            drawn: mapped(self.rest.area, self.rest.frame, visual.drawn),
             alpha: visual.alpha,
             look: (!visual.is_upright()).then_some(GhostLook {
                 visual,
-                area: self.area,
+                area: self.rest.area,
+                part: self.rest.part,
             }),
         }
     }
@@ -220,7 +244,7 @@ impl<G> Ghost<G> {
     fn may_show_on(&self, area: &Rect<f64, GlobalLogical>, target: MonoTime) -> bool {
         let Self { left, motion, .. } = self;
         let closed_there = || {
-            let closed = left.laid(VisualState::identity(left.frame), false);
+            let closed = left.laid(VisualState::identity(left.rest.frame), false);
             closed.reach().is_some_and(|reach| reach.intersects(area))
         };
         left.alpha > 0.0 && !motion.is_over(target) && (!motion.stays() || closed_there())
@@ -242,6 +266,8 @@ pub(crate) struct GhostLook {
     pub(crate) visual: VisualState,
     /// What the ghost's image covers while the window's frame rests at `visual.rest`.
     pub(crate) area: Rect<f64, GlobalLogical>,
+    /// The part of the frame that the image is on a mesh ([`ImageAtRest::part`]).
+    pub(crate) part: MeshPart,
 }
 
 impl GhostLook {
@@ -261,9 +287,9 @@ impl GhostLook {
     /// The bounds of where the ghost's image is drawn: on the mesh that bends its window's frame,
     /// or on the window's plane. `None` where it is drawn nowhere.
     fn reach(&self) -> Option<Rect<f64, GlobalLogical>> {
-        let Self { visual, area } = self;
+        let Self { visual, area, part } = self;
         if visual.squeeze.is_some() {
-            return visual.on_the_mesh(*area);
+            return visual.part_on_the_mesh(*part);
         }
         Some(visual.projection().project(*area).ok()?.bounds())
     }
@@ -283,8 +309,8 @@ pub(crate) struct DrawnGhost<'a, G> {
 }
 
 impl<G> Fx<G> {
-    /// Window `id`, whose frame rested at `frame`, closed at `now`: as `choice` says, it is
-    /// drawn on as a ghost of its last contents (an image of `area`) that animates out,
+    /// Window `id`, whose frame and last contents lay as `rest` says, closed at `now`: as
+    /// `choice` says, it is drawn on as a ghost of those contents that animates out,
     /// going on from the motion of a transition it was in, at the alpha its opacity and its
     /// alpha in place gave it then, where its crossfade and a slide under way drew it then (it
     /// slides and moves no more: `placed_at`), turned as the user had it. `None` if it closes at
@@ -296,14 +322,14 @@ impl<G> Fx<G> {
     pub(crate) fn close(
         &mut self,
         id: WindowId,
-        frame: Rect<f64, GlobalLogical>,
-        area: Rect<f64, GlobalLogical>,
+        rest: ImageAtRest,
         choice: &TransitionChoice,
         now: MonoTime,
     ) -> Option<GhostId> {
         let now = self.change(now);
         let (alpha, turn) = (self.standing_alpha(id), self.window_turn(id));
-        let (frame, area) = self.placed_at(id, frame, area, now);
+        let rest = self.placed_at(id, rest, now);
+        let frame = rest.frame;
         // A declared close effect runs about where the ghost is drawn (its REST).
         let placed;
         let choice = match choice {
@@ -325,12 +351,7 @@ impl<G> Fx<G> {
         self.transitions.remove(&id);
         self.placed.retain(|&(placed, _), _| placed != id);
         self.meshes.forget(id);
-        let left = LeftBy {
-            frame,
-            area,
-            alpha,
-            turn,
-        };
+        let left = LeftBy { rest, alpha, turn };
         Some(self.add_ghost(GhostPlace::Window, left, motion?))
     }
 
@@ -381,16 +402,11 @@ impl<G> Fx<G> {
         })
     }
 
-    /// Where window `id`'s frame, resting at `frame`, and what covers `area` around it are
-    /// drawn at `now` apart from its look: on its crossfade's way (scaled with it), slid with
-    /// its group. A ghost starts there (CP-M4-3 Q3-3, CP-M4-4 R2-4).
-    fn placed_at(
-        &self,
-        id: WindowId,
-        frame: Rect<f64, GlobalLogical>,
-        area: Rect<f64, GlobalLogical>,
-        now: MonoTime,
-    ) -> (Rect<f64, GlobalLogical>, Rect<f64, GlobalLogical>) {
+    /// Where window `id`'s frame and its image, which lie as `rest` says, are drawn at `now`
+    /// apart from its look: on its crossfade's way (scaled with it), slid with its group. A ghost
+    /// starts there (CP-M4-3 Q3-3, CP-M4-4 R2-4).
+    fn placed_at(&self, id: WindowId, rest: ImageAtRest, now: MonoTime) -> ImageAtRest {
+        let frame = rest.frame;
         let drawn = self
             .crossfades
             .sample(id, frame, now)
@@ -405,7 +421,11 @@ impl<G> Fx<G> {
         placed.drawn = drawn;
         // The default package's crossfade and slide under way place it as the built-ins do.
         self.place_declared(id, Place::Slide, frame, now, &mut placed);
-        (placed.drawn, mapped(area, frame, placed.drawn))
+        ImageAtRest {
+            frame: placed.drawn,
+            area: mapped(rest.area, frame, placed.drawn),
+            ..rest
+        }
     }
 
     /// Surface `key` (an overlay panel), which covered `area`, unmapped at `now`: as `choice`
@@ -434,8 +454,7 @@ impl<G> Fx<G> {
             end: now.checked_add(duration),
         };
         let left = LeftBy {
-            frame: area,
-            area,
+            rest: ImageAtRest::of(area, area),
             alpha: 1.0,
             turn: WindowTurn::default(),
         };
@@ -494,7 +513,7 @@ impl<G> Fx<G> {
             if ghost.image.is_some() && ghost.may_show_on(area, target) {
                 self.moving.insert(output);
             }
-            let laid = ghost.motion.drawn_at(target, ghost.left.frame);
+            let laid = ghost.motion.drawn_at(target, ghost.left.rest.frame);
             let laid = laid.map(|visual| ghost.left.laid(visual, bends));
             let shown = laid.filter(|laid| laid.alpha > 0.0).and_then(|laid| {
                 let reach = laid.reach().filter(|reach| reach.intersects(area))?;
@@ -612,7 +631,7 @@ impl<G> Fx<G> {
             }
             *waited = false;
             let before = self.cpu.taken();
-            let evaluated = run.evaluate(ghost.left.frame, target, solver);
+            let evaluated = run.evaluate(ghost.left.rest.frame, target, solver);
             share.charge(run.effect(), self.cpu.taken().saturating_sub(before));
             run.keep(evaluated);
             *evaluated_at = Some(target);

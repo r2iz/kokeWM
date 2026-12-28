@@ -18,16 +18,16 @@
 use std::rc::Rc;
 
 use koke_color::OutputAdapt;
-use koke_geom::{Affine2, GeomError, GlobalLogical, OutputFrame, OutputPhysical, Point, Rect};
+use koke_geom::{Affine2, GeomError, OutputFrame, OutputPhysical, Point, Rect};
 use koke_render::UserVertex;
-use koke_render::ops::TextureColor;
+use koke_render::ops::{self, TextureColor};
 use smithay::backend::renderer::ImportAll;
 use smithay::backend::renderer::element::Element as _;
 use smithay::utils::{Buffer, Rectangle, Transform};
 
 use super::{
-    EffectNamespace, OutputElement, SceneGhost, WindowMesh, adapt_key, effect_coordinates,
-    effect_map, mapped_glasses, mesh_commit, mesh_shape, plane_map, user_shade,
+    EffectNamespace, OutputElement, SceneGhost, WindowMesh, adapt_key, effect_map, mapped_glasses,
+    mesh_commit, mesh_shape, plane_map, user_shade,
 };
 use crate::elements::commit::commit_of;
 use crate::elements::effect::{
@@ -88,15 +88,16 @@ impl Shown {
     }
 }
 
-/// Where `rest`, a window's frame, lies on `out`, to a fraction of a physical px.
-fn frame_on(
-    out: &OutputFrame,
-    rest: Rect<f64, GlobalLogical>,
-) -> Result<Rect<f64, OutputPhysical>, GeomError> {
-    let (_, to_physical) = effect_coordinates(out);
-    let from = to_physical.map(Point::new(rest.left(), rest.top()));
-    let to = to_physical.map(Point::new(rest.right(), rest.bottom()));
-    Rect::from_edges(from.x(), from.y(), to.x(), to.y())
+/// The frame whose `part` lies over `image`: the window's as its image is rounded to the pixels,
+/// to a fraction of one. The image itself, if the part is none of a frame.
+fn frame_under(image: Rect<f64, OutputPhysical>, part: ops::MeshPart) -> Rect<f64, OutputPhysical> {
+    let whole = |start: f64, length: f64, [from, to]: [f64; 2]| {
+        let whole = length / (to - from);
+        (start - from * whole, start + (1.0 - from) * whole)
+    };
+    let (left, right) = whole(image.left(), image.width(), part.u);
+    let (top, bottom) = whole(image.top(), image.height(), part.v);
+    Rect::from_edges(left, top, right, bottom).unwrap_or(image)
 }
 
 /// A look on an output: what of its ghost lies where while the window's frame rests, and what
@@ -116,12 +117,13 @@ struct Placed<'a> {
 impl<'a> Placed<'a> {
     fn of(look: &'a GhostLook, out: &'a OutputFrame) -> Result<Self, GeomError> {
         let visual = &look.visual;
-        let frame = frame_on(out, visual.rest)?;
+        let image = out.rect_to_physical(look.area)?.to_f64();
+        let frame = frame_under(image, look.part);
         let map = effect_map(out, visual);
         Ok(Self {
             visual,
             out,
-            image: out.rect_to_physical(look.area)?.to_f64(),
+            image,
             frame,
             shape: mesh_shape(visual, frame, &map),
             map,

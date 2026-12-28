@@ -271,6 +271,106 @@ fn bends_as_the_live_window(wire: u32, decoration: &str, turned: Option<Turn>) {
     finish(gpu, client, &[toplevel, behind[1], behind[0]]);
 }
 
+/// A low window that rests between two rows of pixels, on its way to a target far aside: each of
+/// its rows is as far on its way as the ghost's as it was as the window's, though a fraction of a
+/// px of the window's height is many across. So it is in a plain frame, in one that rounds its
+/// client, and where its client draws its own shadow around it.
+#[test]
+fn a_window_between_two_rows_of_pixels_closes_bent_as_it_was_on_the_gpu() {
+    let red = |corner_radius| {
+        let look = Style {
+            fill: Some(Fill::Solid(Color(0xFF00_00FF))),
+            corner_radius,
+            ..Style::default()
+        };
+        framed_looking((LOW.0 as u32, LOW.1 as u32), look, None)
+    };
+    for (what, wire, top, decoration) in [
+        ("plain", 120, 20.49, Some(red(None))),
+        ("plain", 180, 20.3, Some(red(None))),
+        ("rounded", 180, 20.3, Some(red(Some(16.0)))),
+        ("its-own", 120, 20.49, None),
+        ("its-own", 180, 20.3, None),
+    ] {
+        let what = format!("closing-bend-between-pixels-{what}-{wire}");
+        closes_bent_as_it_was(
+            &what,
+            Scale120::from_wire(wire).expect("a scale"),
+            top,
+            decoration,
+        );
+    }
+}
+
+/// The client area of a low window.
+const LOW: (i32, i32) = (120, 12);
+
+/// Maps a window of [`LOW`] at `at` whose client draws a shadow of 5 px around it.
+fn map_with_its_own_shadow(
+    gpu: &mut GpuFixture,
+    client: &mut TestClient,
+    at: (f64, f64),
+) -> (ClientToplevel, WindowId) {
+    const SHADOW: i32 = 5;
+    let toplevel = client.create_toplevel().expect("a toplevel");
+    gpu.fixture().roundtrip(client).expect("a roundtrip");
+    let (width, height) = (LOW.0 + 2 * SHADOW, LOW.1 + 2 * SHADOW);
+    client
+        .set_window_geometry(toplevel, [SHADOW, SHADOW, LOW.0, LOW.1])
+        .expect("a geometry");
+    client
+        .ack_configure_and_attach_shm(toplevel, ShmContents::White { width, height })
+        .expect("mapped");
+    client
+        .fill(toplevel, BLUE, [0, 0, 4096, 4096])
+        .expect("filled");
+    gpu.fixture().roundtrip(client).expect("a roundtrip");
+    let state = gpu.fixture().state_mut();
+    let id = state.windows().focus().expect("the new window");
+    let size = Size::new(f64::from(LOW.0), f64::from(LOW.1)).expect("a size");
+    let frame = Rect::new(Point::new(at.0, at.1), size).expect("a frame");
+    state.apply_effect(Effect::Wm(WmOp::Place(id, frame)));
+    (toplevel, id)
+}
+
+fn closes_bent_as_it_was(
+    what: &str,
+    scale: Scale120,
+    top: f64,
+    decoration: Option<UiSceneRevision>,
+) {
+    const T: f32 = 0.15;
+    let mut gpu = desk(what, scale);
+    let k = scale.as_f64();
+    gpu.set_output((640.0 * k) as i32, (200.0 * k) as i32, scale);
+    let mut client = gpu.fixture().connect().expect("a client");
+    let light = map_light(&mut gpu, &mut client);
+    let at = (12.0, top);
+    let (toplevel, id) = match decoration {
+        Some(decoration) => map_decorated_of(&mut gpu, &mut client, LOW, decoration, at),
+        None => map_with_its_own_shadow(&mut gpu, &mut client, at),
+    };
+    close_bent(gpu.fixture().state_mut(), Some(T));
+    let scene = scene_of(&mut gpu, MonotonicClock.now(), None);
+    let rest = shown(&mut gpu, &scene);
+    let now = MonotonicClock.now();
+    bend_live(&mut gpu, id, T, now);
+    let scene = scene_of(&mut gpu, after(now, 20), None);
+    assert!(scene.ghosts.is_empty(), "{what}: the live window");
+    let live = shown(&mut gpu, &scene);
+    assert!(live.bytes != rest.bytes, "{what}: the live window bent");
+    let state = gpu.fixture().state_mut();
+    let back = crate::fx::TransitionChoice::AtOnce;
+    state.fx_mut().show(id, &back, after(now, 20));
+
+    let start = close(&mut gpu, &mut client, toplevel);
+    let scene = scene_of(&mut gpu, after(start, 40), None);
+    assert_eq!(scene.ghosts.len(), 1, "{what}: its ghost");
+    let ghost = shown(&mut gpu, &scene);
+    assert_lies_as(&mut gpu, what, &live, &ghost);
+    finish(gpu, client, &[toplevel, light]);
+}
+
 /// How many of the glasses of `ghost` have their masks.
 fn masks_drawn(ghost: &crate::elements::scene::SceneGhost) -> usize {
     let masks = ghost.glass.masks.iter();

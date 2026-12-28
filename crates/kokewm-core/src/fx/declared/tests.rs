@@ -19,8 +19,8 @@ use super::kir::Kir;
 use super::start::Origin;
 use super::*;
 use crate::fx::{
-    CpuMeter, DeclaredChoice, EffectKind, Fx, GhostLook, TransitionChoice, TransitionSpec,
-    VisualState,
+    CpuMeter, DeclaredChoice, EffectKind, Fx, GhostLook, ImageAtRest, TransitionChoice,
+    TransitionSpec, VisualState,
 };
 use crate::input::OutputId;
 use crate::testkit::log_capture::capture;
@@ -1090,8 +1090,7 @@ fn many_ghosts_of_a_cheap_close_are_not_stopped_while_a_heavy_one_still_is() {
             let ghost = fx
                 .close(
                     window(i),
-                    rest(),
-                    rest(),
+                    ImageAtRest::of(rest(), rest()),
                     &choice(1, Kind::Close, false),
                     at_ms(10_000),
                 )
@@ -1173,7 +1172,7 @@ fn a_window_resized_mid_effect_is_followed_to_its_new_rest() {
 /// The ghost of window 1 closed at `now` as `chosen` says (resting at `rest()`), its image
 /// given; `None` if it closed at once.
 fn ghost(fx: &mut Fx, chosen: &TransitionChoice, now: MonoTime) -> Option<crate::fx::GhostId> {
-    let ghost = fx.close(window(1), rest(), rest(), chosen, now)?;
+    let ghost = fx.close(window(1), ImageAtRest::of(rest(), rest()), chosen, now)?;
     fx.give_ghost_image(ghost, Some(()));
     Some(ghost)
 }
@@ -1269,7 +1268,12 @@ fn a_policys_own_close_effect_bends_turns_and_shades_its_ghost() {
     let mut look_of = |effect: u32, bends: bool| {
         fx.end_ghosts();
         let chosen = choice(effect, Kind::Close, false);
-        let ghost = fx.close(window(1), rest(), covers, &chosen, at_ms(10_000));
+        let ghost = fx.close(
+            window(1),
+            ImageAtRest::of(rest(), covers),
+            &chosen,
+            at_ms(10_000),
+        );
         let ghost = ghost.expect("a ghost");
         fx.give_ghost_image(ghost, Some(()));
         assert_eq!(fx.bends_ghosts(effect), bends, "effect {effect}");
@@ -1317,8 +1321,8 @@ fn a_ghosts_look_leaves_out_a_shader_its_frame_does_not_draw() {
             t: 0.5,
             into: rest(),
         });
-        let area = rest();
-        GhostLook { visual, area }.resolved()
+        let ImageAtRest { area, part, .. } = ImageAtRest::of(rest(), rest());
+        GhostLook { visual, area, part }.resolved()
     };
     use koke_render::UserVertex::{Mesh, Plane};
     assert_eq!(look(None, false), None, "no pipeline");
@@ -1357,7 +1361,12 @@ fn a_ghost_squeezed_onto_another_output_is_drawn_there() {
     for (effect, drawn) in [(1, 1), (2, 0)] {
         fx.end_ghosts();
         let chosen = choice(effect, Kind::Close, false);
-        let ghost = fx.close(window(1), away, away, &chosen, at_ms(10_000));
+        let ghost = fx.close(
+            window(1),
+            ImageAtRest::of(away, away),
+            &chosen,
+            at_ms(10_000),
+        );
         fx.give_ghost_image(ghost.expect("a ghost"), Some(()));
         assert_eq!(ghost_looks(&mut fx, at_ms(10_050)).len(), drawn, "{effect}");
     }
@@ -1385,7 +1394,12 @@ fn a_ghost_squeezed_as_it_turns_is_drawn_on_the_output_it_crosses() {
     };
     let context = StartContext::new(Kind::Close, false, window_rest, left);
     declared.context = Some(Box::new(context));
-    let ghost = fx.close(window(1), window_rest, window_rest, &chosen, at_ms(10_000));
+    let ghost = fx.close(
+        window(1),
+        ImageAtRest::of(window_rest, window_rest),
+        &chosen,
+        at_ms(10_000),
+    );
     fx.give_ghost_image(ghost.expect("a ghost"), Some(()));
     let t = at_ms(10_050);
     fx.begin_frame(OUT, t);

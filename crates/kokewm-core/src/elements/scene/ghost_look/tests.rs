@@ -26,7 +26,9 @@ use crate::elements::scene::{
 };
 use crate::elements::ui::UiPiece;
 use crate::elements::ui::aero::{AeroFrame, FrameWindow, GlassHolder, admit_frame};
-use crate::fx::{GhostLook, ShaderDrawn, ShaderLook, ShaderSecond, Squeeze, Tilt, VisualState};
+use crate::fx::{
+    GhostLook, ShaderDrawn, ShaderLook, ShaderSecond, Squeeze, Tilt, VisualState, part_of,
+};
 use crate::input::OutputId;
 use crate::testkit::recording::{
     RecordedOp, RecordingFramebuffer, RecordingRenderer, RecordingTexture,
@@ -146,6 +148,7 @@ fn drawn(case: Case) -> Drawn {
         .collect();
     let ids = [Id::new(), masks[0].id.clone()];
     let alpha = case.visual.alpha as f32;
+    let part = part_of(covers, case.visual.rest);
     let mut ghost = SceneGhost {
         key: IMAGE,
         id: ids[0].clone(),
@@ -158,6 +161,7 @@ fn drawn(case: Case) -> Drawn {
         look: Some(GhostLook {
             visual: case.visual,
             area: covers,
+            part,
         }),
         hidden: None,
     }
@@ -267,115 +271,155 @@ fn a_squeezed_ghost_and_its_glass_are_on_one_mesh() {
     assert_eq!(blurred.map(|m| m[3]), Some(1.0), "the alpha once: {ops:?}");
 }
 
-/// A squeezed window's rows go to its target in the same order before it closes and after: which
-/// edge leads is told by where the frame rests and where the target is, not by the px either is
-/// rounded to (a target beside the middle of the turned frame, which each rounds elsewhere).
+/// A squeezed window closes from where its last frame drew it: every point of it lies on the
+/// ghost's mesh where it lay on the window's. Its rows lead or trail by where the frame rests and
+/// where the target is, and each is as far on its way as its place on the window says, whatever
+/// px the frame, its image or the target is rounded to (a target beside the middle of the turned
+/// frame, which each rounds elsewhere; a low window that rests between two rows of px, on its way
+/// to a taskbar far aside).
 #[test]
-fn a_squeezed_ghosts_rows_go_as_its_windows_did() {
-    use crate::elements::effect::MeshEffect;
-    use crate::elements::scene::{SceneWindow, surface_elements};
+fn a_squeezed_ghosts_points_lie_where_its_windows_did() {
+    use crate::elements::scene::{SceneWindow, frame_on_pixels, surface_elements};
+    use crate::testkit::client::ShmContents;
     use crate::testkit::fixture::Fixture;
 
-    let mut fixture = Fixture::new().expect("a fixture");
-    let mut client = fixture.connect().expect("a client");
-    fixture.map_toplevel(&mut client).expect("a toplevel");
-    let window = (fixture.state().windows().iter().next())
-        .map(|(_, record)| record.window().clone())
-        .expect("one window");
     let square = std::f64::consts::FRAC_PI_2;
     let at = |x: f64, y: f64| rect(x, y, x, y);
-    // The scale, the frame, its turn and its target.
+    // The scale, the frame, its turn, its target and how far it is on its way.
     let cases = [
         (
             120,
             rect(249.5, 1050.0, 350.5, 1150.0),
             square - 0.00025,
             at(300.0, 1600.0),
+            0.25,
         ),
         (
             120,
             rect(249.5, 1050.0, 350.5, 1150.0),
             -square + 0.00025,
             at(300.0, 600.0),
+            0.25,
         ),
         (
             150,
             rect(100.4, 100.0, 300.4, 300.0),
             square - 0.00025,
             at(200.4, 700.0),
+            0.25,
         ),
-        (150, rect(100.0, 100.4, 300.0, 300.4), 0.0, at(500.0, 200.5)),
+        (
+            150,
+            rect(100.0, 100.4, 300.0, 300.4),
+            0.0,
+            at(500.0, 200.5),
+            0.25,
+        ),
+        (
+            120,
+            rect(100.0, 100.49, 500.0, 140.49),
+            0.0,
+            rect(1740.0, 1040.0, 1800.0, 1080.0),
+            0.15,
+        ),
+        (
+            150,
+            rect(100.3, 100.3, 501.3, 141.3),
+            0.0,
+            rect(1740.0, 1040.0, 1800.0, 1080.0),
+            0.15,
+        ),
     ];
-    for (wire, rest, rotation, into) in cases {
-        let size = Size::new(1600, 1600).expect("a size");
+    for (wire, rest, rotation, into, t) in cases {
+        let mut fixture = Fixture::new().expect("a fixture");
+        let mut client = fixture.connect().expect("a client");
+        let (width, height) = (rest.width().round() as i32, rest.height().round() as i32);
+        let contents = ShmContents::SizedPattern { width, height };
+        fixture
+            .map_toplevel_with(&mut client, contents, |_, _| Ok(()))
+            .expect("a toplevel");
+        let window = (fixture.state().windows().iter().next())
+            .map(|(_, record)| record.window().clone())
+            .expect("one window");
+        let size = Size::new(2400, 2000).expect("a size");
         let scale = Scale120::from_wire(wire).expect("a scale");
         let out =
             OutputFrame::new(Point::new(0, 0), size, scale, Transform::Normal).expect("an output");
+        let k = scale.as_f64();
         let visual = VisualState {
             rotation,
-            squeeze: Some(Squeeze { into, t: 0.25 }),
+            squeeze: Some(Squeeze { into, t }),
             ..VisualState::identity(rest)
         };
-        let ghost = SceneGhost {
-            key: IMAGE,
-            id: Id::new(),
-            content: CONTENT.into(),
-            drawn: rest,
-            alpha: 1.0,
-            decodes: Vec::new(),
-            glass: Default::default(),
-            clip: None,
-            look: Some(GhostLook {
-                visual: visual.clone(),
-                area: rest,
-            }),
-            hidden: None,
-        };
-        let live = SceneWindow {
-            window: window.clone(),
-            loc: Point::new(rest.left(), rest.top()),
-            decoration: None,
-            visual: Some(visual.clone()),
-            layer: None,
-            crossfade: None,
-        };
-        let mut renderer = RecordingRenderer::new();
-        renderer.add_snapshot(IMAGE, CONTENT.into());
-        let mut drawn = |windows, ghosts| {
-            let scene = SceneSnapshot {
-                windows,
-                ghosts,
-                ..SceneSnapshot::default()
+        let px = |logical: f64| (logical * k).round();
+        let content = (px(rest.width()) as i32, px(rest.height()) as i32);
+        let covers = Size::new(f64::from(content.0) / k, f64::from(content.1) / k).expect("a size");
+        let on_the_pixels = Point::new(px(rest.left()) / k, px(rest.top()) / k);
+        // As its last frame laid its image on its frame.
+        let (image, tree) = (
+            Rect::from_edges(0.0, 0.0, px(rest.width()), px(rest.height())),
+            (0, 0),
+        );
+        let frame = frame_on_pixels(&window, false, rest.origin(), rest, tree.into(), scale);
+        let part = part_of(image.expect("a rectangle"), frame.expect("a rectangle"));
+        // Undressed, its image lies where the window did; dressed, on the output's pixels.
+        for origin in [rest.origin(), on_the_pixels] {
+            let area = Rect::new(origin, covers).expect("a rectangle");
+            let ghost = SceneGhost {
+                key: IMAGE,
+                id: Id::new(),
+                content: content.into(),
+                drawn: area,
+                alpha: 1.0,
+                decodes: Vec::new(),
+                glass: Default::default(),
+                clip: None,
+                look: Some(GhostLook {
+                    visual: visual.clone(),
+                    area,
+                    part,
+                }),
+                hidden: None,
             };
-            let color = SceneColor::default();
-            surface_elements(&mut renderer, &scene, &out, &color).elements
-        };
-        let (window, ghost) = (drawn(vec![live], vec![]), drawn(vec![], vec![ghost]));
-        let frame = |elements: &[OutputElement<RecordingRenderer>]| {
-            let [OutputElement::Mesh(mesh)] = elements else {
-                panic!("one mesh: {elements:?}");
+            let live = SceneWindow {
+                window: window.clone(),
+                loc: rest.origin(),
+                decoration: None,
+                visual: Some(visual.clone()),
+                layer: None,
+                crossfade: None,
             };
-            let whole = MeshEffect {
-                part: MeshPart::WHOLE,
-                ..*mesh.effect()
+            let mut renderer = RecordingRenderer::new();
+            renderer.add_snapshot(IMAGE, content.into());
+            let mut drawn = |windows, ghosts| {
+                let scene = SceneSnapshot {
+                    windows,
+                    ghosts,
+                    ..SceneSnapshot::default()
+                };
+                let color = SceneColor::default();
+                surface_elements(&mut renderer, &scene, &out, &color).elements
             };
-            whole.surface()
-        };
-        let (window, ghost) = (frame(&window), frame(&ghost));
-        let reach = visual.on_the_mesh(rest).expect("drawn");
-        let k = scale.as_f64();
-        for v in 0..=8 {
-            for u in [0.0, 0.5, 1.0] {
-                let v = f64::from(v) / 8.0;
-                let (a, b) = (window.point(u, v), ghost.point(u, v));
-                assert!(
-                    (a.x() - b.x()).abs() <= 1.0 && (a.y() - b.y()).abs() <= 1.0,
-                    "{rest:?} at {k}: ({u}, {v}) at {a:?} and {b:?}"
-                );
-                for p in [a, b] {
-                    let held = (reach.left() * k - 1.0..=reach.right() * k + 1.0).contains(&p.x())
-                        && (reach.top() * k - 1.0..=reach.bottom() * k + 1.0).contains(&p.y());
-                    assert!(held, "{rest:?} at {k}: {p:?} past {reach:?}");
+            let (window, ghost) = (drawn(vec![live], vec![]), drawn(vec![], vec![ghost]));
+            let surface = |elements: &[OutputElement<RecordingRenderer>]| {
+                let [OutputElement::Mesh(mesh)] = elements else {
+                    panic!("one mesh: {elements:?}");
+                };
+                mesh.effect().surface()
+            };
+            let (window, ghost) = (surface(&window), surface(&ghost));
+            let reach = visual.on_the_mesh(rest).expect("drawn");
+            for v in 0..=8 {
+                for u in [0.0, 0.5, 1.0] {
+                    let v = f64::from(v) / 8.0;
+                    let (a, b) = (window.point(u, v), ghost.point(u, v));
+                    assert!(
+                        (a.x() - b.x()).abs() <= 1e-6 && (a.y() - b.y()).abs() <= 1e-6,
+                        "{rest:?} at {k}, its image at {origin:?}: ({u}, {v}) at {a:?} and {b:?}"
+                    );
+                    let held = (reach.left() * k - 1.0..=reach.right() * k + 1.0).contains(&a.x())
+                        && (reach.top() * k - 1.0..=reach.bottom() * k + 1.0).contains(&a.y());
+                    assert!(held, "{rest:?} at {k}: {a:?} past {reach:?}");
                 }
             }
         }

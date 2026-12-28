@@ -55,7 +55,12 @@ fn frames_of(
         frame,
         output(),
     )));
-    let ghost = fx.close(window(1), frame, covers, &chosen, at_ms(10_000));
+    let ghost = fx.close(
+        window(1),
+        ImageAtRest::of(frame, covers),
+        &chosen,
+        at_ms(10_000),
+    );
     fx.give_ghost_image(ghost.expect("a ghost"), Some(()));
     fx.forget(window(1));
     let mut drew = Vec::new();

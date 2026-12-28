@@ -27,8 +27,8 @@ use koke_ui::animate::Input;
 use super::compile;
 use crate::fx::declared::{Kind, StartContext};
 use crate::fx::{
-    CrossfadeId, DeclaredChoice, EffectKind, EffectParams, Fx, GroupSwitch, TransitionChoice,
-    TransitionSpec, VisualState, slide_step,
+    CrossfadeId, DeclaredChoice, EffectKind, EffectParams, Fx, GroupSwitch, ImageAtRest,
+    TransitionChoice, TransitionSpec, VisualState, slide_step,
 };
 use crate::input::OutputId;
 use crate::wm::WindowId;
@@ -424,13 +424,14 @@ fn a_close_draws_the_built_in_ghost_from_rest_and_mid_open() {
             };
             let built = pair.built.close(
                 id,
-                rest,
-                rest,
+                ImageAtRest::of(rest, rest),
                 &TransitionChoice::Animate(closing.clone()),
                 closed,
             );
             let choice = declared(&pair.ids, &closing, Kind::Close, false, rest);
-            let got = pair.declared.close(id, rest, rest, &choice, closed);
+            let got = pair
+                .declared
+                .close(id, ImageAtRest::of(rest, rest), &choice, closed);
             let (Some(built), Some(got)) = (built, got) else {
                 panic!("{close:?} {at:?}: both close on a ghost");
             };
@@ -1182,11 +1183,16 @@ fn verify_a_close_during_a_crossfade() {
         );
         let closing = spec(close, 250, Curve::wf_linear());
         let t = at_ms(10_120);
-        let built = pair
-            .built
-            .close(id, new, new, &TransitionChoice::Animate(closing.clone()), t);
+        let built = pair.built.close(
+            id,
+            ImageAtRest::of(new, new),
+            &TransitionChoice::Animate(closing.clone()),
+            t,
+        );
         let choice = declared(&pair.ids, &closing, Kind::Close, false, new);
-        let got = pair.declared.close(id, new, new, &choice, t);
+        let got = pair
+            .declared
+            .close(id, ImageAtRest::of(new, new), &choice, t);
         let (Some(built), Some(got)) = (built, got) else {
             panic!("{close:?}: both close on a ghost");
         };
@@ -1440,13 +1446,14 @@ fn verify_a_close_during_a_slide() {
         let (t, rest) = (at_ms(10_100), all[1].1);
         let built = pair.built.close(
             b,
-            rest,
-            rest,
+            ImageAtRest::of(rest, rest),
             &TransitionChoice::Animate(closing.clone()),
             t,
         );
         let choice = declared(&pair.ids, &closing, Kind::Close, false, rest);
-        let got = pair.declared.close(b, rest, rest, &choice, t);
+        let got = pair
+            .declared
+            .close(b, ImageAtRest::of(rest, rest), &choice, t);
         let (Some(built), Some(got)) = (built, got) else {
             panic!("{close:?}: both close on a ghost");
         };
