@@ -317,6 +317,7 @@ impl State {
             self.held_places_follow(desk, |rect| {
                 Rect::new(follows(rect), rect.size()).unwrap_or(rect)
             });
+            self.tools_go_along(desk, follows);
             self.pointer_goes_along((desk, desk), follows);
         }
     }

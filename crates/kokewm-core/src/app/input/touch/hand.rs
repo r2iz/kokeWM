@@ -33,6 +33,7 @@ use crate::elements::scene::SceneLayer;
 use crate::input::constraint::Motion;
 use crate::input::touch::stand_in::{Deed, StandIn, Which};
 use crate::input::{AxisFrame, AxisSource, OutputId};
+use crate::wm::Desk;
 
 const LEFT: u32 = 0x110;
 const RIGHT: u32 = 0x111;
@@ -45,6 +46,8 @@ type At = Point<f64, GlobalLogical>;
 /// The finger that leads the pointer, and what it does.
 pub(super) struct Hand {
     finger: Name,
+    /// The desk its screen is on.
+    desk: Desk,
     does: Does,
 }
 
@@ -70,12 +73,12 @@ struct Target {
 }
 
 impl Target {
-    fn at(state: &State, at: At) -> Option<Self> {
-        let hit = state.hit_on(state.outputs.desk_at(at), at)?;
+    fn at(state: &State, desk: Desk, at: At) -> Option<Self> {
+        let hit = state.hit_on(desk, at)?;
         let (surface, _) = hit.pointer_focus()?;
         Some(Self {
             surface: surface.clone(),
-            output: state.output_at(state.outputs.desk_at(at), at),
+            output: state.output_at(desk, at),
         })
     }
 }
@@ -117,9 +120,9 @@ impl Touches {
     }
 }
 
-/// Where a finger at `at` presses: at the edge of a window it is near, or where it is.
-pub(super) fn takes(state: &State, at: At) -> At {
-    near_edge(state, at).unwrap_or(at)
+/// Where a finger at `at` of `desk` presses: at the edge of a window it is near, or where it is.
+pub(super) fn takes(state: &State, desk: Desk, at: At) -> At {
+    near_edge(state, desk, at).unwrap_or(at)
 }
 
 /// Whether something else of the user's holds the pointer: a mouse's button, a tool, or what
@@ -144,19 +147,25 @@ pub(super) fn is_free(state: &State) -> bool {
     !state.input.touches.touches() && !another_holds(state)
 }
 
-/// Finger `name` comes down at `at` and leads the pointer. Returns whether the client there is
-/// to have it, if it takes fingers.
-pub(super) fn leads(state: &mut State, name: Name, at: At, stage: Stage, time_us: u64) -> bool {
+/// Finger `name` comes down at `at` of `desk` and leads the pointer. Returns whether the client
+/// there is to have it, if it takes fingers.
+pub(super) fn leads(
+    state: &mut State,
+    name: Name,
+    (at, desk): (At, Desk),
+    stage: Stage,
+    time_us: u64,
+) -> bool {
     if state.pointer_constrained() {
         // Another window may have been meant: its focus ends the constraint.
-        focus_there(state, at);
+        focus_there(state, desk, at);
         state.settle_constraint(state.pointer_location());
         if state.pointer_constrained() {
             return true;
         }
     }
-    let onto = takes(state, at);
-    let hit = state.hit_on(state.outputs.desk_at(onto), onto);
+    let onto = takes(state, desk, at);
+    let hit = state.hit_on(desk, onto);
     let surface = hit.as_ref().and_then(Hit::pointer_focus);
     if let Some((surface, _)) = surface
         && state.popup_grab_focus().is_some()
@@ -170,21 +179,22 @@ pub(super) fn leads(state: &mut State, name: Name, at: At, stage: Stage, time_us
         Some((surface, _)) if !client::takes_fingers(state, surface) => {
             let on = Target {
                 surface: surface.clone(),
-                output: state.output_at(state.outputs.desk_at(at), at),
+                output: state.output_at(desk, at),
             };
             state.input.touches.hand = Some(Hand {
                 finger: name,
+                desk,
                 does: Does::StandsIn(StandIn::new(at, time_us), on, None),
             });
             // Whatever it becomes, no mouse has the pointer any more.
-            rests_at(state, at, time_us);
+            rests_at(state, (at, desk), time_us);
             return false;
         }
         Some((surface, _)) if state.pointer_free_for(surface) => {
             if state.popup_grab_focus().is_some() {
                 // The client's own menu: a press of the pointer, which is on none of its
                 // surfaces, would close it.
-                focus_there(state, at);
+                focus_there(state, desk, at);
                 return true;
             }
             Does::Client { stands: false }
@@ -194,7 +204,11 @@ pub(super) fn leads(state: &mut State, name: Name, at: At, stage: Stage, time_us
         },
     };
     let native = matches!(does, Does::Client { .. });
-    state.input.touches.hand = Some(Hand { finger: name, does });
+    state.input.touches.hand = Some(Hand {
+        finger: name,
+        desk,
+        does,
+    });
     goes(state, onto, time_us);
     takes_hold(state, stage, time_us);
     if !native {
@@ -395,11 +409,13 @@ fn carry_out(state: &mut State, deed: Deed, time_us: u64) -> bool {
 /// Whether what the finger that stands in for a mouse came down on is at `at` still: what is
 /// there instead was not meant.
 fn is_still_there(state: &State, at: At) -> bool {
-    let does = state.input.touches.hand.as_ref().map(|hand| &hand.does);
-    let Some(Does::StandsIn(_, on, _)) = does else {
+    let Some(hand) = &state.input.touches.hand else {
         return true;
     };
-    Target::at(state, at).as_ref() == Some(on)
+    let Does::StandsIn(_, on, _) = &hand.does else {
+        return true;
+    };
+    Target::at(state, hand.desk, at).as_ref() == Some(on)
 }
 
 fn clicks(state: &mut State, at: At, button: u32, time_us: u64) {
@@ -424,19 +440,21 @@ fn scroll(state: &mut State, value: [f64; 2], ends: bool, time_us: u64) {
 
 /// The pointer goes to `at` with the finger.
 fn goes(state: &mut State, at: At, time_us: u64) {
-    goes_and(state, false, at, time_us);
+    if let Some(desk) = state.input.touches.hand.as_ref().map(|hand| hand.desk) {
+        goes_and(state, false, (at, desk), time_us);
+    }
 }
 
-/// The pointer goes to `at`, and rests there on nothing.
-pub(super) fn rests_at(state: &mut State, at: At, time_us: u64) {
-    goes_and(state, true, at, time_us);
+/// The pointer goes to `to`, and rests there on nothing.
+pub(super) fn rests_at(state: &mut State, to: (At, Desk), time_us: u64) {
+    goes_and(state, true, to, time_us);
 }
 
-fn goes_and(state: &mut State, rests: bool, at: At, time_us: u64) {
+fn goes_and(state: &mut State, rests: bool, (at, desk): (At, Desk), time_us: u64) {
     tablet::gives_lead(state);
     state.input.touches.rests = rests;
     state.touch_cursor(true);
-    pointer::motion(Origin::Backend, state, Motion::To(at), time_us);
+    pointer::moved(Origin::Backend, state, (Motion::To(at), desk), time_us);
 }
 
 /// `button` goes down or up as a mouse's: an agent's controls may take it first.
@@ -581,10 +599,10 @@ fn withdraw(state: &mut State, time_us: u64) {
     rest(state);
 }
 
-/// Focuses and raises what is at `at`, as a press there does, for a touch the pointer does not
-/// get.
-fn focus_there(state: &mut State, at: At) {
-    let hit = state.hit_on(state.outputs.desk_at(at), at);
+/// Focuses and raises what is at `at` of `desk`, as a press there does, for a touch the pointer
+/// does not get.
+fn focus_there(state: &mut State, desk: Desk, at: At) {
+    let hit = state.hit_on(desk, at);
     state.layers_pressed(hit.as_ref());
     if let Some(window) = hit.and_then(pointer::window_of) {
         state.focus_and_raise(window);
@@ -593,19 +611,19 @@ fn focus_there(state: &mut State, at: At) {
 
 /// Where the edge is that a finger at `at` beside a window takes to resize it, if it is on the
 /// same output and nothing but the desktop's background is at the finger.
-fn near_edge(state: &State, at: At) -> Option<At> {
+fn near_edge(state: &State, desk: Desk, at: At) -> Option<At> {
     let behind = [SceneLayer::Bottom, SceneLayer::Background];
-    let desktop = match state.hit_on(state.outputs.desk_at(at), at) {
+    let desktop = match state.hit_on(desk, at) {
         None => true,
         hit @ Some(Hit::Surface { .. }) => behind
             .into_iter()
-            .any(|layer| state.layer_hit(layer, state.outputs.desk_at(at), at) == hit),
+            .any(|layer| state.layer_hit(layer, desk, at) == hit),
         Some(Hit::Decoration(..) | Hit::Cover) => false,
     };
     if !desktop {
         return None;
     }
-    let output = state.output_at(state.outputs.desk_at(at), at)?;
+    let output = state.output_at(desk, at)?;
     state.windows.shown().find_map(|(id, ..)| {
         if state.window_projection(id).is_some() {
             return None;
@@ -617,9 +635,9 @@ fn near_edge(state: &State, at: At) -> Option<At> {
             inside(at.y(), frame.top(), frame.bottom()),
         );
         let near = (at.x() - edge.x()).hypot(at.y() - edge.y()) <= EDGE_REACH
-            && state.output_at(state.outputs.desk_at(edge), edge) == Some(output);
+            && state.output_at(desk, edge) == Some(output);
         let takes =
-            || matches!(state.hit_on(state.outputs.desk_at(edge), edge), Some(Hit::Decoration(of, Part::Edge(_))) if of == id);
+            || matches!(state.hit_on(desk, edge), Some(Hit::Decoration(of, Part::Edge(_))) if of == id);
         (near && takes()).then_some(edge)
     })
 }

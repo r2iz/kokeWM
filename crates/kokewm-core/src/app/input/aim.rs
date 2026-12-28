@@ -40,16 +40,14 @@ enum On {
 impl Aim {
     /// At what is at `at`, of a device that lies as `laid` says.
     pub(super) fn at(state: &State, laid: Laid, at: Point<f64, GlobalLogical>) -> Self {
-        let on = state
-            .hit_on(state.outputs.desk_at(at), at)
-            .map(|hit| match hit {
-                Hit::Surface { surface, .. } => On::Surface(surface),
-                Hit::Decoration(window, part) => On::Decoration(window, part),
-                Hit::Cover => On::Cover,
-            });
+        let on = state.hit_on(laid.desk, at).map(|hit| match hit {
+            Hit::Surface { surface, .. } => On::Surface(surface),
+            Hit::Decoration(window, part) => On::Decoration(window, part),
+            Hit::Cover => On::Cover,
+        });
         Self {
+            output: state.output_at(laid.desk, at),
             laid,
-            output: state.output_at(state.outputs.desk_at(at), at),
             on,
         }
     }

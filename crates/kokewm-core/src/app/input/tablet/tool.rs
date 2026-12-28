@@ -23,6 +23,7 @@ use crate::app::input::mapping::Laid;
 use crate::geom_bridge::global_point_f64_to_smithay;
 use crate::input::DeviceId;
 use crate::input::tablet::{Contact, ToolAxes};
+use crate::wm::Desk;
 
 /// Where a client's surface has its (0, 0), with the surface.
 pub(super) type Place = (WlSurface, Point<f64, GlobalLogical>);
@@ -40,6 +41,8 @@ pub(super) struct Near {
     pub(super) tablet: DeviceId,
     /// Where it is on the desktop, once it was somewhere.
     pub(super) at: Option<Point<f64, GlobalLogical>>,
+    /// The desk of that place.
+    pub(super) desk: Desk,
     pub(super) axes: ToolAxes,
     /// Where the tablet is on the desktop: it stays there while the tool touches something.
     pub(super) laid: Option<Laid>,
@@ -76,6 +79,7 @@ impl Near {
         Self {
             tablet,
             at: None,
+            desk: Desk::Monitors,
             axes: ToolAxes::default(),
             laid: None,
             down: Vec::new(),

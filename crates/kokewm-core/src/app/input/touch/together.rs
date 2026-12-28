@@ -207,19 +207,20 @@ fn tell(state: &mut State, fingers: Fingers, time_us: u64) -> Together {
     let Some(binding) = config.bindings.iter().find(is_it).cloned() else {
         return Together::Clients(fingers);
     };
-    let places = state.input.touches.places(&fingers.landings);
-    let first = places.and_then(|places| places.first().copied());
-    let Some(first) = first.filter(|_| desktop_may(state)) else {
+    let mut down = state.input.touches.fingers.iter();
+    let first = down.find(|finger| fingers.landings.first() == Some(&finger.landing));
+    let first = first.map(|finger| (finger.at, finger.laid.desk));
+    let Some((at, desk)) = first.filter(|_| desktop_may(state)) else {
         return Together::Clients(fingers);
     };
-    let output = state.output_at(state.outputs.desk_at(first), first);
+    let output = state.output_at(desk, at);
     if !output.is_some_and(|on| gestures::could_begin_on_screen(state, &binding, on)) {
         // The fingers go on with what they do.
         return Together::Clients(fingers);
     }
     hand::taken_back(state, time_us);
     // What the gesture does is for the output it is made on.
-    hand::rests_at(state, first, time_us);
+    hand::rests_at(state, (at, desk), time_us);
     let does = (binding, inertia_ms);
     let times = (fingers.began_us, time_us);
     if !gestures::begin_on_screen(state, fingers.screen, does, motion, times) {

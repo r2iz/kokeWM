@@ -73,7 +73,12 @@ pub(super) fn motion(source: Origin, state: &mut State, motion: Motion, time_us:
 }
 
 /// The pointer moved on `desk`, or onto it.
-fn moved(source: Origin, state: &mut State, (motion, desk): (Motion, Desk), time_us: u64) {
+pub(super) fn moved(
+    source: Origin,
+    state: &mut State,
+    (motion, desk): (Motion, Desk),
+    time_us: u64,
+) {
     let at = state.pointer_location();
     let on = state.pointer_desk();
     let held = state.settle_constraint(at);

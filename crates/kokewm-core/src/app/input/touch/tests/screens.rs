@@ -51,7 +51,7 @@ fn spans(f: &Fixture) -> (Option<String>, &'static str) {
 /// Where a finger that comes down at `at` of the screen is on the desktop, if anywhere.
 fn touched(f: &Fixture, at: [f64; 2]) -> Option<(f64, f64)> {
     let laid = super::super::laid(f.state(), PANEL)?;
-    let at = super::super::place(f.state(), &laid, at)?;
+    let at = laid.place(f.state(), at)?;
     Some((at.x(), at.y()))
 }
 

@@ -41,10 +41,10 @@ use crate::app::activation::PressKind;
 use crate::app::client::{UserAction, note_user_action};
 use crate::config::gestures::ScreenGestures;
 use crate::config::touch::TouchConfig;
-use crate::input::constraint::onto_desktop;
 use crate::input::tablet::mapping::Fit;
 use crate::input::touch::{FingerAction, FingerChange, TouchFrame};
 use crate::input::{DeviceId, DeviceInfo, InputEvent};
+use crate::wm::Desk;
 
 /// The touch screens plugged in, and the fingers on them.
 #[derive(Default)]
@@ -312,6 +312,7 @@ fn down(state: &mut State, name: Name, at: [f64; 2], leads: bool, stage: Stage, 
     if tablet::pen_is_near(state, laid.connector.as_deref()) {
         return;
     }
+    let desk = laid.desk;
     let touches = &mut state.input.touches;
     if let Some(screen) = touches.screens.get_mut(&name.screen) {
         screen.own.worked(laid.connector.as_deref());
@@ -330,10 +331,10 @@ fn down(state: &mut State, name: Name, at: [f64; 2], leads: bool, stage: Stage, 
     if state.input.touches.desktop_has_them() {
         return;
     }
-    if leads && !hand::leads(state, name, at, stage, time_us) {
+    if leads && !hand::leads(state, name, (at, desk), stage, time_us) {
         return;
     }
-    let landed = land(state, id, at, time_us);
+    let landed = land(state, id, (at, desk), time_us);
     let (held, landed) = landed
         .map(|(held, focus, serial)| (held, (focus, serial)))
         .unzip();
@@ -356,33 +357,34 @@ fn lands(
     at: [f64; 2],
 ) -> Option<(Laid, Point<f64, GlobalLogical>)> {
     let laid = laid(state, screen)?;
-    let at = place(state, &laid, at)?;
-    let dark = laid.connector.is_none() && is_dark(state, at);
+    let at = laid.place(state, at)?;
+    let dark = laid.connector.is_none() && is_dark(state, laid.desk, at);
     (!dark).then_some((laid, at))
 }
 
 /// What a finger that comes down at `at` of `screen` now is for: none where it shows nothing.
 pub(super) fn aim(state: &State, screen: DeviceId, at: [f64; 2]) -> Option<Aim> {
     let (laid, at) = lands(state, screen, at)?;
-    Some(Aim::at(state, laid, hand::takes(state, at)))
+    let at = hand::takes(state, laid.desk, at);
+    Some(Aim::at(state, laid, at))
 }
 
-/// Whether the output at `at` shows nothing.
-fn is_dark(state: &State, at: Point<f64, GlobalLogical>) -> bool {
+/// Whether the output of `desk` at `at` shows nothing.
+fn is_dark(state: &State, desk: Desk, at: Point<f64, GlobalLogical>) -> bool {
     let on = state
-        .output_at(state.outputs.desk_at(at), at)
+        .output_at(desk, at)
         .and_then(|id| state.outputs.get(id));
     on.is_some_and(|entry| !entry.lit)
 }
 
-/// Gives finger `id`, which comes down at `at`, to the client there if it takes fingers.
+/// Gives finger `id`, which comes down at `at` of `desk`, to the client there if it takes fingers.
 fn land(
     state: &mut State,
     id: u32,
-    at: Point<f64, GlobalLogical>,
+    (at, desk): (Point<f64, GlobalLogical>, Desk),
     time_us: u64,
 ) -> Option<(Held, PointerFocus, Serial)> {
-    let hit = state.hit_on(state.outputs.desk_at(at), at)?;
+    let hit = state.hit_on(desk, at)?;
     let (surface, origin) = hit.pointer_focus()?;
     if !client::takes_fingers(state, surface) {
         return None;
@@ -401,7 +403,7 @@ fn moved(state: &mut State, name: Name, at: [f64; 2], time_us: u64) {
     let Some(finger) = fingers.find(|finger| finger.name == name) else {
         return;
     };
-    let Some(at) = place(state, &finger.laid, at) else {
+    let Some(at) = finger.laid.place(state, at) else {
         return;
     };
     if let Some(finger) = state.input.touches.finger_mut(name) {
@@ -596,10 +598,4 @@ pub(super) fn report(state: &State, id: DeviceId) -> Option<PlaceReport> {
         waits: screen.settings != state.config().input.touch_settings(&screen.info)
             || screen.gestures != state.config().input.touch_gestures,
     })
-}
-
-/// Where a finger at `at` of a screen that lies at `laid` is, on what the outputs show.
-fn place(state: &State, laid: &Laid, at: [f64; 2]) -> Option<Point<f64, GlobalLogical>> {
-    let to = laid.space.place(at)?;
-    onto_desktop(to, &state.areas_of(state.outputs.desk_at(to)))
 }

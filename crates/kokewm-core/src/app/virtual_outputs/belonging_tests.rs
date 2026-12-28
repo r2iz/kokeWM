@@ -105,7 +105,7 @@ pub(super) fn hit_at(fixture: &Fixture, at: Point<f64, GlobalLogical>) -> Option
 /// Window `id` is on output `on` alone: it is drawn there and nowhere else, a click where it
 /// overlaps any other goes past it, and it counts as on no other.
 #[track_caller]
-fn assert_only_on(fixture: &mut Fixture, id: WindowId, on: Option<OutputId>) {
+pub(super) fn assert_only_on(fixture: &mut Fixture, id: WindowId, on: Option<OutputId>) {
     let rect = rect_of(fixture, id);
     let outputs: Vec<OutputId> = fixture.state().outputs.iter().map(|(id, _)| id).collect();
     for output in outputs {
