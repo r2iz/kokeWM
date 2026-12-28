@@ -456,7 +456,7 @@ impl State {
     fn follow_zones(&mut self) {
         let zones: Vec<_> = self
             .outputs
-            .iter()
+            .monitors()
             .map(|(_, entry)| entry.frame.logical_rect())
             .collect();
         if self.input_captures.zones == zones {

@@ -187,13 +187,14 @@ impl State {
         witness: Witness,
     ) -> Result<DesktopPicture, ShotError> {
         let failed = |why: String| ShotError(why);
-        let area = self.shot_area(ShotKind::Screen)?;
+        let framed = self.framed(ShotKind::Screen)?;
+        let area = framed.area;
         let (scale, size) =
-            PictureSize::fit(area, self.scales_under(area)).map_err(|e| failed(e.to_string()))?;
+            PictureSize::fit(area, self.scales_of(framed)).map_err(|e| failed(e.to_string()))?;
         let scale = Scale120::from_f64_rounded(scale).map_err(|e| failed(e.to_string()))?;
         // No file is written: the name is not used.
         let name = ShotName::parse("Screenshot").map_err(|e| failed(e.to_string()))?;
-        self.start_shot(area, false, name, None, ShotTo::Memory(reply))
+        self.start_shot(framed, false, name, None, ShotTo::Memory(reply))
             .map_err(|(e, _)| e)?;
         if let Some(shot) = self.screenshots.pending.last_mut() {
             shot.witness = Some(witness);

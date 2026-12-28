@@ -15,9 +15,10 @@
 //! user types into the focused window (`app::activation`: it then goes right behind that
 //! window). The policy is told of what happens to the windows.
 //!
-//! A window's output (its primary output, m2-plan 3.32) is the one it overlaps most, kept
-//! until another holds 1.5 times as much of it (`koke_geom::ScaleSelector`), and chosen
-//! again at each step of a move. A fullscreen window covers its output (or the one its
+//! A window's output (its primary output, m2-plan 3.32) is the one it overlaps most of those
+//! it may show on (its desk's: the monitors, or one virtual output), kept until another holds
+//! 1.5 times as much of it (`koke_geom::ScaleSelector`), and chosen again at each step of a
+//! move. A fullscreen window covers its output (or the one its
 //! client named), and follows its changes; its output's frames answer its surfaces' frame
 //! callbacks (`app::frame_callbacks`).
 //!
@@ -84,7 +85,7 @@ use crate::input::binding::Action;
 use crate::wm::export::WindowOutputs;
 use crate::wm::groups::OutputSlot;
 use crate::wm::ops::{WindowMode, WmOp};
-use crate::wm::{ClientFacts, ToplevelTag, WindowId};
+use crate::wm::{ClientFacts, Desk, ToplevelTag, WindowId};
 use enter_order::EnterOrder;
 
 /// The window manager's record of one window. It counts the window in the census for as
@@ -417,11 +418,15 @@ impl State {
                 let dragged = self.map_where_dragged(id);
                 if self.windows.position(id).is_none() {
                     // The policy has not answered (or its answer was refused).
-                    let corner = self
-                        .outputs
-                        .first()
-                        .map_or(Point::new(0.0, 0.0), |entry| entry.usable.origin().to_f64());
-                    let _known = self.windows.apply(WmOp::Place(id, at_size(corner, size)));
+                    let desk = self.parent_desk(id);
+                    let corner = (self.outputs.on_desk(desk).next())
+                        .map_or(Point::new(0.0, 0.0), |(_, entry)| {
+                            entry.usable.origin().to_f64()
+                        });
+                    let place = WmOp::PlaceOn(id, at_size(corner, size), desk);
+                    let _known = self.windows.apply(place);
+                } else if !dragged {
+                    self.leave_with_parent(id, size);
                 }
                 let home = if dragged {
                     None
@@ -480,6 +485,25 @@ impl State {
                 }
             }
             (false, false) => {}
+        }
+    }
+
+    /// The desk a new window `id` starts from: its parent's, else the monitors'.
+    fn parent_desk(&self, id: WindowId) -> Desk {
+        let parent = self.windows.parent(id);
+        parent.map_or(Desk::Monitors, |parent| self.windows.desk(parent))
+    }
+
+    /// Dialog `id`, about to map at `size`, was placed on a virtual output that its parent has
+    /// left since: it goes along.
+    fn leave_with_parent(&mut self, id: WindowId, size: Size<f64, GlobalLogical>) {
+        let (on, to) = (self.windows.desk(id), self.parent_desk(id));
+        if on == Desk::Monitors || on == to || self.windows.parent(id).is_none() {
+            return;
+        }
+        if let Some(at) = self.windows.position(id) {
+            let rect = self.taken_along(at_size(at, size), on, to);
+            let _known = self.windows.apply(WmOp::PlaceOn(id, rect, to));
         }
     }
 
@@ -552,26 +576,30 @@ impl State {
         }
     }
 
-    /// Where window `id`, if it is fullscreen (its pending state), goes to cover the output
-    /// its client asked for, else its own (see [`cover_output`]), whose size its pending
-    /// state then asks for. The caller places it (`app::arrange`: with the commit of that
-    /// size).
-    pub(super) fn fullscreen_cover(&mut self, id: WindowId) -> Option<Rect<f64, GlobalLogical>> {
+    /// The output window `id` of `desk`, if it is fullscreen (its pending state), covers, and
+    /// where (see [`cover_output`]): `on` if given, else the one its client or a taskbar asked
+    /// for, else its own. Its pending state then asks for that size, and the caller places it
+    /// (`app::arrange`: with the commit of that size). No client takes a window to another
+    /// desk: one named there is as none.
+    pub(super) fn fullscreen_cover(
+        &mut self,
+        id: WindowId,
+        on: Option<OutputId>,
+        desk: Desk,
+    ) -> Option<(OutputId, Rect<f64, GlobalLogical>)> {
         let asked = self
             .windows
             .get_mut(id)
             .and_then(|record| record.fullscreen_output.take())
-            .filter(|&output| self.outputs.get(output).is_some());
-        let frame = asked
-            .or_else(|| self.output_bound_for(id))
-            .and_then(|output| self.output_frame(output));
-        self.windows
-            .get(id)
-            .and_then(|record| cover_output(&record.window, frame.as_ref()))
+            .filter(|&output| self.outputs.on_desk(desk).any(|(there, _)| there == output));
+        let output = on.or(asked).or_else(|| self.output_bound_for(id))?;
+        let frame = self.output_frame(output);
+        let record = self.windows.get(id)?;
+        Some((output, cover_output(&record.window, frame.as_ref())?))
     }
 
     /// Window `id` is to be fullscreen on `output` (`None`: the one it is on), as a taskbar
-    /// asked (`policy::toplevel`).
+    /// asked (`policy::toplevel`), if that is on its desk.
     pub(super) fn set_fullscreen_output(&mut self, id: WindowId, output: Option<OutputId>) {
         let output = output.filter(|&output| self.outputs.get(output).is_some());
         if let Some(record) = self.windows.get_mut(id) {
@@ -661,7 +689,9 @@ impl State {
             at,
             size.unwrap_or(Size::new(0.0, 0.0).expect("a zero size")),
         );
-        if self.windows.apply(WmOp::Place(id, rect)).is_err() {
+        // Its place names no output: only a dialog comes to a virtual output, its window's.
+        let (rect, desk) = self.placed_by_coordinates(rect, self.parent_desk(id));
+        if (self.windows.apply(WmOp::PlaceOn(id, rect, desk))).is_err() {
             return;
         }
         if group.is_some() {
@@ -698,12 +728,12 @@ impl State {
     pub(super) fn batch_effect(&mut self, effect: Effect, batch: &mut Batch) {
         match effect {
             Effect::Wm(op) => {
-                if let WmOp::Place(id, _) | WmOp::SetMode(id, _) = op
+                if let WmOp::Place(id, _) | WmOp::PlaceOn(id, ..) | WmOp::SetMode(id, _) = op
                     && self.forget_snapped(id)
                 {
                     batch.retile(id);
                 }
-                if let WmOp::Place(id, _) = op {
+                if let Some((id, _)) = op.placed() {
                     // The edges the batch noted go out with the place's configure, its size
                     // inside their insets.
                     self.retile(id, self.windows.mode(id).unwrap_or(WindowMode::Normal));
@@ -824,11 +854,11 @@ impl State {
         let picked = if lock.is_some() {
             Vec::new()
         } else {
-            self.windows_drawn_on(&area, target)
+            self.windows_drawn_on(id, target)
         };
         let picked_ids: BTreeSet<WindowId> = picked.iter().map(|&(window, ..)| window).collect();
         if lock.is_none() {
-            self.await_windows_on(id, &area, &picked_ids, target);
+            self.await_windows_on(id, &picked_ids, target);
         }
         let (windows, fullscreen) = if lock.is_some() {
             (Vec::new(), 0)
@@ -846,7 +876,7 @@ impl State {
             overlay_ghosts,
             fullscreen,
             lock,
-            drag_icon: self.drag_icon(),
+            drag_icon: self.drag_icon().filter(|_| self.shows_pointer(id)),
             effects: EffectNamespace::of(id),
             surface_colors: Some(super::color::planned_surface_colors()),
             ..SceneSnapshot::default()
@@ -945,29 +975,31 @@ impl State {
         }
     }
 
-    /// The fullscreen windows in front of every other window drawn in `area` (an output's),
-    /// front to back: they are drawn above the top layer (m2-plan 3.16).
-    pub(super) fn front_fullscreen(&self, area: &Rect<f64, GlobalLogical>) -> Vec<WindowId> {
+    /// The fullscreen windows in front of every other window drawn on `output`, front to back:
+    /// they are drawn above the top layer (m2-plan 3.16).
+    pub(super) fn front_fullscreen(&self, output: OutputId) -> Vec<WindowId> {
         if !self.any_shown_fullscreen() {
             return Vec::new();
         }
-        self.front_fullscreen_iter(area).collect()
+        self.front_fullscreen_iter(output).collect()
     }
 
-    /// Whether any fullscreen window is in front of every other window drawn in `area`.
-    pub(super) fn has_front_fullscreen(&self, area: &Rect<f64, GlobalLogical>) -> bool {
-        self.any_shown_fullscreen() && self.front_fullscreen_iter(area).next().is_some()
+    /// Whether any fullscreen window is in front of every other window drawn on `output`.
+    pub(super) fn has_front_fullscreen(&self, output: OutputId) -> bool {
+        self.any_shown_fullscreen() && self.front_fullscreen_iter(output).next().is_some()
     }
 
     /// Pick the output by each window's bounds after its persistent turn, including
     /// windows that can cover a fullscreen window in the stack.
-    fn front_fullscreen_iter(
-        &self,
-        area: &Rect<f64, GlobalLogical>,
-    ) -> impl Iterator<Item = WindowId> {
+    fn front_fullscreen_iter(&self, output: OutputId) -> impl Iterator<Item = WindowId> {
+        let desk = self.outputs.desk_of(output);
+        let area = (self.output_frame(output)).map(|frame| frame.logical_rect().to_f64());
         self.windows
             .shown()
             .filter(move |&(id, record, frame)| {
+                let Some(area) = area.as_ref().filter(|_| self.windows.desk(id) == desk) else {
+                    return false;
+                };
                 let parts = self.drawn_at(id, &record.window, frame);
                 let Some(map) = self.window_projection(id) else {
                     return parts.iter().any(|r| r.intersects(area));
@@ -993,12 +1025,9 @@ impl State {
     /// [`Self::front_fullscreen`]).
     pub(super) fn fullscreen_hit(&self, at: Point<f64, GlobalLogical>) -> Option<Hit<WlSurface>> {
         let dragged = self.dragged_window();
-        let area = self
-            .outputs
-            .iter()
-            .map(|(_, entry)| entry.frame.logical_rect().to_f64())
-            .find(|area| area.contains_point(at))?;
-        let front = self.front_fullscreen(&area).into_iter();
+        let (output, _) = (self.outputs.iter())
+            .find(|(_, entry)| entry.frame.logical_rect().to_f64().contains_point(at))?;
+        let front = self.front_fullscreen(output).into_iter();
         front.filter(|&id| Some(id) != dragged).find_map(|id| {
             let (surface, origin) = self.surface_under(id, at)?;
             Some(Hit::Surface {
@@ -1009,8 +1038,9 @@ impl State {
         })
     }
 
-    /// The outputs shown window `id` is drawn on as it rests (its frame with its shadow's
-    /// reach, its surfaces and popups: [`Self::drawn_at`]); none for a hidden window.
+    /// The outputs shown window `id` is drawn on as it rests: those of its desk its frame with
+    /// its shadow's reach, its surfaces and popups ([`Self::drawn_at`]) are on; none for a
+    /// hidden window.
     pub(in crate::app) fn outputs_drawing(
         &self,
         id: WindowId,
@@ -1021,7 +1051,7 @@ impl State {
             .find(|&(shown, ..)| shown == id)
             .map(|(_, record, frame)| self.drawn_at(id, record.window(), frame));
         self.outputs
-            .iter()
+            .on_desk(self.windows.desk(id))
             .filter(move |(_, entry)| {
                 let area = entry.frame.logical_rect().to_f64();
                 parts.is_some_and(|parts| parts.iter().any(|part| part.intersects(&area)))
@@ -1106,6 +1136,7 @@ impl State {
             .iter()
             .map(|(id, entry)| OutputSlot {
                 id,
+                desk: self.outputs.desk_of(id),
                 head: entry.identity.clone(),
                 rect: entry.frame.logical_rect().to_f64(),
             })
@@ -1114,8 +1145,8 @@ impl State {
     }
 
     /// Tells the surfaces of window `id` (its popups' included) which outputs they are on:
-    /// while the window is shown, each surface is on the outputs whose logical rectangle it
-    /// overlaps (`surface_outputs`); otherwise, on none (Smithay's `Window::output_leave`).
+    /// while the window is shown, each surface is on the outputs of the window's desk whose
+    /// logical rectangle it overlaps (`surface_outputs`); otherwise, on none (Smithay's `Window::output_leave`).
     /// The commits of the window's surfaces call it again, as does a move of the user's
     /// (`app::interactive`) as the window goes. Chooses the window's output again, which
     /// paces its surfaces' frame callbacks, and tells them the scale they are drawn at. The
@@ -1131,6 +1162,7 @@ impl State {
             surface_tree_origin(&record.window, self.geometry_corner(&record.window, frame))
         });
         let bbox = record.window.bbox_with_popups();
+        let desk = self.windows.desk(id);
         let outputs = self
             .outputs
             .iter()
@@ -1139,6 +1171,7 @@ impl State {
         let mut on = OutputsOn::default();
         let mut on_chosen = None;
         for (output, entry) in outputs {
+            let tree = tree.filter(|_| self.outputs.desk_of(output) == desk);
             match tree.and_then(|tree| output_in_tree(&entry.frame, tree)) {
                 Some(rect) if rect.overlaps(bbox) => {
                     surface_outputs::show_on(&record.window, &entry.output, rect);
@@ -1165,18 +1198,19 @@ impl State {
         self.tell_window_scale(id);
     }
 
-    /// Chooses window `id`'s output again, from where its frame is now.
+    /// Chooses window `id`'s output again, of its desk, from where its frame is now.
     fn choose_window_output(&mut self, id: WindowId) {
         let Some(rect) = self.windows.rect(id) else {
             return;
         };
+        let desk = self.windows.desk(id);
         let outputs = &self.outputs;
         self.windows.modify_payload(id, |record| {
             let before = record.output.current();
             let after = record.output.update(
                 rect,
                 outputs
-                    .iter()
+                    .on_desk(desk)
                     .map(|(output, entry)| (output, entry.frame.logical_rect())),
             );
             (before != after, ())
@@ -1186,8 +1220,13 @@ impl State {
     /// Window `id`'s output (its primary output): the one it was on when it was last placed
     /// or shown, if that is still there.
     pub(super) fn window_output(&self, id: WindowId) -> Option<OutputId> {
+        if let desk @ Desk::Virtual(_) = self.windows.desk(id) {
+            return self.outputs.on_desk(desk).next().map(|(output, _)| output);
+        }
         let output = self.windows.get(id)?.output.current()?;
-        self.outputs.get(output).is_some().then_some(output)
+        (self.outputs.on_desk(Desk::Monitors))
+            .any(|(monitor, _)| monitor == output)
+            .then_some(output)
     }
 
     /// Where window `id` is, for the toplevel list (`wm::export`): its primary output, and
@@ -1211,21 +1250,21 @@ impl State {
         }
     }
 
-    /// The output window `id` is on, for its size modes: its own output, else the one its
+    /// The output window `id` is on, for its size modes: its own output, else the monitor its
     /// corner is on (a window not shown yet), else the first.
     pub(super) fn output_of_window(&self, id: WindowId) -> Option<OutputId> {
         let corner = self.windows.rect(id).map(|rect| rect.origin());
         self.window_output(id)
             .or_else(|| {
                 self.outputs
-                    .iter()
+                    .monitors()
                     .find(|(_, entry)| {
                         corner
                             .is_some_and(|c| entry.frame.logical_rect().to_f64().contains_point(c))
                     })
                     .map(|(output, _)| output)
             })
-            .or_else(|| self.outputs.iter().next().map(|(output, _)| output))
+            .or_else(|| self.outputs.monitors().next().map(|(output, _)| output))
     }
 
     /// The persistent turn, independent of transient animation.
@@ -1336,6 +1375,18 @@ impl State {
     pub(super) fn surface_origin(&self, surface: &WlSurface) -> Option<Point<f64, GlobalLogical>> {
         self.window_surface_origin(surface)
             .or_else(|| self.layer_surface_origin(surface))
+    }
+
+    /// The desk `surface` is on: that of the window it is of (or of whose popup), or of the
+    /// output its layer or lock surface is on; the monitors' for any other.
+    pub(super) fn surface_desk(&self, surface: &WlSurface) -> Desk {
+        let root = root_surface(surface);
+        if let Some(id) = (self.window_of(&root)).or_else(|| self.popup_window_of(&root)) {
+            return self.windows.desk(id);
+        }
+        self.layer_shown(&root)
+            .or_else(|| self.lock_surface_output(&root))
+            .map_or(Desk::Monitors, |output| self.outputs.desk_of(output))
     }
 
     /// Where `surface`'s (0, 0) is on the desktop, if it is the toplevel surface or a popup
@@ -2354,12 +2405,6 @@ mod tests {
 
         let mut fixture = Fixture::two_outputs().unwrap();
         let right = fixture.output_ids()[1];
-        let area = fixture
-            .state()
-            .output_frame(right)
-            .unwrap()
-            .logical_rect()
-            .to_f64();
         let mut shell = fixture.connect().unwrap();
         let panel = shell
             .create_layer_surface(&LayerSpec::top_panel(Layer::Top, 100).on(RIGHT))
@@ -2384,7 +2429,7 @@ mod tests {
         let id = only_window(&fixture);
         let state = fixture.state_mut();
         let covered = Point::new(1290.0, 90.0);
-        assert!(!state.has_front_fullscreen(&area));
+        assert!(!state.has_front_fullscreen(right));
         assert!(matches!(
             state.hit(covered),
             Some(Hit::Surface {
@@ -2395,8 +2440,8 @@ mod tests {
 
         state.fx_mut().set_rotation(id, 0.1);
         assert_eq!(state.scene_for(right).fullscreen, 1);
-        assert_eq!(state.front_fullscreen(&area), [id]);
-        assert!(state.has_front_fullscreen(&area));
+        assert_eq!(state.front_fullscreen(right), [id]);
+        assert!(state.has_front_fullscreen(right));
         assert!(matches!(
             state.hit(covered),
             Some(Hit::Surface { target: FocusTarget::Window(w), .. }) if w == id

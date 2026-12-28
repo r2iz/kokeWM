@@ -293,6 +293,8 @@ pub(crate) struct TtyApp<C: ScanoutChain, K: KmsSession + ConnectorColors, V: Vt
     policy_timer: DeadlineTimer<Self>,
     /// Wakes the loop at the capture engine's deadline (a screen cast's frame).
     capture_timer: DeadlineTimer<Self>,
+    /// The virtual outputs' next vblank or timer (`runtime::virtual_heads`).
+    virtual_outputs_timer: DeadlineTimer<Self>,
     /// Looks out for a wake from a suspend, and steps the heads' ways back (`wake`).
     suspend: TtyWake<Self>,
     stop: SessionStop,
@@ -556,6 +558,10 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             idle_timer: DeadlineTimer::new(handle.clone(), Self::on_idle_timer),
             policy_timer: DeadlineTimer::new(handle.clone(), Self::on_policy_timer),
             capture_timer: DeadlineTimer::new(handle.clone(), Self::on_capture_timer),
+            virtual_outputs_timer: DeadlineTimer::new(
+                handle.clone(),
+                Self::on_virtual_outputs_timer,
+            ),
             suspend: TtyWake::new(
                 sleep,
                 DeadlineTimer::new(handle.clone(), Self::on_wake_timer),
@@ -1298,6 +1304,14 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         self.runtime.state_mut().capture_deadline_passed();
     }
 
+    /// The virtual outputs' deadline came (`after_iteration` arms the timer again).
+    fn on_virtual_outputs_timer(&mut self) {
+        self.virtual_outputs_timer.fired();
+        if let Err(e) = self.runtime.virtual_outputs_due() {
+            self.gpu_failed(e);
+        }
+    }
+
     /// The fallback's frame callbacks are due (`after_iteration` arms the timer again).
     fn on_frame_callbacks_timer(&mut self) {
         self.frame_callbacks_timer.fired();
@@ -1851,6 +1865,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             self.gpu_failed(e);
         }
         self.after_input();
+        self.runtime.follow_virtual_outputs();
         if self.runtime.state_mut().take_outputs_reload() {
             self.reload_outputs();
             self.follow_lease_rules();
@@ -1937,6 +1952,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 }
             }
         }
+        self.runtime.virtual_outputs_asked(&redraw, moving_scene);
         for id in redraw.frame_callbacks {
             let Some(head) = self.heads.showing(id) else {
                 continue;
@@ -1965,6 +1981,16 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         self.follow_mirrors();
         self.follow_ramps();
         self.render_due();
+        // The outputs with no monitor (ADR-051).
+        if !self.stop.is_stopping() && !self.recovery.blocks_rendering() {
+            let (holds, drawn) = self.runtime.draw_virtual_outputs();
+            for (point, buffers) in holds {
+                self.hold_until(point, buffers);
+            }
+            if let Err(e) = drawn {
+                self.gpu_failed(e);
+            }
+        }
         // The captures drawn on offscreens of their own (ADR-010 decision 5).
         if !self.stop.is_stopping() && !self.recovery.blocks_rendering() {
             for (point, buffers) in self.runtime.draw_offscreen_captures() {
@@ -2014,6 +2040,10 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         // After the flush, where the captures took their frames.
         let deadline = self.runtime.state().capture_deadline();
         self.arm(|app| &mut app.capture_timer, deadline);
+        // They wait for a rebuild: the iteration that does it arms their timer.
+        let draws = !self.recovery.blocks_rendering();
+        let deadline = draws.then(|| self.runtime.virtual_outputs_deadline());
+        self.arm(|app| &mut app.virtual_outputs_timer, deadline.flatten());
     }
 
     /// The scene of `head`'s output at `now` for the frame of `target` (`Runtime::scene_at`),

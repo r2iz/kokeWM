@@ -527,7 +527,9 @@ impl State {
             // is.
             Some(id) => (
                 self.geometry_corner(self.windows.get(id)?.window(), self.windows.position(id)?),
-                self.outputs.iter().map(|(_, entry)| entry.usable).collect(),
+                (self.outputs.on_desk(self.windows.desk(id)))
+                    .map(|(_, entry)| entry.usable)
+                    .collect(),
             ),
             None => {
                 let (output, at) = self.layer_place(&find_popup_root_surface(&kind).ok()?)?;

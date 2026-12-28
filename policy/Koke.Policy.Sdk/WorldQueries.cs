@@ -46,23 +46,45 @@ public static class WorldQueries
     }
 
     /// <summary>
-    /// The output a new window goes on: the one under the pointer, else the focused window's,
-    /// else the first; null without outputs.
+    /// Whether <paramref name="output"/> is no monitor but an output kokeWM made for a share of the
+    /// screen, which nobody sees but those the screen is shared with. A window goes there only as the user sends
+    /// it: a <see cref="Changes.Place(WindowId, Rect)"/> over it takes none there, only moves one that is on it.
     /// </summary>
-    public static OutputInfo? OutputForNewWindow(this World world) =>
-        world.OutputUnderPointer()
-        ?? world.Output(world.Focused()?.Output)
-        ?? world.Outputs.FirstOrDefault();
+    public static bool IsVirtual(this OutputInfo output) => Monitor.Of(output.Identity).IsVirtual;
 
     /// <summary>
-    /// The output a window at <paramref name="rect"/> is on, as kokeWM tells it (<see cref="WindowInfo.Output"/>):
-    /// the one it overlaps most, the last of equals; null when it overlaps none.
+    /// The monitor a new window goes on: the one under the pointer, else the focused window's,
+    /// else the first; null without monitors. A virtual output (<see cref="IsVirtual"/>) is none:
+    /// what goes there is shown to others.
     /// </summary>
-    internal static OutputInfo? OutputOf(this World world, Rect rect)
+    public static OutputInfo? OutputForNewWindow(this World world) =>
+        UnlessVirtual(world.OutputUnderPointer())
+        ?? UnlessVirtual(world.Output(world.Focused()?.Output))
+        ?? world.Outputs.FirstOrDefault(o => !o.IsVirtual());
+
+    static OutputInfo? UnlessVirtual(OutputInfo? output) => output?.IsVirtual() == false ? output : null;
+
+    /// <summary>
+    /// The outputs a window that is on <paramref name="now"/> can be on when it is placed at
+    /// <paramref name="rect"/>, as kokeWM judges it: coordinates alone take no window to a virtual output
+    /// (<see cref="IsVirtual"/>), so it stays on the one it is on while it is over it, and goes to the monitors
+    /// else.
+    /// </summary>
+    static IEnumerable<OutputInfo> InReach(this World world, Rect rect, OutputId? now) =>
+        world.Output(now) is { } on && on.IsVirtual() && Overlap(rect, on.Rect) > 0
+            ? [on]
+            : world.Outputs.Where(o => !o.IsVirtual());
+
+    /// <summary>
+    /// The output a window that was on <paramref name="now"/> is on at <paramref name="rect"/>, as kokeWM tells it
+    /// (<see cref="WindowInfo.Output"/>): of those in reach, the one it overlaps most, the last of equals; null
+    /// when it overlaps none.
+    /// </summary>
+    internal static OutputInfo? OutputOf(this World world, Rect rect, OutputId? now)
     {
         OutputInfo? on = null;
         double most = 0;
-        foreach (var output in world.Outputs)
+        foreach (var output in world.InReach(rect, now))
         {
             double area = Overlap(rect, output.Rect);
             if (area > 0 && area >= most)
@@ -75,16 +97,16 @@ public static class WorldQueries
     }
 
     /// <summary>
-    /// The output a window at <paramref name="rect"/> is on for its home, as kokeWM judges it:
-    /// the one it overlaps more than any other; null when it overlaps none, or two equally (outputs
-    /// that overlap each other, as while a monitor comes back where another still is).
+    /// The output a window that was on <paramref name="now"/> is on at <paramref name="rect"/> for its home, as
+    /// kokeWM judges it: of those in reach, the one it overlaps more than any other; null when it overlaps none,
+    /// or two equally (outputs that overlap each other, as while a monitor comes back where another still is).
     /// </summary>
-    internal static OutputInfo? SoleOutputOf(this World world, Rect rect)
+    internal static OutputInfo? SoleOutputOf(this World world, Rect rect, OutputId? now)
     {
         OutputInfo? on = null;
         double most = 0;
         bool tied = false;
-        foreach (var output in world.Outputs)
+        foreach (var output in world.InReach(rect, now))
         {
             double area = Overlap(rect, output.Rect);
             if (area <= 0 || area < most) continue;

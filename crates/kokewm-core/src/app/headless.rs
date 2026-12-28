@@ -48,8 +48,6 @@ use koke_timing::{
     ClockActions, ClockEvent, FlipAlarm, FlipLimits, FrameClock as _, GenerationChange,
     PresentOutcome, VblankClock, draw_order,
 };
-use smithay::backend::allocator::format::FormatSet;
-use smithay::backend::allocator::{Fourcc, Modifier};
 use smithay::backend::renderer::utils::Buffer;
 use smithay::output::{Mode as SmithayMode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::wayland_server::Display;
@@ -90,7 +88,7 @@ use crate::config::ModContext;
 use crate::elements::scene::SceneSnapshot;
 use crate::input::OutputId;
 use crate::output::configure::{DesiredColor, HeadId, KmsStep, Mode, Power};
-use crate::output::headless::OffscreenPresenter;
+use crate::output::headless::{OffscreenPresenter, offscreen_format};
 use crate::output::planes::Capture as PlaneCapture;
 use crate::output::render_state::{FrameError, FrameOutcome, RENDER_FAILED};
 use crate::output::{OutputRenderState, PresentError};
@@ -112,8 +110,6 @@ pub(crate) const MIN_REFRESH_MHZ: u32 = 2_000;
 const MAX_CONSECUTIVE_FAILURES: u32 = 8;
 /// Where the GPU nodes are.
 const DRI_DIR: &str = "/dev/dri";
-/// The fourcc of the offscreen buffers: the scanout format of an SDR output on the TTY.
-const FOURCC: Fourcc = Fourcc::Xrgb8888;
 
 /// One offscreen output of `--outputs`: its mode and scale.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -219,6 +215,8 @@ pub(crate) struct HeadlessApp {
     policy_timer: DeadlineTimer<HeadlessApp>,
     /// Wakes the loop at the capture engine's deadline (a screen cast's frame).
     capture_timer: DeadlineTimer<HeadlessApp>,
+    /// The virtual outputs' next vblank or timer (`runtime::virtual_heads`).
+    virtual_outputs_timer: DeadlineTimer<HeadlessApp>,
 }
 
 impl HeadlessApp {
@@ -238,8 +236,12 @@ impl HeadlessApp {
         let mut devices = VkRenderDeviceFactory::new(node, &census, cfg);
         let mut vk = devices.open_first()?;
         let render_node = vk.gpu().info().render_node;
-        let format = offscreen_format(&vk.render_formats())?;
-        tracing::info!(fourcc = %FOURCC, modifiers = ?format.1, "offscreen buffer format");
+        let format = offscreen_format(&vk.render_formats()).ok_or_else(|| {
+            LaunchErrorKind::Io(std::io::Error::other(
+                "the renderer draws no offscreen format",
+            ))
+        })?;
+        tracing::info!(fourcc = %format.0, modifiers = ?format.1, "offscreen buffer format");
 
         let display =
             Display::<State>::new().map_err(|e| LaunchErrorKind::Io(std::io::Error::other(e)))?;
@@ -353,6 +355,10 @@ impl HeadlessApp {
             idle_timer: DeadlineTimer::new(handle.clone(), Self::on_idle_timer),
             policy_timer: DeadlineTimer::new(handle.clone(), Self::on_policy_timer),
             capture_timer: DeadlineTimer::new(handle.clone(), Self::on_capture_timer),
+            virtual_outputs_timer: DeadlineTimer::new(
+                handle.clone(),
+                Self::on_virtual_outputs_timer,
+            ),
             recovery_timer: DeadlineTimer::new(handle.clone(), Self::on_recovery_timer),
             handle,
             frames_in_flight: FramesInFlight::default(),
@@ -412,6 +418,14 @@ impl HeadlessApp {
     fn on_capture_timer(&mut self) {
         self.capture_timer.fired();
         self.runtime.state_mut().capture_deadline_passed();
+    }
+
+    /// The virtual outputs' deadline came (`after_iteration` arms the timer again).
+    fn on_virtual_outputs_timer(&mut self) {
+        self.virtual_outputs_timer.fired();
+        if let Err(e) = self.runtime.virtual_outputs_due() {
+            self.gpu_failed(e);
+        }
     }
 
     /// The fallback's frame callbacks are due (`after_iteration` arms the timer again).
@@ -712,6 +726,7 @@ impl HeadlessApp {
             self.gpu_failed(e);
         }
         self.after_input();
+        self.runtime.follow_virtual_outputs();
         self.runtime.state_mut().follow_restored_windows();
         // The decorations' loop: their configures, layouts, publications and notices
         // (`app::ui::drive`), before the deadlines and the frames.
@@ -763,6 +778,7 @@ impl HeadlessApp {
             let decision = head.clock.handle(ClockEvent::Damage, now);
             self.apply(index, decision);
         }
+        self.runtime.virtual_outputs_asked(&redraw, moving_scene);
         for id in redraw.frame_callbacks {
             let Some(index) = self.heads.iter().position(|h| h.id == id) else {
                 continue;
@@ -781,6 +797,16 @@ impl HeadlessApp {
             self.apply(index, decision);
         }
         self.render_due();
+        // The outputs with no monitor (ADR-051).
+        if !self.stop.is_stopping() && !self.recovery.blocks_rendering() {
+            let (holds, drawn) = self.runtime.draw_virtual_outputs();
+            for (point, buffers) in holds {
+                self.hold_until(point, buffers);
+            }
+            if let Err(e) = drawn {
+                self.gpu_failed(e);
+            }
+        }
         // The captures drawn on offscreens of their own (ADR-010 decision 5).
         if !self.stop.is_stopping() && !self.recovery.blocks_rendering() {
             for (point, buffers) in self.runtime.draw_offscreen_captures() {
@@ -829,6 +855,10 @@ impl HeadlessApp {
         // After the flush, where the captures took their frames.
         let deadline = self.runtime.state().capture_deadline();
         self.arm(|app| &mut app.capture_timer, deadline);
+        // They wait for a rebuild: the iteration that does it arms their timer.
+        let draws = !self.recovery.blocks_rendering();
+        let deadline = draws.then(|| self.runtime.virtual_outputs_deadline());
+        self.arm(|app| &mut app.virtual_outputs_timer, deadline.flatten());
     }
 
     /// Carries out output `index`'s pacing decision: its diagnostics, frame callbacks, the
@@ -1334,21 +1364,6 @@ fn headless_output(name: &str, mode: Mode) -> Output {
     };
     output.change_current_state(Some(current), None, None, None);
     output
-}
-
-/// The offscreen buffers: [`FOURCC`] with every modifier the renderer draws it with, of
-/// which the allocator picks one.
-fn offscreen_format(render: &FormatSet) -> Result<(Fourcc, Vec<Modifier>), LaunchError> {
-    let modifiers: Vec<Modifier> = render
-        .iter()
-        .filter(|f| f.code == FOURCC)
-        .map(|f| f.modifier)
-        .collect();
-    if modifiers.is_empty() {
-        let e = std::io::Error::other(format!("the renderer cannot draw {FOURCC}"));
-        return Err(LaunchErrorKind::Io(e).into());
-    }
-    Ok((FOURCC, modifiers))
 }
 
 /// The first render node under /dev/dri, the GPU the session renders on.

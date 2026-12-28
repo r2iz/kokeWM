@@ -5,8 +5,11 @@
 //! before a session starts; a session started is taken as allowed.
 //!
 //! - An EI connection's devices follow the desktop once per loop iteration
-//!   ([`State::follow_remote_desktops`]): a region per output, the seat's keymap and its
+//!   ([`State::follow_remote_desktops`]): a region per monitor, the seat's keymap and its
 //!   modifiers. The sessions are told of the lock keys then too.
+//! - A virtual output (ADR-051) has a region, and takes an absolute motion, for the sessions
+//!   whose own casts show it alone: another session's program does not see what it does there,
+//!   nor does the user.
 //! - A session whose user let it have the clipboard takes part in it
 //!   (`app::session_clipboard`).
 //! - The user takes the control back with Mod+Shift+F12 (`app::input::remote`'s
@@ -21,16 +24,17 @@ use koke_dbus::mutter::{
     AxisSource as WireAxis, CastId, ClipboardUser, DeviceKinds, LockKeys, RemoteId, RemoteInput,
     RemoteNotice, RemoteRequest,
 };
-use koke_geom::Point;
+use koke_geom::{GlobalLogical, Point};
 use koke_resource::census::Tracked;
 
 use super::State;
 use super::census_keys::{EI_CONNECTIONS, REMOTE_DESKTOPS};
 use super::ei_connections::{EiConnectionId, ei_modifiers};
 use super::input::remote::{SenderId, SenderInput, SenderScroll};
+use super::outputs::OutputEntry;
 use crate::ei::sender::{EiInput, EiSender};
 use crate::ei::{Desk, EiGone, Kinds, Region};
-use crate::input::AxisSource;
+use crate::input::{AxisSource, OutputId};
 
 /// How many EI connections one session may hold.
 const CONNECTIONS: usize = 8;
@@ -50,6 +54,8 @@ pub(super) struct RemoteDesktops {
 struct Session {
     /// The input that comes by D-Bus.
     sender: SenderId,
+    /// The casts of the screen cast session that goes with it.
+    casts: Vec<CastId>,
     _tracked: Tracked,
 }
 
@@ -65,12 +71,13 @@ impl State {
     /// Carries out what a remote desktop session asks.
     pub(super) fn remote_desktop(&mut self, request: RemoteRequest) {
         match request {
-            RemoteRequest::Start(id, answer) => {
+            RemoteRequest::Start(id, casts, answer) => {
                 if self.remote_desktops.sessions.contains_key(&id) {
                     return;
                 }
                 let session = Session {
                     sender: self.open_sender(),
+                    casts,
                     _tracked: self.census.track(REMOTE_DESKTOPS),
                 };
                 self.remote_desktops.sessions.insert(id, session);
@@ -86,7 +93,7 @@ impl State {
                 let Some(sender) = self.remote_desktops.sessions.get(&id).map(|s| s.sender) else {
                     return;
                 };
-                for input in self.notified(input) {
+                for input in self.notified(id, input) {
                     self.sender_acts(sender, input);
                 }
             }
@@ -150,15 +157,17 @@ impl State {
         }
     }
 
-    /// What a `Notify*` request does, in order.
-    fn notified(&self, input: RemoteInput) -> Vec<SenderInput> {
+    /// What a `Notify*` request of session `id` does, in order.
+    fn notified(&self, id: RemoteId, input: RemoteInput) -> Vec<SenderInput> {
         let did = match input {
             RemoteInput::Key { code, pressed } => SenderInput::Key { code, pressed },
             RemoteInput::Keysym { keysym, pressed } => SenderInput::Keysym { keysym, pressed },
             RemoteInput::Button { code, pressed } => SenderInput::Button { code, pressed },
             RemoteInput::Motion { dx, dy } => SenderInput::Motion { dx, dy },
             RemoteInput::MotionAbsolute { cast, x, y } => {
-                return self.cast_point(cast, x, y).into_iter().collect();
+                let to = self.cast_point(cast, x, y);
+                let to = to.filter(|at| self.may_point_at(id, *at));
+                return to.map(SenderInput::MotionTo).into_iter().collect();
             }
             RemoteInput::Axis {
                 dx,
@@ -186,12 +195,15 @@ impl State {
         vec![did]
     }
 
-    /// The motion to (`x`, `y`) of what `cast` shows; none once it shows nothing.
-    fn cast_point(&self, cast: CastId, x: f64, y: f64) -> Option<SenderInput> {
-        let shown = self.cast_rect(cast)?;
+    /// The point (`x`, `y`) of what `cast` shows, where an output shows it: a window that
+    /// reaches past its outputs lies over what is not shared. None once it shows nothing.
+    fn cast_point(&self, cast: CastId, x: f64, y: f64) -> Option<Point<f64, GlobalLogical>> {
+        let (shown, desk) = self.cast_rect(cast)?;
         let at = Point::new(shown.left() + x, shown.top() + y);
-        let at = crate::input::constraint::onto_desktop(at, &[shown])?;
-        Some(SenderInput::MotionTo(at))
+        let there: Vec<_> = (self.outputs.on_desk(desk))
+            .filter_map(|(_, entry)| entry.frame.logical_rect().to_f64().intersection(&shown))
+            .collect();
+        crate::input::constraint::onto_desktop(at, &there)
     }
 
     /// A new EI connection of session `id`, and its client's end.
@@ -205,7 +217,8 @@ impl State {
             keyboard: kinds.keyboard,
             pointer: kinds.pointer,
         };
-        let opened = EiSender::open(kinds, self.desk())
+        let desk = self.desk();
+        let opened = EiSender::open(kinds, self.with_shared(desk, id))
             .and_then(|(ei, client)| Ok((self.ei_connections.watch(ei.as_fd())?, ei, client)));
         let (connection, ei, client) = match opened {
             Ok(opened) => opened,
@@ -254,8 +267,16 @@ impl State {
         } = connections[at];
         let mut did = Vec::new();
         let taken = take(ei, &mut did);
-        for input in did.into_iter().flat_map(emulated) {
-            self.sender_acts(sender, input);
+        for input in did {
+            // A region of an output it no longer shares may have been there until now.
+            if let EiInput::MotionAbsolute(at) = input
+                && !self.may_point_at(session, at)
+            {
+                continue;
+            }
+            for input in emulated(input) {
+                self.sender_acts(sender, input);
+            }
         }
         if let Err(why) = &taken {
             tracing::info!(session = session.get(), %why, "a remote desktop's EI connection is over");
@@ -294,33 +315,62 @@ impl State {
             return;
         }
         let desk = self.desk();
-        let ids: Vec<EiConnectionId> = self
+        let ids: Vec<(EiConnectionId, RemoteId)> = self
             .remote_desktops
             .connections
             .iter()
-            .map(|c| c.id)
+            .map(|c| (c.id, c.session))
             .collect();
-        for id in ids {
-            self.with_connection(id, |ei, did| ei.follow(desk.clone(), did));
+        for (id, session) in ids {
+            let desk = self.with_shared(desk.clone(), session);
+            self.with_connection(id, |ei, did| ei.follow(desk, did));
         }
+    }
+
+    /// The virtual outputs the casts of session `id` show.
+    fn shared_by(&self, id: RemoteId) -> Vec<OutputId> {
+        let session = self.remote_desktops.sessions.get(&id);
+        session.map_or_else(Vec::new, |s| self.virtual_outputs_of(&s.casts))
+    }
+
+    /// Whether session `id` may put the pointer at `at`: on a monitor, or on a virtual output
+    /// it shares.
+    fn may_point_at(&self, id: RemoteId, at: Point<f64, GlobalLogical>) -> bool {
+        let shared = self.shared_by(id);
+        let mut outputs = self.outputs.iter();
+        outputs.any(|(output, entry)| {
+            entry.frame.logical_rect().to_f64().contains_point(at)
+                && (!entry.is_virtual || shared.contains(&output))
+        })
+    }
+
+    /// `seen`, the desktop as every EI client sees it, for one of session `id`: with the
+    /// virtual outputs the session shares.
+    fn with_shared(&self, mut seen: Desk, id: RemoteId) -> Desk {
+        let shared = self.shared_by(id).into_iter();
+        let shared = shared.filter_map(|output| self.outputs.get(output));
+        seen.regions.extend(shared.map(region));
+        seen
     }
 
     /// The desktop as an EI client sees it.
     fn desk(&mut self) -> Desk {
-        let regions = self
-            .outputs
-            .iter()
-            .map(|(_, entry)| Region {
-                mapping_id: entry.output.name(),
-                area: entry.frame.logical_rect(),
-                scale: entry.frame.scale().as_f64(),
-            })
-            .collect();
         Desk {
-            regions,
+            regions: (self.outputs.monitors())
+                .map(|(_, entry)| region(entry))
+                .collect(),
             keymap: self.ei_keymap(),
             modifiers: ei_modifiers(&self.seat.keyboard.modifier_state().serialized),
         }
+    }
+}
+
+/// The part of the desktop that `entry` shows, for an EI client.
+fn region(entry: &OutputEntry) -> Region {
+    Region {
+        mapping_id: entry.output.name(),
+        area: entry.frame.logical_rect(),
+        scale: entry.frame.scale().as_f64(),
     }
 }
 

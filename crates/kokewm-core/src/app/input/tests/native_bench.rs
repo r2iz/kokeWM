@@ -166,7 +166,6 @@ fn percentiles(mut ns: Vec<i64>) -> (i64, i64) {
 )]
 fn probe_hooks(run: &mut Run) {
     let state = run.f.state_mut();
-    let desktop = state.desktop();
     let mut at = state.pointer_location();
     let mut ns = Vec::with_capacity(N);
     for i in 0..WARMUP + N {
@@ -195,7 +194,6 @@ fn probe_hooks(run: &mut Run) {
             Origin::Backend,
             at,
             Motion::By(relative),
-            &desktop,
             &mut gated,
         );
         black_box(state.pointer_blocked());

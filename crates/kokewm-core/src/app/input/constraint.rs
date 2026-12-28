@@ -26,7 +26,9 @@ use smithay::wayland::pointer_constraints::{
 use crate::app::State;
 use crate::app::focus::{FocusTarget, Hit};
 use crate::app::windows::root_surface;
-use crate::input::constraint::{Area, Constraint, ConstraintKind, OutputClip, Region, RegionOp};
+use crate::input::constraint::{
+    Area, Constraint, ConstraintKind, Motion, OutputClip, Region, RegionOp,
+};
 use crate::wm::WindowId;
 
 /// The constraint that may hold the pointer, and its surface.
@@ -130,12 +132,44 @@ impl State {
         });
     }
 
-    /// The outputs' rectangles, which the pointer stays on.
+    /// The monitors' rectangles: the desktop the user sees, which the pointer stays on.
     pub(super) fn desktop(&self) -> Vec<Rect<f64, GlobalLogical>> {
         self.outputs
-            .iter()
+            .monitors()
             .map(|(_, entry)| entry.frame.logical_rect().to_f64())
             .collect()
+    }
+
+    /// The rectangles the pointer at `at` stays on as `motion` moves it: the monitors', from
+    /// which no device's motion leads to a virtual output, where the user would lose it. What
+    /// names a point of a virtual output puts it there; it stays on that then, until it is
+    /// pushed over the left edge.
+    pub(super) fn desktop_for(
+        &self,
+        at: Point<f64, GlobalLogical>,
+        motion: Motion,
+    ) -> Vec<Rect<f64, GlobalLogical>> {
+        let apart = |p| {
+            let outputs = self.outputs.iter().filter(|(_, entry)| entry.is_virtual);
+            let mut areas = outputs.map(|(_, entry)| entry.frame.logical_rect().to_f64());
+            areas.find(|area| area.contains_point(p))
+        };
+        let on = match motion {
+            Motion::To(to) => apart(to),
+            Motion::By(by) => apart(at).filter(|area| at.x() + by.delta.x() >= area.left()),
+            Motion::Relative(_) => apart(at),
+        };
+        on.map_or_else(|| self.desktop(), |area| vec![area])
+    }
+
+    /// Whether the pointer may have hold of a window: it drags one, or a button is down, with
+    /// which a client can have its window follow the pointer at any time. A program puts the
+    /// pointer nowhere but on its own side meanwhile, the monitors or a virtual output: to take a
+    /// window to one, which shows it to others, is the user's to do (ADR-051).
+    pub(super) fn pointer_may_hold_a_window(&self) -> bool {
+        !self.input.buttons.is_empty()
+            || self.interactive.is_active()
+            || self.dragged_window().is_some()
     }
 }
 

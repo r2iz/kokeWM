@@ -176,6 +176,8 @@ pub(crate) struct NestedApp {
     policy_timer: DeadlineTimer<NestedApp>,
     /// Wakes the loop at the capture engine's deadline (a screen cast's frame).
     capture_timer: DeadlineTimer<NestedApp>,
+    /// The virtual outputs' next vblank or timer (`runtime::virtual_heads`).
+    virtual_outputs_timer: DeadlineTimer<NestedApp>,
 }
 
 impl NestedApp {
@@ -332,6 +334,10 @@ impl NestedApp {
             idle_timer: DeadlineTimer::new(handle.clone(), Self::on_idle_timer),
             policy_timer: DeadlineTimer::new(handle.clone(), Self::on_policy_timer),
             capture_timer: DeadlineTimer::new(handle.clone(), Self::on_capture_timer),
+            virtual_outputs_timer: DeadlineTimer::new(
+                handle.clone(),
+                Self::on_virtual_outputs_timer,
+            ),
             recovery_timer: DeadlineTimer::new(handle.clone(), Self::on_recovery_timer),
             handle,
             render_target: None,
@@ -491,6 +497,14 @@ impl NestedApp {
         self.runtime.state_mut().capture_deadline_passed();
     }
 
+    /// The virtual outputs' deadline came (`after_iteration` arms the timer again).
+    fn on_virtual_outputs_timer(&mut self) {
+        self.virtual_outputs_timer.fired();
+        if let Err(e) = self.runtime.virtual_outputs_due() {
+            self.gpu_failed(e);
+        }
+    }
+
     /// The fallback's frame callbacks are due (`after_iteration` arms the timer again).
     fn on_frame_callbacks_timer(&mut self) {
         self.frame_callbacks_timer.fired();
@@ -625,6 +639,7 @@ impl NestedApp {
             self.gpu_failed(e);
         }
         self.after_input();
+        self.runtime.follow_virtual_outputs();
         self.runtime.state_mut().follow_restored_windows();
         // The decorations' loop: their configures, layouts, publications and notices
         // (`app::ui::drive`), before the deadlines and the frames.
@@ -687,11 +702,23 @@ impl NestedApp {
             let decision = self.driver.on_client_frame_request(now);
             self.apply(decision);
         }
+        self.runtime
+            .virtual_outputs_asked(&redraw, rebuilt || self.debug.is_animated());
         for _ in 0..MAX_RENDERS_PER_ITERATION {
             if self.render_target.is_none() || self.stop.is_stopping() {
                 break;
             }
             self.render();
+        }
+        // The outputs with no monitor (ADR-051).
+        if !self.stop.is_stopping() && !self.recovery.blocks_rendering() {
+            let (holds, drawn) = self.runtime.draw_virtual_outputs();
+            for (point, buffers) in holds {
+                self.hold_until(point, buffers);
+            }
+            if let Err(e) = drawn {
+                self.gpu_failed(e);
+            }
         }
         // The captures drawn on offscreens of their own (ADR-010 decision 5).
         if !self.stop.is_stopping() && !self.recovery.blocks_rendering() {
@@ -746,6 +773,14 @@ impl NestedApp {
         let deadline = self.runtime.state().capture_deadline();
         if let Err(e) = self.capture_timer.set(deadline, self.runtime.now()) {
             tracing::error!(error = %e, "cannot arm the capture's timer");
+            self.stop
+                .stop(Stop::Fatal(LaunchErrorKind::EventLoop(e).into()));
+        }
+        // They wait for a rebuild: the iteration that does it arms their timer.
+        let draws = !self.recovery.blocks_rendering();
+        let deadline = draws.then(|| self.runtime.virtual_outputs_deadline());
+        if let Err(e) = (self.virtual_outputs_timer).set(deadline.flatten(), self.runtime.now()) {
+            tracing::error!(error = %e, "cannot arm the virtual outputs' timer");
             self.stop
                 .stop(Stop::Fatal(LaunchErrorKind::EventLoop(e).into()));
         }

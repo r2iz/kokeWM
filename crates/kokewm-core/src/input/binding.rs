@@ -250,6 +250,42 @@ pub(crate) enum Action {
     /// Wayfire's fisheye toggle (m4-plan E17): the lens goes on the output under the
     /// pointer, or comes off.
     ToggleFisheye,
+    /// What the switchable shares show (`app::screencast::switchable`; ADR-051).
+    Share(Shared),
+    /// Over to the first virtual output, or back to the monitors (`app::virtual_outputs`;
+    /// ADR-051).
+    Cross(Crossing),
+}
+
+impl Action {
+    /// Whether it may show more to those the screen is shared with: such an action is done by
+    /// the user's own keys alone (ADR-051).
+    pub(crate) fn widens_a_share(&self) -> bool {
+        matches!(
+            self,
+            Self::Share(Shared::FocusedWindow | Shared::FocusedOutput) | Self::Cross(_)
+        )
+    }
+}
+
+/// What a binding takes over to a virtual output, or back from one.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Crossing {
+    /// The window with the focus.
+    Window,
+    /// The pointer.
+    Pointer,
+}
+
+/// What a binding turns the switchable shares to.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Shared {
+    /// The window with the focus.
+    FocusedWindow,
+    /// Its output.
+    FocusedOutput,
+    /// Black.
+    Nothing,
 }
 
 /// A modifier a binding may hold.

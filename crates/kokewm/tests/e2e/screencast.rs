@@ -198,7 +198,8 @@ impl Backend {
         reply.body().deserialize().expect("a session")
     }
 
-    /// The ids `Introspect.GetWindows` publishes the windows by.
+    /// The ids `Introspect.GetWindows` publishes the windows by (without the switchable
+    /// share, which is listed as one: ADR-051).
     fn windows(&self) -> Vec<u64> {
         let reply = self
             .conn
@@ -212,7 +213,7 @@ impl Backend {
             .unwrap_or_else(|e| panic!("{INTROSPECT}.GetWindows: {e}"));
         let windows: std::collections::HashMap<u64, Props> =
             reply.body().deserialize().expect("the windows");
-        windows.into_keys().collect()
+        windows.into_keys().filter(|id| *id != u64::MAX).collect()
     }
 
     /// A match of `session`'s `Closed` signal, made before what closes it.
@@ -339,11 +340,11 @@ pub(crate) fn read_cast(
     } else {
         Accepts::Memfd
     };
-    read_cast_as(remote, config, node, size, (accepts, false), length)
+    read_cast_as(remote, config, node, size, (accepts, false), length, &[])
 }
 
 /// As [`read_cast`], a consumer of frames in the memory `accepts` says, asking for the
-/// cursor's metadata if `cursor`.
+/// cursor's metadata if `cursor`, and looking for `colors` in every pixel.
 pub(crate) fn read_cast_as(
     remote: PipeWireRemote,
     config: PathBuf,
@@ -351,7 +352,9 @@ pub(crate) fn read_cast_as(
     (width, height): (u32, u32),
     (accepts, cursor): (Accepts, bool),
     length: Duration,
+    colors: &[[u8; 3]],
 ) -> thread::JoinHandle<Read> {
+    let colors = colors.to_vec();
     thread::spawn(move || {
         let pipewire =
             PipeWire::connect(&remote, &ClientConfig::File(config)).expect("the reader's PipeWire");
@@ -362,6 +365,7 @@ pub(crate) fn read_cast_as(
         let offer = StreamOffer {
             width,
             height,
+            sizes: None,
             max_fps: 60,
             formats: vec![FormatOffer {
                 fourcc: XRGB8888,
@@ -372,6 +376,7 @@ pub(crate) fn read_cast_as(
         let dmabuf = accepts != Accepts::Memfd;
         let mut reader =
             Reader::new(&pipewire, "kokewm-e2e-reader", &offer, dmabuf).expect("a reader");
+        reader.look_for(&colors);
         let placed = poll(TIMEOUT, Duration::from_millis(1), || {
             pipewire.dispatch().expect("a dispatch");
             reader.node()
@@ -566,6 +571,7 @@ fn stream_cast(
             size,
             (accepts, cursor),
             length,
+            &[],
         )
         .join()
         .expect("the reader");
@@ -772,6 +778,8 @@ fn read_of(seqs: &[u64], stalls: Vec<Stall>) -> Read {
             sample: None,
             changed: None,
             uncovered: None,
+            colors: Vec::new(),
+            rewritten: false,
         })
         .collect();
     Read {

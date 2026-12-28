@@ -18,7 +18,7 @@ use super::census_keys::{
     PENDING_DMABUF_IMPORTS, POPUPS, SCANOUT_HOLDS, SCREENCAST_BUFFERS, SCREENCAST_CASTS,
     SESSION_HANDLES, SHELL_GAMMA_CONTROLS, SHELL_OUTPUT_CONFIGURATIONS, SHELL_OUTPUT_HEADS,
     SHELL_OUTPUT_MODES, SHELL_OUTPUT_POWERS, SHELL_TOPLEVEL_HANDLES, SHELL_WORKSPACE_HANDLES,
-    SHELL_WORKSPACE_MANAGERS, SURFACES, TOPLEVELS, TTY_OUTPUTS, VIRTUAL_POINTERS,
+    SHELL_WORKSPACE_MANAGERS, SURFACES, TOPLEVELS, TTY_OUTPUTS, VIRTUAL_OUTPUTS, VIRTUAL_POINTERS,
 };
 use super::census_keys::{EI_CONNECTIONS, INPUT_CAPTURES, REMOTE_DESKTOPS};
 use crate::backend::tty::color::ramp::GAMMA_BLOB;
@@ -98,7 +98,7 @@ const CLIENT_SCOPED: [CensusKey; 48] = [
 /// the compositor's own textures with the output's render state (the cursor's and the debug
 /// overlays' images) and scene (the cursor tile). The client buffers the outputs scan out are
 /// held by the outputs, until their CRTCs are turned off (ADR-028 決定 10).
-const OUTPUT_SCOPED: [CensusKey; 14] = [
+const OUTPUT_SCOPED: [CensusKey; 15] = [
     IMAGE_SCENE,
     IMAGE_EFFECT_CACHE,
     IMAGE_COMPOSITOR,
@@ -109,6 +109,7 @@ const OUTPUT_SCOPED: [CensusKey; 14] = [
     PROPERTY_BLOB,
     GAMMA_BLOB,
     TTY_OUTPUTS,
+    VIRTUAL_OUTPUTS,
     OUTPUT_GLOBALS,
     SCANOUT_HOLDS,
     MIRROR_IMAGES,

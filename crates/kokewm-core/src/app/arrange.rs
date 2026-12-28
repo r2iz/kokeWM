@@ -32,6 +32,8 @@
 //! for the frame inside the decoration's insets of the edges it tells: a change of edges that
 //! changes the insets keeps the frame the window was asked for.
 
+use std::collections::BTreeMap;
+
 use koke_geom::{GlobalLogical, Point, Rect, Size};
 use koke_policy::contract::AnimationTrigger;
 use koke_time::{Clock, MonoTime};
@@ -47,7 +49,7 @@ use super::transitions::TransitionTarget;
 use crate::input::OutputId;
 use crate::wm::groups::GroupId;
 use crate::wm::ops::{TiledEdges, WindowMode, WmOp};
-use crate::wm::{Arrival, ArrivalTicket, WindowId};
+use crate::wm::{Arrival, ArrivalTicket, Desk, WindowId};
 
 /// The window operations of one batch that wait for new sizes: the configures the windows
 /// are to commit first, and what applies then. Other code that changes a window's size and
@@ -59,9 +61,9 @@ use crate::wm::{Arrival, ArrivalTicket, WindowId};
 pub(crate) struct Batch {
     waiting: Vec<(WindowId, Serial)>,
     held: Vec<WmOp>,
-    /// Windows that go to the middle of an area (an output's usable part) at the sizes they
-    /// take: they go with the held operations.
-    centered: Vec<(WindowId, Rect<f64, GlobalLogical>)>,
+    /// Windows that go to the middle of an area (an output's usable part, on its desk) at the
+    /// sizes they take: they go with the held operations.
+    centered: Vec<(WindowId, Rect<f64, GlobalLogical>, Desk)>,
     /// Raises and lowers: they apply with the held operations, or at the end of the batch.
     stacking: Vec<WmOp>,
     /// What the policy is told once the batch's operations applied.
@@ -85,8 +87,8 @@ pub(crate) struct Batch {
 #[derive(Debug)]
 pub(super) enum Held {
     Op(WmOp),
-    /// The window goes to the middle of the area at the size it took then.
-    Centered(WindowId, Rect<f64, GlobalLogical>),
+    /// The window goes to the middle of the area, on the desk, at the size it took then.
+    Centered(WindowId, Rect<f64, GlobalLogical>, Desk),
     /// A drop's window is where the drop puts it (`wm::Windows::arrived`).
     Arrived(ArrivalTicket),
     /// A drop's window joins the group the drop brings it into ([`State::join_arrival`]), if
@@ -104,14 +106,25 @@ pub(super) enum Held {
 impl Held {
     /// Whether it places window `id`.
     pub(super) fn places(&self, id: WindowId) -> bool {
-        matches!(self, Self::Op(WmOp::Place(w, _)) if *w == id)
+        matches!(self, Self::Op(op) if op.places(id))
+    }
+
+    /// The desk it puts window `id` on, if it puts it anywhere.
+    fn desk_for(&self, id: WindowId) -> Option<Desk> {
+        match *self {
+            Self::Op(WmOp::PlaceOn(w, _, desk)) | Self::Centered(w, _, desk) if w == id => {
+                Some(desk)
+            }
+            _ => None,
+        }
     }
 
     /// What becomes of it once a newer place of window `id` takes the place of where it puts
     /// the window.
     fn superseded_for(self, id: WindowId) -> Superseded {
         match self {
-            Self::Op(WmOp::Place(w, _)) | Self::Centered(w, _) if w == id => Superseded::Goes,
+            Self::Op(op) if op.places(id) => Superseded::Goes,
+            Self::Centered(w, ..) if w == id => Superseded::Goes,
             Self::Arrived(ticket) | Self::Join(ticket, ..) if ticket.window() == id => {
                 Superseded::Follows(self)
             }
@@ -120,16 +133,16 @@ impl Held {
         }
     }
 
-    /// What it is once a place at `at` wins over where it puts window `id` once the window
-    /// took its new size: a place of the window goes to `at` at the size it holds, and a place
-    /// in the middle of an area goes; anything else stays as it is.
-    fn placed_over(self, id: WindowId, at: Point<f64, GlobalLogical>) -> Option<Self> {
+    /// What it is once a place at `at` on `desk` wins over where it puts window `id` once the
+    /// window took its new size: a place of the window goes to `at` at the size it holds, and a
+    /// place in the middle of an area goes; anything else stays as it is.
+    fn placed_over(self, id: WindowId, at: Point<f64, GlobalLogical>, desk: Desk) -> Option<Self> {
         match self {
-            Self::Op(WmOp::Place(w, rect)) if w == id => {
+            Self::Op(WmOp::Place(w, rect) | WmOp::PlaceOn(w, rect, _)) if w == id => {
                 let moved = Rect::new(at, rect.size()).unwrap_or(rect);
-                Some(Self::Op(WmOp::Place(w, moved)))
+                Some(Self::Op(WmOp::PlaceOn(w, moved, desk)))
             }
-            Self::Centered(w, _) if w == id => None,
+            Self::Centered(w, ..) if w == id => None,
             held => Some(held),
         }
     }
@@ -162,9 +175,8 @@ impl Batch {
     /// A newer place of window `id` at `to` takes the place of the batch's own: the batch no
     /// longer puts the window anywhere, and its drops' joins of the window go by `to`.
     fn superseded(&mut self, id: WindowId, to: Rect<f64, GlobalLogical>) {
-        self.held
-            .retain(|op| !matches!(op, WmOp::Place(w, _) if *w == id));
-        self.centered.retain(|&(w, _)| w != id);
+        self.held.retain(|op| !op.places(id));
+        self.centered.retain(|&(w, ..)| w != id);
         for (ticket, at) in &mut self.joins {
             if ticket.window() == id {
                 *at = Some(to);
@@ -248,6 +260,7 @@ impl State {
                 .partition(|effect| matches!(effect, Effect::Tiled(..)));
             for effect in tiles.into_iter().chain(rest) {
                 let focus = state.windows.focus();
+                let effect = state.placed_by_policy(effect, &batch);
                 state.batch_effect(effect, &mut batch);
                 state.tell_focus_change(focus);
             }
@@ -257,6 +270,94 @@ impl State {
         });
         self.tell_focus_change(focus);
         self.group_switches_applied(before);
+    }
+
+    /// `effect` of the policy's, a place with the desk its coordinates leave the window on
+    /// ([`Self::placed_by_coordinates`]).
+    fn placed_by_policy(&self, effect: Effect, batch: &Batch) -> Effect {
+        let Effect::Wm(WmOp::Place(id, rect)) = effect else {
+            return effect;
+        };
+        let (rect, desk) = self.placed_by_coordinates(rect, self.going_desk(id, batch));
+        Effect::Wm(WmOp::PlaceOn(id, rect, desk))
+    }
+
+    /// The desk window `id` goes to: where `batch`, else the batches that wait, put it last,
+    /// or the one it is on.
+    fn going_desk(&self, id: WindowId, batch: &Batch) -> Desk {
+        let own = batch.held.iter().rev().find_map(|op| match *op {
+            WmOp::PlaceOn(w, _, desk) if w == id => Some(desk),
+            _ => None,
+        });
+        let centered = || (batch.centered.iter().rev()).find(|&&(w, ..)| w == id);
+        own.or_else(|| centered().map(|&(.., desk)| desk))
+            .unwrap_or_else(|| self.desk_bound_for(id))
+    }
+
+    /// The desk window `id` goes to: where the batches that wait put it last, or the one it is
+    /// on.
+    pub(super) fn desk_bound_for(&self, id: WindowId) -> Desk {
+        (self.txns.held())
+            .filter_map(|held| held.desk_for(id))
+            .last()
+            .unwrap_or_else(|| self.windows.desk(id))
+    }
+
+    /// The virtual output of `desk` is gone, and the windows `were_on` it are on the monitors:
+    /// what the batches that wait hold for them there puts them where `to` says on the
+    /// monitors, or in the middle of the monitor they are on now; a window that was only on its
+    /// way there stays where it is.
+    pub(super) fn held_places_leave(
+        &mut self,
+        desk: Desk,
+        were_on: &[WindowId],
+        to: impl Fn(Rect<f64, GlobalLogical>) -> Rect<f64, GlobalLogical>,
+    ) {
+        let middle: BTreeMap<WindowId, Rect<f64, GlobalLogical>> = were_on
+            .iter()
+            .filter_map(|&id| Some((id, self.usable_area(self.output_of_window(id)?)?)))
+            .collect();
+        let mut went = Vec::new();
+        self.txns.rework(|held| match held {
+            Held::Op(WmOp::PlaceOn(id, rect, on)) if on == desk => {
+                were_on.contains(&id).then(|| {
+                    let rect = to(rect);
+                    went.push((id, rect));
+                    Held::Op(WmOp::PlaceOn(id, rect, Desk::Monitors))
+                })
+            }
+            Held::Centered(id, _, on) if on == desk => middle
+                .get(&id)
+                .map(|&area| Held::Centered(id, area, Desk::Monitors)),
+            held => Some(held),
+        });
+        for (id, rect) in went {
+            self.windows.redirect_going_back(id, rect);
+        }
+    }
+
+    /// The virtual output of `desk` moved: what the batches that wait hold for windows there puts
+    /// them where `to` says.
+    pub(super) fn held_places_follow(
+        &mut self,
+        desk: Desk,
+        to: impl Fn(Rect<f64, GlobalLogical>) -> Rect<f64, GlobalLogical>,
+    ) {
+        let mut went = Vec::new();
+        self.txns.rework(|held| {
+            Some(match held {
+                Held::Op(WmOp::PlaceOn(id, rect, on)) if on == desk => {
+                    let rect = to(rect);
+                    went.push((id, rect));
+                    Held::Op(WmOp::PlaceOn(id, rect, on))
+                }
+                Held::Centered(id, area, on) if on == desk => Held::Centered(id, to(area), on),
+                held => held,
+            })
+        });
+        for (id, rect) in went {
+            self.windows.redirect_going_back(id, rect);
+        }
     }
 
     /// Ends `batch`: what it holds applies once the windows it waits for have committed
@@ -296,7 +397,7 @@ impl State {
             .chain(
                 centered
                     .into_iter()
-                    .map(|(id, area)| Held::Centered(id, area)),
+                    .map(|(id, area, desk)| Held::Centered(id, area, desk)),
             )
             .chain(stacking.into_iter().map(Held::Op))
             .chain(joins)
@@ -341,7 +442,13 @@ impl State {
             WmOp::Raise(id) | WmOp::Lower(id) if self.windows.is_mapped(id) => {
                 batch.stacking.push(op);
             }
+            // On hold, it keeps the desk the window goes to now, whatever takes the window to
+            // another one before it applies.
             WmOp::Place(id, rect) => {
+                let desk = self.going_desk(id, batch);
+                self.batch_op(WmOp::PlaceOn(id, rect, desk), batch);
+            }
+            WmOp::PlaceOn(id, rect, _) => {
                 self.seed_crossfade(id);
                 self.supersede_places(id, rect, batch);
                 match self.resize_to(id, rect.size(), batch) {
@@ -403,10 +510,11 @@ impl State {
         self.set_mode_on(id, WindowMode::Maximized, Some(output), batch)
     }
 
-    /// [`Self::set_mode`], with a maximize filling `output` if given, else the window's own.
+    /// [`Self::set_mode`], with a maximize or fullscreen filling `output` if given, else the
+    /// window's own (or, fullscreen, the one its client or a taskbar asked for).
     /// Normal for a fullscreen window is the mode it leaves fullscreen to
     /// (`wm::Windows::after_fullscreen`).
-    fn set_mode_on(
+    pub(super) fn set_mode_on(
         &mut self,
         id: WindowId,
         mode: WindowMode,
@@ -427,6 +535,7 @@ impl State {
             self.forget_snapped(id);
         }
         self.retile(id, mode);
+        let mut desk = self.going_desk(id, batch);
         let place = match (mode, before) {
             (WindowMode::Fullscreen, _) => {
                 // For a maximize from fullscreen, and its end, to go back to the window's own
@@ -436,11 +545,17 @@ impl State {
                     state.states.unset(xdg_toplevel::State::Maximized);
                     state.states.set(xdg_toplevel::State::Fullscreen);
                 });
-                self.fullscreen_cover(id).map(Goes::To)
+                self.fullscreen_cover(id, output, desk)
+                    .map(|(output, cover)| {
+                        desk = self.outputs.desk_of(output);
+                        Goes::To(cover)
+                    })
             }
             (WindowMode::Maximized, _) => {
                 self.keep_restore(id);
-                let area = self.output_area_of(id, output);
+                let output = output.or_else(|| self.output_bound_for(id));
+                let area = output.and_then(|output| self.usable_area(output));
+                desk = output.map_or(desk, |output| self.outputs.desk_of(output));
                 toplevel.with_pending_state(|state| {
                     state.states.unset(xdg_toplevel::State::Fullscreen);
                     state.states.set(xdg_toplevel::State::Maximized);
@@ -450,7 +565,7 @@ impl State {
                 area.map(Goes::To)
             }
             (WindowMode::Normal, WindowMode::Maximized | WindowMode::Fullscreen) => {
-                let restore = self.windows.take_restore(id);
+                let restore = self.take_restore_on(id, desk);
                 let own = restore.filter(|r| !r.size().is_empty());
                 toplevel.with_pending_state(|state| {
                     state.states.unset(xdg_toplevel::State::Fullscreen);
@@ -461,9 +576,10 @@ impl State {
                 match (own, before) {
                     // A window that started fullscreen has no place of its own (the one it
                     // mapped at was chosen without its size).
-                    (None, WindowMode::Fullscreen) if !self.restores_under_pointer(id) => {
-                        self.output_area_of(id, None).map(Goes::Centered)
-                    }
+                    (None, WindowMode::Fullscreen) if !self.restores_under_pointer(id) => (self
+                        .output_bound_for(id))
+                    .and_then(|output| self.usable_area(output))
+                    .map(Goes::Centered),
                     _ => restore.map(Goes::To),
                 }
             }
@@ -502,11 +618,11 @@ impl State {
             (Some(goes), Some(serial)) => {
                 batch.wait(id, serial);
                 match goes {
-                    Goes::To(rect) => batch.hold(WmOp::Place(id, rect)),
-                    Goes::Centered(area) => batch.centered.push((id, area)),
+                    Goes::To(rect) => batch.hold(WmOp::PlaceOn(id, rect, desk)),
+                    Goes::Centered(area) => batch.centered.push((id, area, desk)),
                 }
             }
-            (Some(Goes::To(rect)), None) => self.apply_now(WmOp::Place(id, rect)),
+            (Some(Goes::To(rect)), None) => self.apply_now(WmOp::PlaceOn(id, rect, desk)),
             // Before the initial configure the window has no size to be centered at: it stays
             // where the policy put it.
             (Some(Goes::Centered(_)), None) | (None, _) => {}
@@ -527,18 +643,19 @@ impl State {
         }
     }
 
-    /// Snaps window `id` to `rect`, a part of an output's `usable` area, within `batch` (a
-    /// move's drop in a snap zone, `app::interactive`): at its own size mode, tiled at the
+    /// Snaps window `id` to `rect`, a part of the `usable` area of output `on`, within `batch`
+    /// (a move's drop in a snap zone, `app::interactive`): at its own size mode, tiled at the
     /// edges of the usable area it touches (xdg-shell's `tiled_*`), to go back to `restore`
     /// when it is moved again.
     pub(super) fn snap_to(
         &mut self,
         id: WindowId,
         rect: Rect<f64, GlobalLogical>,
-        usable: Rect<f64, GlobalLogical>,
+        (on, usable): (OutputId, Rect<f64, GlobalLogical>),
         restore: Rect<f64, GlobalLogical>,
         batch: &mut Batch,
     ) {
+        let desk = self.outputs.desk_of(on);
         let Some(toplevel) = self
             .windows
             .get(id)
@@ -556,7 +673,7 @@ impl State {
         };
         self.windows.set_snapped(id, Some(edges));
         self.retile(id, WindowMode::Normal);
-        self.batch_op(WmOp::Place(id, rect), batch);
+        self.batch_op(WmOp::PlaceOn(id, rect, desk), batch);
         if toplevel.is_initial_configure_sent() {
             // The tiles go out even when the size stays.
             let _sent = toplevel.send_pending_configure();
@@ -575,7 +692,8 @@ impl State {
         };
         self.windows.set_snapped(id, None);
         self.retile(id, WindowMode::Normal);
-        let restore = self.windows.take_restore(id);
+        let desk = self.going_desk(id, batch);
+        let restore = self.take_restore_on(id, desk);
         let size = restore
             .map(|r| r.size())
             .filter(|size| !size.is_empty())
@@ -588,7 +706,7 @@ impl State {
         if let Some(to) = restore {
             self.supersede_places(id, to, batch);
         }
-        match (restore.map(|r| WmOp::Place(id, r)), serial) {
+        match (restore.map(|r| WmOp::PlaceOn(id, r, desk)), serial) {
             (Some(place), Some(serial)) => {
                 batch.wait(id, serial);
                 batch.hold(place);
@@ -596,6 +714,18 @@ impl State {
             (Some(place), None) => self.apply_now(place),
             (None, _) => {}
         }
+    }
+
+    /// Takes where window `id` goes back to from its mode or snap
+    /// (`wm::Windows::take_restore`), to go there on `desk`: inside the desk's nearest output if
+    /// none of them reaches it, as the window came from another desk.
+    fn take_restore_on(&mut self, id: WindowId, desk: Desk) -> Option<Rect<f64, GlobalLogical>> {
+        let restore = self.windows.take_restore(id)?;
+        let reached = self.within_reach(desk, restore);
+        if reached != restore {
+            self.windows.redirect_going_back(id, reached);
+        }
+        Some(reached)
     }
 
     /// Window `id` is placed or sized by other means than its snap (the policy's command, a
@@ -785,9 +915,13 @@ impl State {
     /// focus, then tells.
     pub(super) fn reassign(&mut self, ops: Vec<WmOp>) {
         for op in ops {
-            if let WmOp::Place(id, rect) = op {
+            if let Some((id, rect)) = op.placed() {
                 let at = rect.origin();
-                self.txns.rework(|held| held.placed_over(id, at));
+                let desk = match op {
+                    WmOp::PlaceOn(.., desk) => desk,
+                    _ => self.windows.desk(id),
+                };
+                self.txns.rework(|held| held.placed_over(id, at, desk));
                 self.windows.move_going_back(id, at);
                 self.place_without_crossfade(id);
             }
@@ -805,7 +939,7 @@ impl State {
         match self.windows.mode(id)? {
             WindowMode::Maximized => self
                 .held_place(id)
-                .or_else(|| self.output_area_of(id, None)),
+                .or_else(|| self.usable_area(self.output_bound_for(id)?)),
             WindowMode::Normal if self.windows.is_snapped(id) => {
                 self.held_place(id).or_else(|| self.windows.rect(id))
             }
@@ -818,9 +952,10 @@ impl State {
     pub(super) fn held_place(&self, id: WindowId) -> Option<Rect<f64, GlobalLogical>> {
         (self.txns.held())
             .filter_map(|held| match held {
-                Held::Op(WmOp::Place(w, rect)) if *w == id => Some(*rect),
+                Held::Op(op) => op.placed(),
                 _ => None,
             })
+            .filter_map(|(w, rect)| (w == id).then_some(rect))
             .last()
     }
 
@@ -878,7 +1013,7 @@ impl State {
     /// request brings it somewhere, the one it goes to.
     pub(super) fn output_bound_for(&self, id: WindowId) -> Option<OutputId> {
         (self.requested_frame(id))
-            .and_then(|frame| self.windows.output_at(frame))
+            .and_then(|frame| self.windows.output_at(self.desk_bound_for(id), frame))
             .or_else(|| self.output_of_window(id))
     }
 
@@ -903,8 +1038,10 @@ impl State {
     /// started maximized or fullscreen has none of its own until it commits one.
     pub(super) fn awaits_own_size(&self, id: WindowId) -> bool {
         self.txns.held().any(|held| match held {
-            Held::Op(WmOp::Place(w, rect)) => *w == id && rect.size().is_empty(),
-            Held::Centered(w, _) => *w == id,
+            Held::Op(op) => op
+                .placed()
+                .is_some_and(|(w, rect)| w == id && rect.size().is_empty()),
+            Held::Centered(w, ..) => *w == id,
             _ => false,
         })
     }
@@ -1019,8 +1156,8 @@ impl State {
                     self.apply_now(op);
                     applied = true;
                 }
-                Held::Centered(id, area) => {
-                    self.center_in(id, area);
+                Held::Centered(id, area, desk) => {
+                    self.center_in(id, area, desk);
                     applied = true;
                 }
                 Held::Arrived(ticket) => {
@@ -1085,7 +1222,7 @@ impl State {
             _ => None,
         };
         let output_before = match op {
-            WmOp::Place(id, _) => self.windows.output_of(id),
+            WmOp::Place(id, _) | WmOp::PlaceOn(id, ..) => self.windows.output_of(id),
             _ => None,
         };
         if let Err(e) = self.windows.apply(op) {
@@ -1095,14 +1232,14 @@ impl State {
         for parent in held {
             self.windows.focus_passes_over(parent);
         }
-        if let WmOp::Place(id, _) = op {
+        if let Some((id, _)) = op.placed() {
             self.placed_elsewhere(id);
             if self.windows.output_of(id) != output_before {
                 self.fx.detach_slide(id, self.clock.now());
             }
         }
         match op {
-            WmOp::Place(id, rect) => {
+            WmOp::Place(id, rect) | WmOp::PlaceOn(id, rect, _) => {
                 self.crossfade_placed(id, rect);
                 self.reconstrain_popups(id);
                 self.show_on_outputs(id);
@@ -1155,11 +1292,12 @@ impl State {
         let Some(arrival) = self.windows.arrival(ticket) else {
             return false;
         };
+        let desk = self.windows.desk(id);
         let lands_on = || {
             let record = self.windows.get(id)?;
             let size = self.frame_size(record.window());
-            self.windows
-                .output_at(Rect::new(self.windows.position(id)?, size).ok()?)
+            let rect = Rect::new(self.windows.position(id)?, size).ok()?;
+            self.windows.output_at(desk, rect)
         };
         let mut sent = false;
         let group = match arrival {
@@ -1168,7 +1306,7 @@ impl State {
                 group,
                 from,
             } => {
-                let goes = to.is_none_or(|to| self.windows.output_at(to) == Some(output));
+                let goes = to.is_none_or(|to| self.windows.output_at(desk, to) == Some(output));
                 if goes && lands_on() == Some(output) {
                     self.join_sent_group(id, output, group, from);
                     sent = true;
@@ -1183,7 +1321,7 @@ impl State {
                 None
             }
             Arrival::On { output, group } => to
-                .is_none_or(|to| self.windows.output_at(to) == Some(output))
+                .is_none_or(|to| self.windows.output_at(desk, to) == Some(output))
                 .then_some(group),
             Arrival::Landing { from } | Arrival::Placed { from } => lands_on()
                 .filter(|&on| Some(on) != from)
@@ -1220,9 +1358,9 @@ impl State {
         }
     }
 
-    /// Places window `id` in the middle of `area` at the size its frame has now (its top
-    /// left corner in `area` if it is larger).
-    fn center_in(&mut self, id: WindowId, area: Rect<f64, GlobalLogical>) {
+    /// Places window `id` in the middle of `area`, on `desk`, at the size its frame has now (its
+    /// top left corner in `area` if it is larger).
+    fn center_in(&mut self, id: WindowId, area: Rect<f64, GlobalLogical>, desk: Desk) {
         let Some(size) = self.windows.get(id).map(|r| self.frame_size(r.window())) else {
             return;
         };
@@ -1232,7 +1370,7 @@ impl State {
             middle(area.top(), area.height(), size.h()),
         );
         if let Ok(rect) = Rect::new(at, size) {
-            self.apply_now(WmOp::Place(id, rect));
+            self.apply_now(WmOp::PlaceOn(id, rect, desk));
         }
     }
 
@@ -1270,13 +1408,8 @@ impl State {
         }
     }
 
-    /// The usable part of `output`, else of window `id`'s output.
-    fn output_area_of(
-        &self,
-        id: WindowId,
-        output: Option<OutputId>,
-    ) -> Option<Rect<f64, GlobalLogical>> {
-        let output = output.or_else(|| self.output_bound_for(id))?;
+    /// The usable part of `output`.
+    fn usable_area(&self, output: OutputId) -> Option<Rect<f64, GlobalLogical>> {
         Some(self.outputs.get(output)?.usable.to_f64())
     }
 }

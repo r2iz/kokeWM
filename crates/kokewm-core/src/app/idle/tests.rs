@@ -261,6 +261,33 @@ fn inhibitors_on_invisible_surfaces_do_not_count() {
     }
 }
 
+/// Nobody here sees what is on a virtual output (ADR-051): an inhibitor there holds nothing
+/// back, and one on a monitor does all the same.
+#[test]
+fn an_inhibitor_on_a_virtual_output_does_not_count() {
+    let (mut fixture, mut client, toplevel, id) = with_window();
+    let mode = crate::app::virtual_outputs::mode(1280, 720, 60).expect("a mode");
+    (fixture.state_mut().want_virtual_output(mode)).expect("room");
+    fixture.follow_virtual_outputs();
+    let (notification, clock) = notified(&mut fixture, &mut client, false);
+    client
+        .inhibit_idle(ClientSurface::Toplevel(toplevel))
+        .expect("an inhibitor");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    clock.advance(Duration::from_secs(3600));
+    follow(&mut fixture, &mut client, &clock);
+    assert!(client.idle_events(notification).is_empty(), "on a monitor");
+
+    let state = fixture.state_mut();
+    state
+        .send_window(id, None, Some("VIRTUAL-1"))
+        .expect("sent");
+    let due = follow(&mut fixture, &mut client, &clock).expect("counting");
+    clock.set(due);
+    follow(&mut fixture, &mut client, &clock);
+    assert_eq!(client.idle_events(notification), [IdleEvent::Idled]);
+}
+
 /// While the session is locked, the lock surfaces show: an inhibitor on one counts.
 #[test]
 fn an_inhibitor_on_a_lock_surface_counts_while_locked() {

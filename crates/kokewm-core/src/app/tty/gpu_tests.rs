@@ -123,6 +123,7 @@ mod split_cost;
 mod starts;
 mod state_tables;
 mod timing;
+mod virtual_monitors;
 mod vrr;
 mod vrr_pacing;
 mod wake;

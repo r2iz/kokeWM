@@ -1,0 +1,494 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What a virtual output shows (ADR-051), without a renderer: only the windows that were put
+//! on it, whatever else their size, a wait for a monitor or a size not yet taken brings over
+//! its place; and a monitor shows none of them.
+
+use std::time::Duration;
+
+use koke_geom::{GlobalLogical, OutputFrame, Point, Rect, Scale120, Size, Transform};
+use koke_time::Clock as _;
+
+use super::desk_tests::{NAME, area, come, go, holds, rect_of, send, window_at};
+use crate::app::focus::{FocusTarget, Hit};
+use crate::app::policy::bridge::{Effect, policy_window};
+use crate::input::{InputEvent, OutputId};
+use crate::output::configure::HeadId;
+use crate::testkit::client::{ClientToplevel, ShmContents, TestClient};
+use crate::testkit::fixture::Fixture;
+use crate::testkit::input_codes::BTN_LEFT;
+use crate::wm::interactive::Interaction;
+use crate::wm::ops::{WindowMode, WmOp};
+use crate::wm::{Desk, WindowId};
+
+/// A client with a window at (`x`, `y`) that it can draw again.
+fn drawn_window(fixture: &mut Fixture, x: f64, y: f64) -> (TestClient, ClientToplevel, WindowId) {
+    let mut client = fixture.connect().expect("a client");
+    let toplevel = fixture.map_toplevel(&mut client).expect("a toplevel");
+    let id = fixture.state().windows().focus().expect("a window");
+    let rect = Rect::new(Point::new(x, y), rect_of(fixture, id).size()).expect("a rect");
+    let place = Effect::Wm(WmOp::Place(id, rect));
+    fixture.state_mut().apply_effect(place);
+    (client, toplevel, id)
+}
+
+/// The client gives its window `width` x `height` pixels, as it likes.
+fn grow(fixture: &mut Fixture, of: (&mut TestClient, ClientToplevel), width: i32, height: i32) {
+    let (client, toplevel) = of;
+    let contents = ShmContents::Sparse {
+        width,
+        height,
+        stride: width * 4,
+    };
+    client.attach_shm(toplevel, contents).expect("a buffer");
+    fixture.roundtrip(client).expect("a roundtrip");
+}
+
+/// The client binds the outputs it hears of: one round trip to hear, one for it to be done.
+fn bind_outputs(fixture: &mut Fixture, client: &mut TestClient) {
+    fixture.roundtrip(client).expect("the outputs");
+    fixture.roundtrip(client).expect("bound");
+}
+
+/// The client takes the size it was asked for last, or one of its own if it may choose.
+fn take_size(fixture: &mut Fixture, client: &mut TestClient, toplevel: ClientToplevel) {
+    fixture.roundtrip(client).expect("a roundtrip");
+    let asked = client.last_configure(toplevel).expect("a configure");
+    let (width, height) = match asked.size {
+        (0, 0) => (300, 200),
+        size => size,
+    };
+    let contents = ShmContents::Sparse {
+        width,
+        height,
+        stride: width * 4,
+    };
+    client
+        .ack_configure_and_attach_shm(toplevel, contents)
+        .expect("a buffer");
+    fixture.roundtrip(client).expect("a roundtrip");
+}
+
+/// The windows the next frame of output `on` draws.
+fn drawn_on(fixture: &mut Fixture, on: OutputId) -> Vec<WindowId> {
+    let scene = fixture.state_mut().scene_for(on);
+    let windows = fixture.state().windows();
+    let id_of = |window| {
+        let found = windows.iter().find(|(_, record)| record.window() == window);
+        found.map(|(id, _)| id).expect("a window there is")
+    };
+    scene.windows.iter().map(|w| id_of(&w.window)).collect()
+}
+
+/// The window a click at `at` goes to.
+fn hit_at(fixture: &Fixture, at: Point<f64, GlobalLogical>) -> Option<WindowId> {
+    match fixture.state().hit(at)? {
+        Hit::Surface {
+            target: FocusTarget::Window(id),
+            ..
+        }
+        | Hit::Decoration(id, _) => Some(id),
+        _ => None,
+    }
+}
+
+/// Window `id` is on output `on` alone: it is drawn there and nowhere else, a click where it
+/// overlaps any other goes past it, and it counts as on no other.
+#[track_caller]
+fn assert_only_on(fixture: &mut Fixture, id: WindowId, on: Option<OutputId>) {
+    let rect = rect_of(fixture, id);
+    let outputs: Vec<OutputId> = fixture.state().outputs.iter().map(|(id, _)| id).collect();
+    for output in outputs {
+        let here = on == Some(output);
+        let drawn = drawn_on(fixture, output).contains(&id);
+        assert_eq!(drawn, here, "drawn on {output:?}, {rect:?}");
+        let there = area(fixture, output);
+        if !here && let Some(shared) = rect.intersection(&there) {
+            let middle = Point::new(
+                shared.left() + shared.width() / 2.0,
+                shared.top() + shared.height() / 2.0,
+            );
+            assert_ne!(hit_at(fixture, middle), Some(id), "hit on {output:?}");
+        }
+    }
+    let state = fixture.state();
+    assert_eq!(state.windows().output_of(id), on, "the output it is on");
+    let told = state.window_outputs(id);
+    assert_eq!(told.primary, on, "the output that paces it");
+    assert!(
+        told.drawn_on.iter().all(|output| Some(*output) == on),
+        "its surfaces are on {:?}",
+        told.drawn_on
+    );
+}
+
+/// With no monitor to go back to, the windows of a virtual output that ends wait for one: the
+/// next virtual output, which lies in the same place, shows none of them.
+#[test]
+fn a_window_that_waits_for_a_monitor_is_on_no_later_virtual_output() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let (_app, window) = window_at(&mut fixture, 100.0, 100.0);
+    let monitor = fixture.output_id();
+    let frame = fixture.state().output_frame(monitor).expect("a frame");
+    let (first, made) = come(&mut fixture);
+    send(&mut fixture, window);
+    let shared = area(&fixture, made);
+    assert_only_on(&mut fixture, window, Some(made));
+
+    assert!(fixture.state_mut().remove_output(monitor));
+    fixture.follow_virtual_outputs();
+    assert_only_on(&mut fixture, window, Some(made));
+    go(&mut fixture, first);
+    let (_, next) = come(&mut fixture);
+    assert_eq!(area(&fixture, next), shared, "it lies where the first did");
+    assert_only_on(&mut fixture, window, None);
+
+    let back = fixture.plug_output("fixture-2", frame, HeadId(7));
+    assert_only_on(&mut fixture, window, Some(back));
+    let rect = rect_of(&fixture, window);
+    assert!(holds(area(&fixture, back), rect), "{rect:?}");
+}
+
+/// A window of a monitor that is as wide as the way to a virtual output shows nothing there.
+#[test]
+fn a_window_that_reaches_over_a_virtual_output_is_not_on_it() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let (mut app, toplevel, window) = drawn_window(&mut fixture, 100.0, 100.0);
+    let monitor = fixture.output_id();
+    let (_, made) = come(&mut fixture);
+
+    grow(&mut fixture, (&mut app, toplevel), 7680, 300);
+
+    let there = area(&fixture, made);
+    assert!(rect_of(&fixture, window).intersects(&there), "{there:?}");
+    assert_only_on(&mut fixture, window, Some(monitor));
+    let entered = app.entered_output_names(toplevel);
+    assert_eq!(entered, ["fixture-1"]);
+
+    send(&mut fixture, window);
+    assert_only_on(&mut fixture, window, Some(made));
+    fixture
+        .state_mut()
+        .send_window(window, None, Some("fixture-1"))
+        .expect("sent back");
+    assert_only_on(&mut fixture, window, Some(monitor));
+}
+
+/// Nor does a window of a virtual output show on a monitor it reaches, nor on another virtual
+/// output.
+#[test]
+fn a_window_of_a_virtual_output_is_on_no_monitor() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let (mut app, toplevel, window) = drawn_window(&mut fixture, 100.0, 100.0);
+    let (_, made) = come(&mut fixture);
+    send(&mut fixture, window);
+    let (_, other) = come(&mut fixture);
+    let apart = area(&fixture, other).left() - area(&fixture, made).left();
+    grow(&mut fixture, (&mut app, toplevel), apart as i32 + 200, 300);
+    assert!(rect_of(&fixture, window).intersects(&area(&fixture, other)));
+    assert_only_on(&mut fixture, window, Some(made));
+
+    let back = Rect::new(Point::new(300.0, 100.0), rect_of(&fixture, window).size());
+    let place = WmOp::PlaceOn(window, back.expect("a rect"), Desk::Virtual(made));
+    fixture.state_mut().apply_effect(Effect::Wm(place));
+    let monitor = area(&fixture, fixture.output_id());
+    assert!(rect_of(&fixture, window).intersects(&monitor));
+    assert_only_on(&mut fixture, window, Some(made));
+}
+
+/// A dialog of a window goes where it is, and is drawn nowhere else.
+#[test]
+fn a_dialog_is_on_the_output_of_its_window() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let (mut app, toplevel, window) = drawn_window(&mut fixture, 100.0, 100.0);
+    let (_, made) = come(&mut fixture);
+    send(&mut fixture, window);
+
+    let dialog = app.create_toplevel_without_commit().expect("a toplevel");
+    app.set_parent(dialog, toplevel).expect("a parent");
+    app.commit(dialog).expect("a commit");
+    fixture.roundtrip(&mut app).expect("a roundtrip");
+    app.ack_configure_and_attach(dialog).expect("a buffer");
+    fixture.roundtrip(&mut app).expect("a roundtrip");
+
+    let windows = fixture.state().windows();
+    let dialog = windows.iter().map(|(id, _)| id).find(|id| *id != window);
+    assert_only_on(&mut fixture, dialog.expect("a dialog"), Some(made));
+}
+
+/// The dialog of a window that was put there with it has no size yet: it shows where its window
+/// is by then, whether the user sent that back or the share ended.
+#[test]
+fn a_dialog_that_is_yet_to_show_leaves_with_its_window() {
+    for ends in [false, true] {
+        let mut fixture = Fixture::new().expect("a fixture");
+        let (mut app, toplevel, window) = drawn_window(&mut fixture, 100.0, 100.0);
+        let monitor = fixture.output_id();
+        let (of, made) = come(&mut fixture);
+        bind_outputs(&mut fixture, &mut app);
+        send(&mut fixture, window);
+        let dialog = app.create_toplevel_without_commit().expect("a toplevel");
+        app.set_parent(dialog, toplevel).expect("a parent");
+        app.commit(dialog).expect("a commit");
+        fixture.roundtrip(&mut app).expect("a roundtrip");
+        let windows = fixture.state().windows();
+        let new = windows.iter().map(|(id, _)| id).find(|id| *id != window);
+        let new = new.expect("a dialog");
+        assert_eq!(windows.desk(new), Desk::Virtual(made), "placed there");
+
+        if ends {
+            go(&mut fixture, of);
+        } else {
+            let state = fixture.state_mut();
+            let back = state.send_window(window, None, Some("fixture-1"));
+            back.expect("sent back");
+        }
+        app.ack_configure_and_attach(dialog).expect("a buffer");
+        fixture.roundtrip(&mut app).expect("a roundtrip");
+
+        assert_only_on(&mut fixture, new, Some(monitor));
+        let rect = rect_of(&fixture, new);
+        assert!(holds(area(&fixture, monitor), rect), "{ends}: {rect:?}");
+    }
+}
+
+/// A client cannot put its own window on a virtual output, by naming it for its fullscreen; the
+/// user's send of a fullscreen window does.
+#[test]
+fn a_client_does_not_take_its_window_to_a_virtual_output() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let (mut app, toplevel, window) = drawn_window(&mut fixture, 100.0, 100.0);
+    let monitor = fixture.output_id();
+    let (_, made) = come(&mut fixture);
+    bind_outputs(&mut fixture, &mut app);
+    fixture.roundtrip(&mut app).expect("its name");
+
+    app.set_fullscreen_on(toplevel, NAME).expect("a request");
+    take_size(&mut fixture, &mut app, toplevel);
+    let windows = fixture.state().windows();
+    assert_eq!(windows.mode(window), Some(WindowMode::Fullscreen));
+    assert_only_on(&mut fixture, window, Some(monitor));
+
+    send(&mut fixture, window);
+    take_size(&mut fixture, &mut app, toplevel);
+    assert_only_on(&mut fixture, window, Some(made));
+    assert_eq!(rect_of(&fixture, window), area(&fixture, made));
+}
+
+/// A window whose client has yet to take a size is where it goes to all the same once the
+/// share ends, however late the client answers.
+#[test]
+fn a_size_taken_late_brings_no_window_back_to_an_output_that_went() {
+    for answers in [true, false] {
+        let mut fixture = Fixture::new().expect("a fixture");
+        let (mut app, toplevel, window) = drawn_window(&mut fixture, 100.0, 100.0);
+        let monitor = fixture.output_id();
+        let (of, _) = come(&mut fixture);
+        bind_outputs(&mut fixture, &mut app);
+        send(&mut fixture, window);
+        let state = fixture.state_mut();
+        state.resize_window(window, (400.0, 300.0)).expect("asked");
+        go(&mut fixture, of);
+        assert_only_on(&mut fixture, window, Some(monitor));
+
+        settle(&mut fixture, answers.then_some((&mut app, toplevel)));
+
+        assert_only_on(&mut fixture, window, Some(monitor));
+        let rect = rect_of(&fixture, window);
+        assert!(holds(area(&fixture, monitor), rect), "{answers}: {rect:?}");
+        assert_eq!(rect.width() == 400.0, answers, "{rect:?}");
+    }
+}
+
+/// Nor does going back to a place it never had a size at: it started maximized.
+#[test]
+fn a_window_without_a_size_of_its_own_comes_back_from_an_output_that_went() {
+    for answers in [true, false] {
+        let mut fixture = Fixture::new().expect("a fixture");
+        let (mut app, toplevel, window) = drawn_window(&mut fixture, 100.0, 100.0);
+        let monitor = fixture.output_id();
+        let (of, made) = come(&mut fixture);
+        bind_outputs(&mut fixture, &mut app);
+        send(&mut fixture, window);
+        let set = |fixture: &mut Fixture, mode| {
+            let op = Effect::Wm(WmOp::SetMode(window, mode));
+            fixture.state_mut().apply_effect(op);
+        };
+        set(&mut fixture, WindowMode::Maximized);
+        take_size(&mut fixture, &mut app, toplevel);
+        let corner = area(&fixture, made).origin();
+        let nothing = Size::new(0.0, 0.0).expect("no size");
+        let place = Rect::new(Point::new(corner.x() + 60.0, corner.y() + 40.0), nothing);
+        let windows = &mut fixture.state_mut().windows;
+        windows.forget_restore(window);
+        windows.remember_restore(window, place.expect("a rect"));
+        set(&mut fixture, WindowMode::Normal);
+        go(&mut fixture, of);
+
+        settle(&mut fixture, answers.then_some((&mut app, toplevel)));
+
+        assert_only_on(&mut fixture, window, Some(monitor));
+        let at = rect_of(&fixture, window).origin();
+        let there = area(&fixture, monitor);
+        assert!(there.contains_point(at), "{answers}: {at:?}");
+    }
+}
+
+/// A size the client has yet to take waits where the virtual output goes: a monitor that comes
+/// moves it on.
+#[test]
+fn a_size_taken_late_is_where_the_virtual_output_went() {
+    for answers in [true, false] {
+        let mut fixture = Fixture::new().expect("a fixture");
+        let (mut app, toplevel, window) = drawn_window(&mut fixture, 100.0, 100.0);
+        let (_, made) = come(&mut fixture);
+        bind_outputs(&mut fixture, &mut app);
+        send(&mut fixture, window);
+        let before = (area(&fixture, made), rect_of(&fixture, window));
+        let state = fixture.state_mut();
+        state.resize_window(window, (400.0, 300.0)).expect("asked");
+        let monitor = area(&fixture, fixture.output_id());
+        let beside = Point::new(monitor.right() as i32, 0);
+        let mode = Size::new(3840, 2160).expect("a size");
+        let frame = OutputFrame::new(beside, mode, Scale120::ONE, Transform::Normal);
+        fixture.plug_output("fixture-2", frame.expect("a frame"), HeadId(7));
+        fixture.follow_virtual_outputs();
+        let there = area(&fixture, made);
+        let moved = there.left() - before.0.left();
+        assert!(moved >= before.0.width(), "{there:?}");
+
+        settle(&mut fixture, answers.then_some((&mut app, toplevel)));
+
+        assert_only_on(&mut fixture, window, Some(made));
+        let rect = rect_of(&fixture, window);
+        assert_eq!(rect.left(), before.1.left() + moved, "{answers}");
+        assert_eq!(rect.width() == 400.0, answers, "{rect:?}");
+    }
+}
+
+/// Nor does a send to it, or a maximize on it, that the client has yet to take.
+#[test]
+fn a_send_taken_late_brings_no_window_to_an_output_that_went() {
+    for answers in [true, false] {
+        for first in [WindowMode::Maximized, WindowMode::Fullscreen] {
+            let mut fixture = Fixture::new().expect("a fixture");
+            let (mut app, toplevel, window) = drawn_window(&mut fixture, 100.0, 100.0);
+            let monitor = fixture.output_id();
+            fixture
+                .state_mut()
+                .apply_effect(Effect::Wm(WmOp::SetMode(window, first)));
+            take_size(&mut fixture, &mut app, toplevel);
+            let covers = rect_of(&fixture, window);
+            let (of, _) = come(&mut fixture);
+            bind_outputs(&mut fixture, &mut app);
+            send(&mut fixture, window);
+            go(&mut fixture, of);
+
+            settle(&mut fixture, answers.then_some((&mut app, toplevel)));
+
+            assert_only_on(&mut fixture, window, Some(monitor));
+            let rect = rect_of(&fixture, window);
+            assert_eq!(rect.origin(), covers.origin(), "{answers}, {first:?}");
+        }
+    }
+}
+
+/// The client answers, or else the time a batch waits for it passes.
+fn settle(fixture: &mut Fixture, answers: Option<(&mut TestClient, ClientToplevel)>) {
+    if let Some((client, toplevel)) = answers {
+        take_size(fixture, client, toplevel);
+        return;
+    }
+    let state = fixture.state_mut();
+    let later = state.clock.now().checked_add(Duration::from_secs(1));
+    state.apply_due_batches(later.expect("a time"));
+}
+
+/// The place a maximized window goes back to is on the output it is on, wherever it was
+/// maximized.
+#[test]
+fn a_window_brought_back_does_not_go_back_to_the_virtual_output() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let (mut app, toplevel, window) = drawn_window(&mut fixture, 100.0, 100.0);
+    let monitor = fixture.output_id();
+    let (_, made) = come(&mut fixture);
+    send(&mut fixture, window);
+    let place = rect_of(&fixture, window);
+    // As a drag from there to a monitor's edge remembers it.
+    let state = fixture.state_mut();
+    state.windows.remember_restore(window, place);
+    state
+        .send_window(window, None, Some("fixture-1"))
+        .expect("back");
+    let mode = |fixture: &mut Fixture, mode| {
+        let op = Effect::Wm(WmOp::SetMode(window, mode));
+        fixture.state_mut().apply_effect(op);
+    };
+    mode(&mut fixture, WindowMode::Maximized);
+    take_size(&mut fixture, &mut app, toplevel);
+    fixture.state_mut().windows.forget_restore(window);
+    fixture.state_mut().windows.remember_restore(window, place);
+    mode(&mut fixture, WindowMode::Normal);
+    take_size(&mut fixture, &mut app, toplevel);
+
+    assert_ne!(fixture.state().windows().output_of(window), Some(made));
+    assert_only_on(&mut fixture, window, Some(monitor));
+    let rect = rect_of(&fixture, window);
+    assert!(holds(area(&fixture, monitor), rect), "{rect:?}");
+}
+
+/// The user drags a window where the pointer is, from a virtual output and onto one.
+#[test]
+fn a_drag_takes_a_window_with_the_pointer() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let (mut app, toplevel, window) = drawn_window(&mut fixture, 100.0, 100.0);
+    grow(&mut fixture, (&mut app, toplevel), 400, 300);
+    let monitor = fixture.output_id();
+    let (_, made) = come(&mut fixture);
+    let point_at = |fixture: &mut Fixture, output, x, y| {
+        fixture.inject(InputEvent::PointerMotionAbsolute {
+            output,
+            at: Point::new(x, y),
+            time_us: 1,
+        });
+    };
+    point_at(&mut fixture, monitor, 400.0, 350.0);
+    fixture.button(BTN_LEFT, true);
+    let moving = Interaction::Move;
+    let state = fixture.state_mut();
+    assert!(state.begin_interactive(window, moving, BTN_LEFT));
+    // Its corner is past the edge of the output the pointer is on.
+    point_at(&mut fixture, made, 20.0, 20.0);
+    assert_only_on(&mut fixture, window, Some(made));
+    point_at(&mut fixture, monitor, 20.0, 20.0);
+    assert_only_on(&mut fixture, window, Some(monitor));
+    fixture.button(BTN_LEFT, false);
+    assert_only_on(&mut fixture, window, Some(monitor));
+}
+
+/// Without a lit monitor a window the policy places does not go to the shared output instead.
+#[test]
+fn a_place_on_a_dark_monitor_stays_there() {
+    use koke_policy::contract::{self, Command};
+    use koke_policy::session::PROTOCOL_VERSION;
+
+    let mut fixture = Fixture::new().expect("a fixture");
+    let (_app, window) = window_at(&mut fixture, 100.0, 100.0);
+    let monitor = fixture.output_id();
+    let (_, _made) = come(&mut fixture);
+    let state = fixture.state_mut();
+    assert!(state.outputs.set_powered(monitor, false));
+    let place = Command::Place {
+        id: policy_window(window),
+        rect: contract::Rect {
+            x: 50.0,
+            y: 60.0,
+            width: 64.0,
+            height: 48.0,
+        },
+        transition: None,
+    };
+    state.apply_commands(vec![place], PROTOCOL_VERSION);
+
+    assert_eq!(rect_of(&fixture, window).origin(), Point::new(50.0, 60.0));
+    assert_only_on(&mut fixture, window, Some(monitor));
+}

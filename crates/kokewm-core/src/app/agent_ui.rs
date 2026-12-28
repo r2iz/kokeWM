@@ -32,7 +32,7 @@ use super::State;
 use super::agent::{Cue, Decision, Panel, Scope};
 use crate::elements::scanout::{ScanoutItem, ScanoutShapeElement};
 use crate::input::OutputId;
-use crate::wm::WindowId;
+use crate::wm::{Desk, WindowId};
 use layout::Layout;
 use motion::{ButtonMotions, ButtonPaints};
 use rich::Rich;
@@ -668,7 +668,8 @@ impl State {
         !self.session_locked() && self.agent_ui.moves(id, t)
     }
 
-    /// The controls of output `id` for its frame shown at `target`.
+    /// The controls of output `id` for its frame shown at `target`; none on a virtual output,
+    /// where neither the user nor who the output is shared with would see them.
     pub(super) fn agent_panels_at(
         &mut self,
         id: OutputId,
@@ -681,7 +682,7 @@ impl State {
             self.agent_ui.clear();
             return Vec::new();
         }
-        let Some(frame) = self.output_frame(id) else {
+        let Some(frame) = self.output_frame(id).filter(|_| self.is_monitor(id)) else {
             return Vec::new();
         };
         let mut view = View::new(
@@ -690,7 +691,8 @@ impl State {
             |scope| self.agent_target_label(scope),
             |window| {
                 self.windows.shown_at(window)?;
-                self.windows.rect(window)
+                let there = self.windows.desk(window) == Desk::Monitors;
+                self.windows.rect(window).filter(|_| there)
             },
         );
         for (&window, (_, rect)) in &view.windows {
@@ -702,6 +704,7 @@ impl State {
                 .windows
                 .shown()
                 .take_while(|(id, ..)| *id != window)
+                .filter(|(id, ..)| self.windows.desk(*id) == Desk::Monitors)
                 .filter_map(|(id, ..)| self.windows.rect(id)?.intersection(&rect))
                 .collect();
             view.occluders.insert(window, above);

@@ -14,7 +14,7 @@
 //! window under the pointer after a motion goes to the policy's hover notices
 //! (`app::input::hover`).
 
-use koke_geom::{GlobalLogical, OutputLogical, Point, Rect};
+use koke_geom::{GlobalLogical, OutputLogical, Point};
 use koke_time::Clock;
 use smithay::backend::input::{Axis, AxisSource as SmithayAxisSource, ButtonState, InputTime};
 use smithay::desktop::PopupPointerGrab;
@@ -69,13 +69,20 @@ pub(super) fn motion_absolute(
 pub(super) fn motion(source: Origin, state: &mut State, motion: Motion, time_us: u64) {
     let at = state.pointer_location();
     let held = state.settle_constraint(at);
-    let desktop = state.desktop();
+    let motion = match motion {
+        Motion::To(to) if source == Origin::VirtualPointer && state.pointer_may_hold_a_window() => {
+            let side = state.desktop_for(at, Motion::To(at));
+            Motion::To(onto_desktop(to, &side).unwrap_or(at))
+        }
+        _ => motion,
+    };
+    let desktop = state.desktop_for(at, motion);
     let gate = ConstraintGate {
         constraint: held.as_ref().map(|held| &held.constraint),
         desktop: &desktop,
     };
     let mut gated = gate.pass(at, motion);
-    track_motion(state, source, at, motion, &desktop, &mut gated);
+    track_motion(state, source, at, motion, &mut gated);
     if gated.activate
         && let Some(held) = &held
     {
@@ -105,7 +112,6 @@ pub(super) fn track_motion(
     source: Origin,
     at: Point<f64, GlobalLogical>,
     motion: Motion,
-    desktop: &[Rect<f64, GlobalLogical>],
     gated: &mut Gated,
 ) {
     #[cfg(test)]
@@ -124,7 +130,7 @@ pub(super) fn track_motion(
                 let base = control.physical.unwrap_or(Point::new(0., 0.));
                 onto_desktop(
                     Point::new(base.x() + relative.delta.x(), base.y() + relative.delta.y()),
-                    desktop,
+                    &state.desktop_for(base, motion),
                 )
             }
             _ => Some(to),
@@ -774,7 +780,8 @@ impl State {
             return;
         }
         let from = self.pointer_location();
-        let Some(at) = onto_desktop(target, &self.desktop()) else {
+        let desktop = self.desktop_for(from, Motion::To(target));
+        let Some(at) = onto_desktop(target, &desktop) else {
             return;
         };
         if at == from {
@@ -823,6 +830,7 @@ impl State {
             return Some(Hit::Cover);
         }
         let dragged = self.dragged_window();
+        let desk = self.outputs.desk_at(at);
         SceneLayer::FRONT_TO_BACK
             .into_iter()
             .filter(|layer| layer.hittable())
@@ -842,7 +850,7 @@ impl State {
                 // Each window with its popups, in front of it; not the one a drag takes along,
                 // whose target is what is behind.
                 SceneLayer::Windows => self.windows.shown().find_map(|(id, _, _)| {
-                    if Some(id) == dragged {
+                    if Some(id) == dragged || self.windows.desk(id) != desk {
                         return None;
                     }
                     let Some((surface, origin)) = self.surface_under(id, at) else {

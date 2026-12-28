@@ -51,8 +51,8 @@ use crate::testkit::log_capture::capture;
 use crate::vk_smithay::cache::DMABUF_CACHE;
 use crate::vk_smithay::renderer::snapshots::NoSeed;
 use crate::vk_smithay::testing;
-use crate::wm::WindowId;
 use crate::wm::ops::WmOp;
+use crate::wm::{Desk, WindowId};
 
 mod bending;
 
@@ -165,7 +165,7 @@ fn a_close_keeps_what_its_commit_froze_through_a_policy_hot_reload_on_the_gpu() 
     let fx = gpu.fixture().state_mut().fx_mut();
     fx.begin_frame(output, target);
     let alphas: Vec<f64> = fx
-        .ghosts(output, &area, target)
+        .ghosts(output, Desk::Monitors, &area, target)
         .iter()
         .map(|g| g.alpha)
         .collect();
@@ -239,7 +239,7 @@ fn a_declared_close_runs_on_the_ghost_through_a_hot_reload_and_a_give_up_on_the_
     let fx = gpu.fixture().state_mut().fx_mut();
     fx.begin_frame(output, target);
     let drawn: Vec<(Rect<f64, GlobalLogical>, f64)> = fx
-        .ghosts(output, &area, target)
+        .ghosts(output, Desk::Monitors, &area, target)
         .iter()
         .map(|g| (g.drawn, g.alpha))
         .collect();

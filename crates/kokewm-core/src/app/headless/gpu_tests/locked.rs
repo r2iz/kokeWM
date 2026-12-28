@@ -6,7 +6,7 @@
 use koke_dbus::Reply;
 use koke_dbus::mutter::{CastId, CastRequest, CastSource, CursorMode};
 use koke_gpu::testing::GpuTestEnv;
-use koke_pipewire::{BufferId, Memory, VideoFormat, XRGB8888};
+use koke_pipewire::{Memory, VideoFormat, XRGB8888};
 
 use super::shares::frame_sized;
 use super::{MAX_ITERATIONS, Session, WINDOW, capture_first_toplevel, white_and_clear};
@@ -23,12 +23,12 @@ fn black(pixels: &[u8]) -> usize {
 }
 
 /// `client` locks the session, and every output shows the lock.
-fn lock(s: &mut Session, client: &mut TestClient) {
+pub(super) fn lock(s: &mut Session, client: &mut TestClient) {
     client.lock_session().expect("a lock");
     s.until(client, "the session is locked", |_, c| c.is_locked());
 }
 
-fn unlock(s: &mut Session, client: &mut TestClient) {
+pub(super) fn unlock(s: &mut Session, client: &mut TestClient) {
     client.unlock_session().expect("an unlock");
     s.until(client, "the session is unlocked", |s, _| {
         !s.app.runtime.state().session_locked()
@@ -60,24 +60,29 @@ fn a_toplevel_capture_is_black_while_the_session_is_locked() {
     env.finish();
 }
 
-/// The next frame `stream` queues, the consumer holding it: its buffer and its pixels.
-fn next_frame(
+/// The pixels of a frame in each of the `count` buffers of `stream`, whose consumer holds each
+/// until all have one.
+fn frame_of_each_buffer(
     s: &mut Session,
     client: &mut TestClient,
     stream: &FakeStream,
-) -> (BufferId, Vec<u8>) {
+    count: usize,
+) -> Vec<Vec<u8>> {
+    stream.consume();
+    let mut frames = Vec::new();
     for _ in 0..MAX_ITERATIONS {
         let state = s.app.runtime.state_mut();
         // A frame for the changes, not for the resend's timer.
         state.capture_changed();
         state.dispatch_casts();
-        if let Some(frame) = stream.take_queued().first() {
-            let pixels = stream.pixels(frame.buffer).expect("the buffer");
-            return (frame.buffer, pixels);
+        let queued = stream.take_queued().into_iter();
+        frames.extend(queued.map(|frame| stream.pixels(frame.buffer).expect("the buffer")));
+        if frames.len() == count {
+            return frames;
         }
         s.iterate(Some(client));
     }
-    panic!("no frame within {MAX_ITERATIONS} iterations");
+    panic!("{} frames within {MAX_ITERATIONS} iterations", frames.len());
 }
 
 /// A cast of a window: its four buffers all hold the window when the session locks, and each
@@ -116,17 +121,7 @@ fn a_window_casts_buffers_are_black_while_the_session_is_locked() {
         },
         BUFFERS,
     );
-    // The frames of every buffer, which the consumer holds until all have one.
-    let mut round = |s: &mut Session| -> Vec<Vec<u8>> {
-        stream.consume();
-        let mut frames: Vec<_> = (0..BUFFERS)
-            .map(|_| next_frame(s, &mut client, &stream))
-            .collect();
-        frames.sort_by_key(|(id, _)| id.get());
-        frames.dedup_by_key(|(id, _)| id.get());
-        assert_eq!(frames.len(), BUFFERS, "one frame of each buffer");
-        frames.into_iter().map(|(_, pixels)| pixels).collect()
-    };
+    let mut round = |s: &mut Session| frame_of_each_buffer(s, &mut client, &stream, BUFFERS);
     let color = |pixels: &[u8], of: u8| pixels.chunks(4).filter(|p| p[..3] == [of; 3]).count();
     for pixels in round(&mut s) {
         assert_eq!(color(&pixels, 255), PIXELS, "the window");

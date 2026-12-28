@@ -7,11 +7,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use koke_geom::{GlobalLogical, OutputFrame, Rect};
+use koke_geom::{GlobalLogical, OutputFrame, Point, Rect};
 use smithay::output::Output;
 
 use crate::input::OutputId;
 use crate::output::configure::{HeadId, HeadIdentity};
+use crate::wm::Desk;
 
 /// One output that shows windows.
 #[derive(Debug)]
@@ -30,6 +31,8 @@ pub(crate) struct OutputEntry {
     pub(crate) lit: bool,
     /// The backend powered it on (DPMS), whether its session is active or not.
     pub(crate) powered: bool,
+    /// It has no monitor (`app::virtual_outputs`): nothing goes to it by itself.
+    pub(crate) is_virtual: bool,
 }
 
 /// What a mirror (ADR-041), which is no output of the table, shows of one.
@@ -45,13 +48,17 @@ pub(crate) struct MirrorView {
     pub(crate) lit: bool,
 }
 
-/// The outputs that show windows, by id. Ids are never reused.
+/// The first id (and head) of a virtual output: after every monitor's.
+const VIRTUAL: u32 = 1 << 31;
+
+/// The outputs that show windows, by id: the monitors', in the order they were added, then the
+/// virtual ones'. Ids are never reused.
 #[derive(Debug, Default)]
 pub(crate) struct Outputs {
     entries: BTreeMap<OutputId, OutputEntry>,
     /// The id the next output gets.
     next: u32,
-    /// While no output is left: the area of the last one that went, where the windows wait
+    /// While no monitor is left: the area of the last one that went, where the windows wait
     /// for the next one (m2-plan 3.25).
     place: Option<Rect<i32, GlobalLogical>>,
     /// The outputs staged and not yet published or discarded.
@@ -126,6 +133,7 @@ impl Outputs {
             usable: frame.logical_rect(),
             lit: true,
             powered: true,
+            is_virtual: false,
             output,
             frame,
             head,
@@ -134,6 +142,36 @@ impl Outputs {
         self.staged.insert(id);
         self.bump();
         id
+    }
+
+    /// Adds the virtual output `output`, the `number`th there ever was, shown in `frame`, and
+    /// returns its new id: the windows' place stays (it waits for a monitor).
+    pub(crate) fn add_virtual(
+        &mut self,
+        number: u32,
+        output: Output,
+        frame: OutputFrame,
+    ) -> OutputId {
+        let id = OutputId(VIRTUAL + number);
+        let entry = OutputEntry {
+            identity: identity_of(&output),
+            usable: frame.logical_rect(),
+            lit: true,
+            powered: true,
+            is_virtual: true,
+            output,
+            frame,
+            head: HeadId(id.0),
+        };
+        self.entries.insert(id, entry);
+        self.bump();
+        id
+    }
+
+    /// The virtual output added as the `number`th, while it is there.
+    pub(crate) fn virtual_output(&self, number: u32) -> Option<(OutputId, &OutputEntry)> {
+        let id = OutputId(VIRTUAL + number);
+        Some((id, self.entries.get(&id)?))
     }
 
     /// The staged output `id` stays: the windows' place goes, and is returned if there was
@@ -163,22 +201,21 @@ impl Outputs {
         removed
     }
 
-    /// Removes output `id` and returns it, or `None` if it is not in the table. The last one
-    /// leaves its area as the windows' place.
+    /// Removes output `id` and returns it, or `None` if it is not in the table. The last
+    /// monitor leaves its area as the windows' place.
     pub(crate) fn remove(&mut self, id: OutputId) -> Option<OutputEntry> {
         self.staged.remove(&id);
         let entry = self.entries.remove(&id)?;
-        if self.entries.is_empty() {
+        if !entry.is_virtual && self.monitors().next().is_none() {
             self.place = Some(entry.frame.logical_rect());
         }
         self.bump();
         Some(entry)
     }
 
-    /// Where the windows wait while no output is left: the area of the last output that
-    /// went, until an output is published (`publish` hands it over). `None` while there are
-    /// outputs other than a staged one (or never were).
-    #[cfg(test)]
+    /// Where the windows wait while no monitor is left: the area of the last one that went,
+    /// until one is published (`publish` hands it over). `None` while there are monitors other
+    /// than a staged one (or never were).
     pub(crate) fn place(&self) -> Option<Rect<i32, GlobalLogical>> {
         self.place
     }
@@ -255,15 +292,42 @@ impl Outputs {
             .find_map(|(id, entry)| (entry.head == head).then_some(id))
     }
 
-    /// The outputs, in the order they were added.
+    /// The outputs, the monitors in the order they were added and then the virtual ones.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (OutputId, &OutputEntry)> {
         self.entries.iter().map(|(id, entry)| (*id, entry))
     }
 
-    /// The output added first: the one output that new windows are placed on until they are
-    /// placed per output (M2 stage 2, B1 and B3).
+    /// The outputs that have a monitor, in the order they were added: the desktop the user
+    /// sees, and where what no one put anywhere goes.
+    pub(crate) fn monitors(&self) -> impl Iterator<Item = (OutputId, &OutputEntry)> {
+        self.iter().filter(|(_, entry)| !entry.is_virtual)
+    }
+
+    /// The desk output `id` is on: a virtual output is one of its own.
+    pub(crate) fn desk_of(&self, id: OutputId) -> Desk {
+        match self.get(id) {
+            Some(entry) if entry.is_virtual => Desk::Virtual(id),
+            _ => Desk::Monitors,
+        }
+    }
+
+    /// The outputs of `desk`, in the order they were added.
+    pub(crate) fn on_desk(&self, desk: Desk) -> impl Iterator<Item = (OutputId, &OutputEntry)> {
+        self.iter().filter(move |&(id, _)| self.desk_of(id) == desk)
+    }
+
+    /// The desk whose windows are at `at`: the virtual output's there, else the monitors'.
+    pub(crate) fn desk_at(&self, at: Point<f64, GlobalLogical>) -> Desk {
+        let there = self.iter().find(|(_, entry)| {
+            entry.is_virtual && entry.frame.logical_rect().to_f64().contains_point(at)
+        });
+        there.map_or(Desk::Monitors, |(id, _)| Desk::Virtual(id))
+    }
+
+    /// The monitor added first: where new windows are placed while nothing places them (M2
+    /// stage 2, B1 and B3).
     pub(crate) fn first(&self) -> Option<&OutputEntry> {
-        self.entries.values().next()
+        self.monitors().next().map(|(_, entry)| entry)
     }
 }
 
@@ -349,6 +413,36 @@ mod tests {
         assert_ne!(mirror, id);
         assert!(outputs.get(mirror).is_none());
         assert_eq!(outputs.iter().count(), 1);
+    }
+
+    /// A virtual output is one of the outputs, after every monitor, also one that comes later;
+    /// but no monitor: it is not the first, and the last monitor that goes leaves its place
+    /// for the next monitor.
+    #[test]
+    fn a_virtual_output_is_no_monitor() {
+        let mut outputs = Outputs::default();
+        let left = outputs.add(output("DP-2"), frame(0, 1920), HeadId(1));
+        let made = outputs.add_virtual(0, output("VIRTUAL-1"), frame(9000, 1280));
+        let right = outputs.add(output("DP-3"), frame(1920, 1920), HeadId(2));
+        let all: Vec<OutputId> = outputs.iter().map(|(id, _)| id).collect();
+        assert_eq!(all, [left, right, made]);
+        let monitors: Vec<OutputId> = outputs.monitors().map(|(id, _)| id).collect();
+        assert_eq!(monitors, [left, right]);
+        let found = outputs.virtual_output(0);
+        assert!(found.is_some_and(|(id, entry)| id == made && entry.is_virtual));
+
+        outputs.remove(left);
+        outputs.remove(right);
+        assert!(outputs.first().is_none());
+        assert_eq!(outputs.place(), Some(frame(1920, 1920).logical_rect()));
+        let next = outputs.add_virtual(1, output("VIRTUAL-2"), frame(12000, 1280));
+        assert_ne!(next, made);
+        outputs.remove(next);
+        outputs.remove(made);
+        assert!(outputs.virtual_output(0).is_none());
+        assert_eq!(outputs.place(), Some(frame(1920, 1920).logical_rect()));
+        outputs.add(output("DP-2"), frame(0, 1920), HeadId(1));
+        assert_eq!(outputs.place(), None);
     }
 
     #[test]

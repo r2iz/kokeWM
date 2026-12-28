@@ -19,6 +19,7 @@ use crate::app::census_keys::DRAGS;
 use crate::app::focus::{FocusTarget, Hit};
 use crate::app::policy::bridge::{Effect, policy_window};
 use crate::app::policy::remote::ConnectionId;
+use crate::input::InputEvent;
 use crate::testkit::client::{
     ClientToplevel, ClientToplevelDrag, DecorationMode, DragEvent, PopupParent, PopupSpec,
     SeatEvent, SessionReason, ShmContents, SourceEvent, TestClient,
@@ -1148,6 +1149,55 @@ fn a_window_dropped_on_an_output_that_went_maps_on_the_one_left() {
     assert_eq!(tabs.browser.entered_output_names(tab), ["fixture-1"]);
     assert!(tabs.fixture.state().toplevel_drag.landing.is_none());
     assert!(tabs.fixture.state().windows().is_mapped(id));
+}
+
+/// Nor does it map on a virtual output that came since, in the place of the one it was dropped
+/// on: the user let it go in another share (ADR-051).
+#[test]
+fn a_window_dropped_on_a_virtual_output_that_went_is_in_no_later_one() {
+    for placed in [false, true] {
+        let mut tabs = Tabs::new();
+        let mode = crate::app::virtual_outputs::mode(1280, 720, 60).expect("a mode");
+        let come = |tabs: &mut Tabs| {
+            let state = tabs.fixture.state_mut();
+            let of = state.want_virtual_output(mode).expect("room");
+            let made = tabs.fixture.follow_virtual_outputs()[0];
+            (of, made, tabs.fixture.state().output_frame(made))
+        };
+        let (of, made, there) = come(&mut tabs);
+        let drag = tabs.drag();
+        let (tab, id) = tabs.new_tab();
+        tabs.attach(&drag, tab);
+        if placed {
+            tabs.browser.commit(tab).expect("the initial commit");
+            tabs.both();
+        }
+        tabs.fixture.inject(InputEvent::PointerMotionAbsolute {
+            output: made,
+            at: Point::new(300.0, 200.0),
+            time_us: 1,
+        });
+        tabs.both();
+        tabs.release();
+        let landing = tabs.fixture.state().toplevel_drag.landing;
+        assert!(landing.is_some(), "{placed}: dropped there");
+        tabs.fixture.state_mut().drop_virtual_output(of);
+        tabs.fixture.follow_virtual_outputs();
+        let (_, next, again) = come(&mut tabs);
+        assert_eq!(again, there, "it lies where the first did");
+        if placed {
+            let configured = tabs.browser.ack_configure_and_attach(tab);
+            configured.expect("configured");
+            tabs.both();
+        } else {
+            tabs.map(tab);
+        }
+
+        let windows = tabs.fixture.state().windows();
+        assert!(windows.is_mapped(id));
+        assert_ne!(windows.output_of(id), Some(next), "{placed}");
+        assert_eq!(tabs.browser.entered_output_names(tab), ["fixture-1"]);
+    }
 }
 
 /// Across outputs of different scales the window follows without a jump, is on the outputs it

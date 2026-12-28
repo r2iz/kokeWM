@@ -31,7 +31,7 @@ pub enum FakeAnswers {
 #[derive(Clone, Debug, PartialEq)]
 pub enum RemoteAsked {
     /// [`RemoteRequest::Start`].
-    Start(RemoteId),
+    Start(RemoteId, Vec<CastId>),
     /// [`RemoteRequest::Stop`].
     Stop(RemoteId),
     /// [`RemoteRequest::Input`].
@@ -439,10 +439,10 @@ impl MutterBackend for FakeMutterBackend {
 
     fn remote_desktop(&self, request: RemoteRequest) {
         let asked = match request {
-            RemoteRequest::Start(id, answer) => {
+            RemoteRequest::Start(id, casts, answer) => {
                 let locks = *self.locks.lock().unwrap_or_else(PoisonError::into_inner);
                 self.answer(answer, || Some(locks));
-                RemoteAsked::Start(id)
+                RemoteAsked::Start(id, casts)
             }
             RemoteRequest::Stop(id) => RemoteAsked::Stop(id),
             RemoteRequest::Input(id, input) => RemoteAsked::Input(id, input),

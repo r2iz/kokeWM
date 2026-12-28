@@ -292,10 +292,12 @@ fn cascade(world: &World, size: Option<Size>, pointer: Option<Point>) -> (f64, f
         .unwrap_or_else(|| corner(0))
 }
 
-/// The output under the pointer, else the focused window's, else the first.
+/// The monitor under the pointer, else the focused window's, else the first; a virtual output
+/// is none.
 fn target_output(world: &World, pointer: Option<Point>) -> Option<&OutputInfo> {
+    let monitors = (world.outputs.iter()).filter(|o| !o.identity.is_virtual());
     let under_pointer = pointer.and_then(|Point { x, y }| {
-        world.outputs.iter().find(|o| {
+        monitors.clone().find(|o| {
             let r = &o.rect;
             r.x <= x && x < r.x + r.width && r.y <= y && y < r.y + r.height
         })
@@ -305,9 +307,11 @@ fn target_output(world: &World, pointer: Option<Point>) -> Option<&OutputInfo> {
             .window_focus
             .and_then(|id| window(world, id))?
             .output?;
-        world.outputs.iter().find(|o| o.id == on)
+        monitors.clone().find(|o| o.id == on)
     };
-    under_pointer.or_else(focused).or(world.outputs.first())
+    under_pointer
+        .or_else(focused)
+        .or_else(|| monitors.clone().next())
 }
 
 /// Puts the windows kokeWM moved off a monitor that is among `outputs` again back where
@@ -702,6 +706,27 @@ mod tests {
     }
 
     /// Version 2 sends no pointer with the world: the request carries it.
+    /// Neither the pointer nor the focus on a virtual output takes a new window there.
+    #[test]
+    fn a_new_window_goes_on_no_virtual_output_unasked() {
+        let mut world = desk_with(&[1]);
+        world.outputs[0].identity = HeadIdentity {
+            make: "kokeWM".to_owned(),
+            model: "Virtual".to_owned(),
+            serial: String::new(),
+            connector: "VIRTUAL-1".to_owned(),
+        };
+        world.windows[0].output = Some(world.outputs[0].id);
+        let monitor = world.outputs[1].usable;
+        for pointer in [world.pointer, None] {
+            world.pointer = pointer;
+            let reply = manage(&mut FloatingPolicy::default(), &world, hints());
+            let (x, y) = at(&reply);
+            assert!(monitor.x <= x && x < monitor.x + monitor.width, "{x}");
+            assert!(monitor.y <= y && y < monitor.y + monitor.height, "{y}");
+        }
+    }
+
     #[test]
     fn a_new_window_goes_on_the_output_under_the_request_s_pointer() {
         let mut policy = FloatingPolicy::new();
@@ -1136,7 +1161,7 @@ mod tests {
                     w.home = w
                         .home
                         .take()
-                        .filter(|home| home.kept_by_place(&from, &rect, &outputs));
+                        .filter(|home| home.kept_by_place(w.output, &from, &rect, &outputs));
                     w.rect = rect;
                 }
                 Command::SetState { id, state, .. } => window_mut(world, id).state = state,

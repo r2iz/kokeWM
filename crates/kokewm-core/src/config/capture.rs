@@ -14,7 +14,7 @@ use super::{Problem, validate_section};
 use crate::capture::{HideFrom, Names, Subject};
 
 /// `[capture]`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CaptureConfig {
     /// Offer PQ monitor streams to compatible PipeWire consumers.
     pub(crate) pipewire_hdr: bool,
@@ -25,8 +25,17 @@ pub(crate) struct CaptureConfig {
     /// `window_decoration`: `"frame"` (the default) or `"none"`: what a share of a window
     /// shows around it.
     pub(crate) window_decoration: WindowDecorationCapture,
+    /// `switchable_share`: whether the portal's dialog lists a share whose contents the user
+    /// switches while it runs (on by default; ADR-051).
+    pub(crate) switchable_share: bool,
     /// `[[capture.hide]]`: any rule that matches hides.
     pub(crate) hide: Vec<HideRule>,
+}
+
+impl Default for CaptureConfig {
+    fn default() -> Self {
+        Settings::default().config()
+    }
 }
 
 /// One `[[capture.hide]]`: what it hides, and from which captures.
@@ -151,7 +160,7 @@ pub(crate) enum IndicatorStyle {
 }
 
 /// What the outputs show while anything captures, and what the captures show.
-#[derive(Default, Deserialize, Validate)]
+#[derive(Deserialize, Validate)]
 #[cfg_attr(
     test,
     derive(schemars::JsonSchema),
@@ -171,10 +180,27 @@ pub(super) struct Settings {
     /// What a share of a window shows around it.
     #[garde(skip)]
     window_decoration: WindowDecorationCapture,
+    /// List a share whose contents can be switched while it runs among the windows of the
+    /// portal's dialog.
+    #[garde(skip)]
+    switchable_share: bool,
     /// Windows and panels that captures show as black. Any matching rule hides.
     #[garde(dive)]
     #[serde(deserialize_with = "super::wire::tables")]
     hide: Vec<HideSettings>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            pipewire_hdr: false,
+            indicator: IndicatorStyle::default(),
+            policy_cursor: PolicyCursorCapture::default(),
+            window_decoration: WindowDecorationCapture::default(),
+            switchable_share: true,
+            hide: Vec::new(),
+        }
+    }
 }
 
 #[derive(Deserialize, Validate)]
@@ -242,11 +268,17 @@ impl Settings {
         if !validate_section("capture", &self, problems) {
             return CaptureConfig::default();
         }
+        self.config()
+    }
+
+    /// The configuration these settings say.
+    fn config(self) -> CaptureConfig {
         CaptureConfig {
             pipewire_hdr: self.pipewire_hdr,
             indicator: self.indicator,
             policy_cursor: self.policy_cursor,
             window_decoration: self.window_decoration,
+            switchable_share: self.switchable_share,
             hide: (self.hide.into_iter())
                 .map(HideSettings::into_rule)
                 .collect(),

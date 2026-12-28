@@ -14,6 +14,10 @@ use koke_pipewire::{
     BufferAllocator, BufferId, BufferMemory, FrameMeta, Memory, Plane, StreamError, StreamEvent,
     StreamOffer, VideoFormat,
 };
+#[cfg(feature = "gpu-tests")]
+use smithay::backend::allocator::dmabuf::{Dmabuf, DmabufFlags};
+#[cfg(feature = "gpu-tests")]
+use smithay::backend::allocator::{Fourcc, Modifier};
 
 use crate::app::screencast::{CastStream, CastStreams};
 
@@ -39,9 +43,18 @@ struct Inner {
     held: Vec<BufferId>,
     /// The buffers the consumer holds.
     consumer: Vec<BufferId>,
+    /// The one of `held` the cast last asked to draw into.
+    claimed: Option<BufferId>,
+    /// Those of `held` the consumer reads.
+    read: Vec<BufferId>,
+    /// The consumer is paused: the frames queued wait in the stream.
+    paused: bool,
+    /// The frames that wait in the stream for the consumer.
+    waiting: Vec<QueuedFrame>,
     buffers: Vec<BufferId>,
-    /// A copy of each buffer's memfd and its bytes, to read what the cast drew into it.
-    memory: Vec<(BufferId, OwnedFd, usize)>,
+    /// A copy of each buffer's memory, to read what the cast drew into it.
+    memory: Vec<(BufferId, BufferMemory)>,
+    allocator: Option<Allocator>,
     next_buffer: u64,
     seq: u64,
     renegotiations: usize,
@@ -49,8 +62,19 @@ struct Inner {
     format: Option<VideoFormat>,
     /// The stream refuses the later offers (PipeWire fails to update its parameters).
     refuses_offers: bool,
+    /// The stream can neither take frames back nor negotiate again: it ends instead.
+    ends_instead: bool,
     /// The cast dropped the stream.
     dropped: bool,
+}
+
+/// What the cast makes its dmabufs with.
+struct Allocator(Box<dyn BufferAllocator>);
+
+impl std::fmt::Debug for Allocator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Allocator")
+    }
 }
 
 impl FakeStream {
@@ -73,33 +97,27 @@ impl FakeStream {
         self.inner().events.push(StreamEvent::Ready { node });
     }
 
-    /// The consumer takes `format` (memfds), and PipeWire adds `count` buffers, all free.
+    /// The consumer takes `format`, and PipeWire adds `count` buffers, all free: memfds of the
+    /// test, or dmabufs of the cast's allocator.
     pub(crate) fn negotiate(&self, format: VideoFormat, count: usize) -> Vec<BufferId> {
         let mut inner = self.inner();
         inner.format = Some(format);
         inner.events.push(StreamEvent::Format(format));
-        let stride = format.width * 4;
         let mut ids = Vec::new();
         for _ in 0..count {
             let id = BufferId::from_raw(inner.next_buffer);
             inner.next_buffer += 1;
-            let len = u64::from(stride) * u64::from(format.height);
-            let fd = memfd(len);
-            let copy = fd.try_clone().expect("a copy of the memfd");
-            inner
-                .memory
-                .push((id, copy, usize::try_from(len).expect("a length")));
-            inner.events.push(StreamEvent::Added {
-                id,
-                memory: BufferMemory {
-                    memory: Memory::Memfd,
-                    planes: vec![Plane {
-                        fd,
-                        offset: 0,
-                        stride,
-                    }],
-                },
-            });
+            let memory = match format.memory {
+                Memory::Memfd => memfd(format.width * 4, format.height),
+                Memory::Dmabuf { modifier } => {
+                    let Allocator(allocator) = inner.allocator.as_mut().expect("an allocator");
+                    allocator
+                        .dmabuf(format.width, format.height, format.fourcc, modifier)
+                        .expect("a dmabuf")
+                }
+            };
+            inner.memory.push((id, copy_of(&memory)));
+            inner.events.push(StreamEvent::Added { id, memory });
             inner.events.push(StreamEvent::Free(id));
             inner.buffers.push(id);
             inner.held.push(id);
@@ -122,7 +140,9 @@ impl FakeStream {
         let buffers = std::mem::take(&mut inner.buffers);
         inner.memory.clear();
         inner.held.clear();
+        inner.read.clear();
         inner.consumer.clear();
+        inner.waiting.clear();
         for id in buffers {
             inner.events.push(StreamEvent::Removed(id));
         }
@@ -138,10 +158,54 @@ impl FakeStream {
         }
     }
 
+    /// The buffer the cast was last allowed to draw into.
+    pub(crate) fn claimed(&self) -> Option<BufferId> {
+        self.0.borrow().claimed
+    }
+
+    /// The consumer, which was behind, begins to read the frame in `id`, a buffer that is free
+    /// again already.
+    pub(crate) fn read_late(&self, id: BufferId) {
+        let mut inner = self.inner();
+        assert!(inner.held.contains(&id), "{id:?} is not free");
+        inner.read.push(id);
+    }
+
+    /// The consumer is done with what it [read late](Self::read_late).
+    pub(crate) fn done_reading(&self) {
+        let mut inner = self.inner();
+        let read = std::mem::take(&mut inner.read);
+        inner.events.extend(read.into_iter().map(StreamEvent::Free));
+    }
+
+    /// The consumer pauses: it takes no frame until [`Self::resume`].
+    pub(crate) fn pause(&self) {
+        let mut inner = self.inner();
+        inner.paused = true;
+        inner.events.push(StreamEvent::Paused);
+    }
+
+    /// The consumer goes on, with the frames that waited for it.
+    pub(crate) fn resume(&self) {
+        let mut inner = self.inner();
+        inner.paused = false;
+        inner.events.push(StreamEvent::Streaming);
+        for frame in std::mem::take(&mut inner.waiting) {
+            inner.consumer.push(frame.buffer);
+            inner.queued.push(frame);
+        }
+    }
+
     /// The stream refuses every later offer from now on, as PipeWire failing to update its
     /// parameters; a refused offer is not one of [`Self::offers`].
     pub(crate) fn refuse_offers(&self) {
         self.inner().refuses_offers = true;
+    }
+
+    /// The stream ends instead of taking frames back or negotiating again from now on, as one
+    /// PipeWire fails.
+    pub(crate) fn end_instead(&self) {
+        self.inner().ends_instead = true;
     }
 
     /// The stream ends.
@@ -149,7 +213,15 @@ impl FakeStream {
         self.inner().events.push(StreamEvent::Ended(why.to_owned()));
     }
 
-    /// The frames queued since the last call.
+    fn ended_instead(&self) -> bool {
+        let ends = self.0.borrow().ends_instead;
+        if ends {
+            self.end("the test failed it");
+        }
+        ends
+    }
+
+    /// The frames the consumer got since the last call.
     pub(crate) fn take_queued(&self) -> Vec<QueuedFrame> {
         std::mem::take(&mut self.inner().queued)
     }
@@ -170,23 +242,68 @@ impl FakeStream {
     }
 
     /// The bytes of buffer `id`'s memfd now (what its last frame queued shows while the
-    /// consumer holds it); `None` for a buffer the stream does not have.
+    /// consumer holds it); `None` for a buffer the stream does not have, or a dmabuf.
     pub(crate) fn pixels(&self, id: BufferId) -> Option<Vec<u8>> {
         let inner = self.0.borrow();
-        let (_, fd, len) = inner.memory.iter().find(|(b, _, _)| *b == id)?;
-        let mut bytes = vec![0; *len];
-        let file = std::fs::File::from(fd.try_clone().ok()?);
+        let (_, memory) = inner.memory.iter().find(|(b, _)| *b == id)?;
+        let ([plane], Memory::Memfd) = (&memory.planes[..], memory.memory) else {
+            return None;
+        };
+        let len = plane.stride * inner.format?.height;
+        let mut bytes = vec![0; usize::try_from(len).ok()?];
+        let file = std::fs::File::from(plane.fd.try_clone().ok()?);
         file.read_exact_at(&mut bytes, 0).ok()?;
         Some(bytes)
     }
+
+    /// Buffer `id`'s dmabuf; `None` for a buffer the stream does not have, or a memfd.
+    #[cfg(feature = "gpu-tests")]
+    pub(crate) fn dmabuf(&self, id: BufferId) -> Option<Dmabuf> {
+        let inner = self.0.borrow();
+        let (_, memory) = inner.memory.iter().find(|(b, _)| *b == id)?;
+        let Memory::Dmabuf { modifier } = memory.memory else {
+            return None;
+        };
+        let format = inner.format?;
+        let size = (format.width.cast_signed(), format.height.cast_signed());
+        let mut builder = Dmabuf::builder(
+            size,
+            Fourcc::try_from(format.fourcc).ok()?,
+            Modifier::from(modifier),
+            DmabufFlags::empty(),
+        );
+        for plane in copy_of(memory).planes {
+            builder.add_plane(plane.fd, plane.offset, plane.stride);
+        }
+        builder.build()
+    }
 }
 
-/// A memfd of `len` bytes.
-fn memfd(len: u64) -> OwnedFd {
+/// A memfd of `height` rows of `stride` bytes.
+fn memfd(stride: u32, height: u32) -> BufferMemory {
     let fd = rustix::fs::memfd_create("fake-cast-buffer", rustix::fs::MemfdFlags::CLOEXEC)
         .expect("a memfd");
-    rustix::fs::ftruncate(&fd, len).expect("its size");
-    fd
+    rustix::fs::ftruncate(&fd, u64::from(stride) * u64::from(height)).expect("its size");
+    BufferMemory {
+        memory: Memory::Memfd,
+        planes: vec![Plane {
+            fd,
+            offset: 0,
+            stride,
+        }],
+    }
+}
+
+/// The same memory by descriptors of its own.
+fn copy_of(memory: &BufferMemory) -> BufferMemory {
+    let copy = |plane: &Plane| Plane {
+        fd: plane.fd.try_clone().expect("a copy of the descriptor"),
+        ..*plane
+    };
+    BufferMemory {
+        memory: memory.memory,
+        planes: memory.planes.iter().map(copy).collect(),
+    }
 }
 
 /// The cast's side of a fake stream.
@@ -197,21 +314,46 @@ impl CastStream for FakeCastStream {
         std::mem::take(&mut self.0.inner().events)
     }
 
+    fn claim(&mut self, id: BufferId) -> bool {
+        let mut inner = self.0.inner();
+        if inner.read.contains(&id) {
+            return false;
+        }
+        inner.claimed = Some(id);
+        true
+    }
+
     fn queue(&mut self, id: BufferId, meta: &FrameMeta) -> Result<u64, StreamError> {
         let mut inner = self.0.inner();
         let Some(index) = inner.held.iter().position(|b| *b == id) else {
             return Err(StreamError::NotFree(id.get()));
         };
         inner.held.remove(index);
-        inner.consumer.push(id);
         let seq = inner.seq;
         inner.seq += 1;
-        inner.queued.push(QueuedFrame {
+        let frame = QueuedFrame {
             buffer: id,
             seq,
             meta: meta.clone(),
-        });
+        };
+        if inner.paused {
+            inner.waiting.push(frame);
+        } else {
+            inner.consumer.push(id);
+            inner.queued.push(frame);
+        }
         Ok(seq)
+    }
+
+    fn take_back(&mut self) {
+        if self.0.ended_instead() {
+            return;
+        }
+        let mut inner = self.0.inner();
+        // What waits, waits for a paused consumer: it negotiates again.
+        if !std::mem::take(&mut inner.waiting).is_empty() && inner.format.take().is_some() {
+            inner.events.push(StreamEvent::FormatLost);
+        }
     }
 
     fn recycle(&mut self) {
@@ -230,9 +372,10 @@ impl CastStream for FakeCastStream {
         Ok(())
     }
 
-    fn renegotiate(&mut self) -> Result<(), StreamError> {
-        self.0.inner().renegotiations += 1;
-        Ok(())
+    fn renegotiate(&mut self) {
+        if !self.0.ended_instead() {
+            self.0.inner().renegotiations += 1;
+        }
     }
 }
 
@@ -266,13 +409,14 @@ impl CastStreams for FakeCastStreams {
         &mut self,
         name: &str,
         offer: StreamOffer,
-        _allocator: Box<dyn BufferAllocator>,
+        allocator: Box<dyn BufferAllocator>,
     ) -> Result<Box<dyn CastStream>, StreamError> {
         let stream = FakeStream::default();
         {
             let mut inner = stream.inner();
             inner.name = name.to_owned();
             inner.offers.push(offer);
+            inner.allocator = Some(Allocator(allocator));
         }
         self.opened.borrow_mut().push(stream.clone());
         Ok(Box::new(FakeCastStream(stream)))
@@ -328,6 +472,7 @@ mod tests {
         let offer = StreamOffer {
             width: 2,
             height: 1,
+            sizes: None,
             max_fps: 60,
             formats: Vec::new(),
             cursor: false,

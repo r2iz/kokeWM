@@ -123,6 +123,12 @@ pub struct HeadIdentity {
 }
 
 impl HeadIdentity {
+    /// Whether it is no monitor but an output kokeWM made for a share of the screen, which
+    /// nobody sees but those the screen is shared with: nothing goes there unasked.
+    pub fn is_virtual(&self) -> bool {
+        self.make == "kokeWM" && self.model == "Virtual"
+    }
+
     /// Whether `other` is the same monitor: the same make and model, and the same serial
     /// when either has one (on any connector), else the same connector. Any non-empty serial
     /// counts, a placeholder one too.
@@ -183,15 +189,22 @@ pub struct Home {
 }
 
 impl Home {
-    /// Whether a window keeps this home when a `Place` moves it from `from` to `to` among
-    /// `outputs` (the output a window is on for its home is the one it overlaps more than any
-    /// other: none when two overlap it equally, unlike [`crate::groups::output_of`]'s tie).
+    /// Whether a window on output `now` keeps this home when a `Place` moves it from `from` to
+    /// `to` among `outputs` (the output a window is on for its home is the one it overlaps more
+    /// than any other: none when two overlap it equally, unlike [`crate::groups::output_of`]'s
+    /// tie).
     /// It does not when it lands on its home's monitor, nor when it lands on another output
     /// than the one it was on; it does when it stays on its output, or lands on none, or
     /// comes from none.
-    pub fn kept_by_place(&self, from: &Rect, to: &Rect, outputs: &[OutputInfo]) -> bool {
+    pub fn kept_by_place(
+        &self,
+        now: Option<PolicyOutputId>,
+        from: &Rect,
+        to: &Rect,
+        outputs: &[OutputInfo],
+    ) -> bool {
         let output = |rect: &Rect| {
-            let id = crate::groups::sole_output_of(rect, outputs)?;
+            let id = crate::groups::sole_output_of(rect, now, outputs)?;
             outputs.iter().find(|o| o.id == id)
         };
         let Some(on) = output(to) else {

@@ -67,8 +67,10 @@ pub const IME_POPUPS: CensusKey = CensusKey::new("app.ime.popups");
 /// The TTY's driven heads, each from its output's first frame until the head is let go
 /// (M2 B4).
 pub const TTY_OUTPUTS: CensusKey = CensusKey::new("tty.outputs");
-/// The `wl_output` globals of the TTY's heads, from their creation until they are destroyed,
-/// a while after their heads are let go (m2-plan 3.25, O4).
+/// The virtual outputs (ADR-051), each from its making until it goes.
+pub const VIRTUAL_OUTPUTS: CensusKey = CensusKey::new("app.virtual_outputs");
+/// The `wl_output` globals of the TTY's heads and of the virtual outputs, from their creation
+/// until they are destroyed, a while after their heads are let go (m2-plan 3.25, O4).
 pub const OUTPUT_GLOBALS: CensusKey = CensusKey::new("app.output_globals");
 /// The wlr-output-management head objects (one per head and bound manager), from their
 /// announcement until their client releases them or goes (ADR-030 decision 5).

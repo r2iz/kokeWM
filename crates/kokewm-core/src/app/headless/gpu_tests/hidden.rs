@@ -41,7 +41,7 @@ use crate::wm::WindowId;
 use crate::wm::ops::WmOp;
 
 const SECRET: &str = "org.example.Secret";
-const HIDE_SECRET: &str = "[[capture.hide]]\napp_id = \"org.example.Secret\"\n";
+pub(super) const HIDE_SECRET: &str = "[[capture.hide]]\napp_id = \"org.example.Secret\"\n";
 /// The first output's size, at scale 1.
 const OUTPUT: (i32, i32) = (320, 240);
 
@@ -52,7 +52,7 @@ const AT_FRAME: (i32, i32) = (AT.0 as i32, AT.1 as i32);
 type Place = [i32; 4];
 
 /// The session's configuration is `rules` from now on.
-fn configure(s: &mut Session, dir: &tempfile::TempDir, rules: &str) {
+pub(super) fn configure(s: &mut Session, dir: &tempfile::TempDir, rules: &str) {
     std::fs::write(dir.path().join("config.toml"), rules).expect("a file");
     let state = s.app.runtime.state_mut();
     state.start_config(Some(dir.path().to_owned()), ModContext::Tty);
@@ -60,7 +60,7 @@ fn configure(s: &mut Session, dir: &tempfile::TempDir, rules: &str) {
 }
 
 /// The window focused last (the one mapped last) rests at `at`, and the outputs show it.
-fn place(s: &mut Session, client: &mut TestClient, at: (i32, i32)) -> WindowId {
+pub(super) fn place(s: &mut Session, client: &mut TestClient, at: (i32, i32)) -> WindowId {
     let id = s.app.runtime.state().windows().focus().expect("a window");
     move_to(s, client, id, at);
     id
@@ -78,7 +78,11 @@ fn move_to(s: &mut Session, client: &mut TestClient, id: WindowId, at: (i32, i32
 }
 
 /// Maps a white window of [`SECRET`] at `at`.
-fn map_secret(s: &mut Session, client: &mut TestClient, at: (i32, i32)) -> ClientToplevel {
+pub(super) fn map_secret(
+    s: &mut Session,
+    client: &mut TestClient,
+    at: (i32, i32),
+) -> ClientToplevel {
     let toplevel = s.map_white_window(client);
     client.set_app_id(toplevel, SECRET).expect("an app ID");
     client.commit(toplevel).expect("a commit");
@@ -450,7 +454,7 @@ fn a_hidden_windows_bent_ghost_leaves_only_black_in_an_outputs_capture() {
 }
 
 /// Closed windows and panels fade out for longer than a test takes.
-const SLOW_FADES: &str = r#"
+pub(super) const SLOW_FADES: &str = r#"
 [animations]
 open = "none"
 startup = "none"

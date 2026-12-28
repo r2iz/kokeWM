@@ -368,6 +368,15 @@ impl State {
             // refused, and the next one drawn without waiting for the window to change.
             self.capture_changed();
         }
+        let switchable_share = self.config().capture.switchable_share;
+        if switchable_share != previous.capture.switchable_share {
+            tracing::info!(
+                switchable_share,
+                by = "configuration",
+                "the switchable share in the portal's dialog"
+            );
+            self.portal_windows_changed();
+        }
         if self.config().capture.hide != previous.capture.hide {
             let rules = self.config().capture.hide.len();
             tracing::info!(rules, by = "configuration", "what the captures hide");

@@ -145,6 +145,7 @@ mod transitions;
 mod trial;
 pub(crate) mod tty;
 pub(crate) mod ui;
+pub(crate) mod virtual_outputs;
 mod vrr;
 mod vulkan_driver;
 pub(crate) mod wake;
@@ -354,6 +355,7 @@ pub struct State {
     global_shortcuts: global_shortcuts::GlobalShortcuts,
     /// The screen casts over PipeWire (`app::screencast`).
     screencast: screencast::Screencast,
+    virtual_outputs: virtual_outputs::VirtualOutputs,
     /// The remote desktop sessions (`app::remote_desktop`).
     remote_desktops: remote_desktop::RemoteDesktops,
     /// The input capture sessions (`app::input_capture`).
@@ -494,6 +496,7 @@ impl State {
             portal: portal::PortalLink::default(),
             global_shortcuts: global_shortcuts::GlobalShortcuts::default(),
             screencast,
+            virtual_outputs: virtual_outputs::VirtualOutputs::new(),
             remote_desktops: remote_desktop::RemoteDesktops::default(),
             input_captures: input_capture::InputCaptures::default(),
             session_clipboard: session_clipboard::SessionClipboard::default(),

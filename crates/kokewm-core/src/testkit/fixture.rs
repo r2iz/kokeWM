@@ -45,6 +45,8 @@ use crate::app::census_keys::{CLIENTS, FENCE_WAITS};
 use crate::app::dmabuf::rejection::{Rejection, RejectionKind};
 #[cfg(test)]
 use crate::app::supervisor::ServiceId;
+#[cfg(test)]
+use crate::app::virtual_outputs::{VirtualId, Wanted};
 use crate::app::{
     AppData, DmabufImporter, ImportFailed, InsertClientError, State, clean_up_ended,
     process_deferred, security_context,
@@ -142,6 +144,9 @@ pub struct Fixture {
         expect(dead_code, reason = "read by the in-crate tests")
     )]
     outputs: Vec<FixtureOutput>,
+    /// The virtual outputs [`Self::follow_virtual_outputs`] made.
+    #[cfg(test)]
+    virtual_outputs: Vec<(VirtualId, FixtureOutput)>,
     /// What the injected input asked of the backend.
     #[cfg(test)]
     backend: FixtureBackend,
@@ -395,6 +400,8 @@ impl Fixture {
             importer,
             outputs,
             #[cfg(test)]
+            virtual_outputs: Vec::new(),
+            #[cfg(test)]
             backend: FixtureBackend::default(),
             #[cfg(test)]
             input_time_us: 0,
@@ -512,6 +519,53 @@ impl Fixture {
             frame,
         });
         id
+    }
+
+    /// The virtual outputs that are wanted no more go, and those that are wanted come or change
+    /// their mode, as the runtime's virtual heads do it, but nothing draws them. Returns the
+    /// ids of those there are, the first wanted first.
+    #[cfg(test)]
+    pub(crate) fn follow_virtual_outputs(&mut self) -> Vec<OutputId> {
+        let state = &mut self.data.state;
+        let handle = self.display.handle();
+        let wanted: Vec<(VirtualId, Wanted)> = (state.virtual_outputs().iter())
+            .map(|(of, wanted)| (of, wanted.clone()))
+            .collect();
+        self.virtual_outputs.retain(|(of, head)| {
+            let stays = wanted.iter().any(|(wanted, _)| wanted == of);
+            if !stays {
+                assert!(state.remove_output(head.id), "the state showed it");
+                handle.remove_global::<State>(head.global.clone());
+            }
+            stays
+        });
+        for (of, wanted) in wanted {
+            let there = (self.virtual_outputs.iter_mut()).find(|(there, _)| *there == of);
+            let id = there.as_ref().map(|(_, head)| head.id);
+            let frame = (state.virtual_frame(wanted.mode.size, id)).expect("a place");
+            match there {
+                Some((_, head)) if head.frame != frame => {
+                    show_frame(&head.output, &frame);
+                    head.frame = frame;
+                    state.output_changed(head.id, frame);
+                }
+                Some(_) => {}
+                None => {
+                    let output = wanted.output();
+                    show_frame(&output, &frame);
+                    let id = state.add_virtual_output(of.get(), output.clone(), frame);
+                    let global = output.create_global::<State>(&handle);
+                    let head = FixtureOutput {
+                        output,
+                        id,
+                        global,
+                        frame,
+                    };
+                    self.virtual_outputs.push((of, head));
+                }
+            }
+        }
+        self.virtual_outputs.iter().map(|(_, o)| o.id).collect()
     }
 
     /// Hands `event` to the compositor as a backend's input does, then carries out what

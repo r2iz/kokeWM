@@ -17,6 +17,7 @@
 //! reads it), also through a mode change or a reset of the buffer ages.
 
 use smithay::backend::allocator::dmabuf::Dmabuf;
+use smithay::backend::allocator::format::FormatSet;
 use smithay::backend::allocator::{Allocator, Fourcc, Modifier, Slot, Swapchain};
 use smithay::backend::renderer::Color32F;
 use smithay::backend::renderer::damage::OutputDamageTracker;
@@ -28,6 +29,19 @@ use crate::output::{
     FrameIds, OutputPresenter, PlaneOutcome, PresentError, PresentOutcome, PresentRenderer,
     PresentedFrame,
 };
+
+/// The format of the offscreen buffers: the scanout format of an SDR output on the TTY.
+const FOURCC: Fourcc = Fourcc::Xrgb8888;
+
+/// The offscreen buffers' format with every modifier of `render`, the formats the renderer
+/// draws, that has it: the allocator picks one. `None`: it draws none.
+pub(crate) fn offscreen_format(render: &FormatSet) -> Option<(Fourcc, Vec<Modifier>)> {
+    let modifiers: Vec<Modifier> = (render.iter())
+        .filter(|format| format.code == FOURCC)
+        .map(|format| format.modifier)
+        .collect();
+    (!modifiers.is_empty()).then_some((FOURCC, modifiers))
+}
 
 /// The color of pixels no element covers.
 const CLEAR: Color32F = Color32F::new(0.0, 0.0, 0.0, 1.0);

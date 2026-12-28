@@ -22,7 +22,7 @@ use super::{
     TransitionSpec, Trigger, slide_step,
 };
 use crate::input::OutputId;
-use crate::wm::WindowId;
+use crate::wm::{Desk, WindowId};
 
 /// How a test's changes are drawn.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -186,8 +186,21 @@ impl<G> Driven<G> {
         choice: &TransitionChoice,
         now: MonoTime,
     ) -> Option<GhostId> {
+        self.close_on(Desk::Monitors, id, frame, area, choice, now)
+    }
+
+    /// [`Self::close`] of a window of `desk`.
+    pub(crate) fn close_on(
+        &mut self,
+        desk: Desk,
+        id: WindowId,
+        frame: Rect<f64, GlobalLogical>,
+        area: Rect<f64, GlobalLogical>,
+        choice: &TransitionChoice,
+        now: MonoTime,
+    ) -> Option<GhostId> {
         let choice = self.on_path(choice, Trigger::Close, Kind::Close, false, frame);
-        self.fx.close(id, frame, area, &choice, now)
+        self.fx.close(id, desk, frame, area, &choice, now)
     }
 
     /// [`Fx::seed_crossfade`] of a size state.

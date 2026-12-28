@@ -24,7 +24,7 @@ use crate::fx::{
 };
 use crate::input::OutputId;
 use crate::testkit::log_capture::capture;
-use crate::wm::WindowId;
+use crate::wm::{Desk, WindowId};
 
 mod turned_ghosts;
 
@@ -1088,6 +1088,7 @@ fn many_ghosts_of_a_cheap_close_are_not_stopped_while_a_heavy_one_still_is() {
             let ghost = fx
                 .close(
                     window(i),
+                    Desk::Monitors,
                     rest(),
                     rest(),
                     &choice(1, Kind::Close, false),
@@ -1100,7 +1101,7 @@ fn many_ghosts_of_a_cheap_close_are_not_stopped_while_a_heavy_one_still_is() {
         for frame in 1..=200 {
             let t = at_ms(10_000 + frame * 7);
             fx.begin_frame(OUT, t);
-            fewest = fewest.min(fx.ghosts(OUT, &output(), t).len());
+            fewest = fewest.min(fx.ghosts(OUT, Desk::Monitors, &output(), t).len());
         }
         (fx.cpu_watch().stops().len(), fewest)
     };
@@ -1171,7 +1172,7 @@ fn a_window_resized_mid_effect_is_followed_to_its_new_rest() {
 /// The ghost of window 1 closed at `now` as `chosen` says (resting at `rest()`), its image
 /// given; `None` if it closed at once.
 fn ghost(fx: &mut Fx, chosen: &TransitionChoice, now: MonoTime) -> Option<crate::fx::GhostId> {
-    let ghost = fx.close(window(1), rest(), rest(), chosen, now)?;
+    let ghost = fx.close(window(1), Desk::Monitors, rest(), rest(), chosen, now)?;
     fx.give_ghost_image(ghost, Some(()));
     Some(ghost)
 }
@@ -1179,7 +1180,7 @@ fn ghost(fx: &mut Fx, chosen: &TransitionChoice, now: MonoTime) -> Option<crate:
 /// The ghosts the frame for `t` draws, as (drawn, alpha).
 fn ghosts_at(fx: &mut Fx, t: MonoTime) -> Vec<(Rect<f64, GlobalLogical>, f64)> {
     fx.begin_frame(OUT, t);
-    fx.ghosts(OUT, &output(), t)
+    fx.ghosts(OUT, Desk::Monitors, &output(), t)
         .iter()
         .map(|g| (g.drawn, g.alpha))
         .collect()
@@ -1216,7 +1217,7 @@ fn a_declared_close_runs_on_the_ghost_through_a_hot_reload() {
 /// How the frame for `t` draws each ghost beyond moving, scaling and fading it.
 fn ghost_looks(fx: &mut Fx, t: MonoTime) -> Vec<Option<GhostLook>> {
     fx.begin_frame(OUT, t);
-    let drawn = fx.ghosts(OUT, &output(), t);
+    let drawn = fx.ghosts(OUT, Desk::Monitors, &output(), t);
     drawn.into_iter().map(|ghost| ghost.look).collect()
 }
 
@@ -1268,7 +1269,14 @@ fn a_policys_own_close_effect_bends_turns_and_shades_its_ghost() {
     let mut look_of = |effect: u32, bends: bool, masked: bool| {
         fx.end_ghosts();
         let chosen = choice(effect, Kind::Close, false);
-        let ghost = fx.close(window(1), rest(), covers, &chosen, at_ms(10_000));
+        let ghost = fx.close(
+            window(1),
+            Desk::Monitors,
+            rest(),
+            covers,
+            &chosen,
+            at_ms(10_000),
+        );
         let ghost = ghost.expect("a ghost");
         fx.give_ghost_image(ghost, Some(()));
         assert_eq!(fx.bends_ghosts(effect), bends, "effect {effect}");
@@ -1358,7 +1366,14 @@ fn a_ghost_squeezed_onto_another_output_is_drawn_there() {
     for (effect, drawn) in [(1, 1), (2, 0)] {
         fx.end_ghosts();
         let chosen = choice(effect, Kind::Close, false);
-        let ghost = fx.close(window(1), away, away, &chosen, at_ms(10_000));
+        let ghost = fx.close(
+            window(1),
+            Desk::Monitors,
+            away,
+            away,
+            &chosen,
+            at_ms(10_000),
+        );
         fx.give_ghost_image(ghost.expect("a ghost"), Some(()));
         assert_eq!(ghost_looks(&mut fx, at_ms(10_050)).len(), drawn, "{effect}");
     }
@@ -1386,14 +1401,29 @@ fn a_ghost_squeezed_as_it_turns_is_drawn_on_the_output_it_crosses() {
     };
     let context = StartContext::new(Kind::Close, false, window_rest, left);
     declared.context = Some(Box::new(context));
-    let ghost = fx.close(window(1), window_rest, window_rest, &chosen, at_ms(10_000));
+    let ghost = fx.close(
+        window(1),
+        Desk::Monitors,
+        window_rest,
+        window_rest,
+        &chosen,
+        at_ms(10_000),
+    );
     fx.give_ghost_image(ghost.expect("a ghost"), Some(()));
     let t = at_ms(10_050);
     fx.begin_frame(OUT, t);
-    let look = fx.ghosts(OUT, &left, t).pop().expect("a ghost").look;
+    let look = fx
+        .ghosts(OUT, Desk::Monitors, &left, t)
+        .pop()
+        .expect("a ghost")
+        .look;
     let squeeze = look.expect("its look").visual.squeeze.expect("a squeeze");
     assert_eq!((squeeze.into.left(), squeeze.into.top()), (300.0, 1600.0));
-    assert_eq!(fx.ghosts(OutputId(2), &right, t).len(), 1, "it crosses it");
+    assert_eq!(
+        fx.ghosts(OutputId(2), Desk::Monitors, &right, t).len(),
+        1,
+        "it crosses it"
+    );
 }
 
 /// m7-plan 4.9 (F's hot reload scenarios): an open whose choice names a declared effect runs

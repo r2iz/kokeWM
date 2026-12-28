@@ -13,6 +13,7 @@
 //!   with [`VideoStream::queue`]; each queued frame gets the next sequence number.
 
 use std::cell::RefCell;
+use std::io::{Error, ErrorKind};
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -30,7 +31,7 @@ use pipewire::stream::{StreamFlags, StreamListener, StreamRc, StreamState};
 use crate::alloc::{BufferAllocator, BufferMemory};
 use crate::cursor::CursorMeta;
 use crate::format::{self, Memory, Negotiated, StreamOffer, VideoFormat};
-use crate::spa_fill::{self, BufferTable, FrameFill};
+use crate::spa_fill::{self, BufferTable, CycleEnds, FrameFill};
 use crate::{BufferId, PipeWireRemote, StreamError};
 
 /// The configuration a client of PipeWire reads.
@@ -62,7 +63,7 @@ pub enum StreamEvent {
         /// Its memory.
         memory: BufferMemory,
     },
-    /// The buffer is free: the app may draw into it and queue it.
+    /// The buffer is free: the app may [claim](VideoStream::claim) it, draw into it and queue it.
     Free(BufferId),
     /// The buffer is gone (a new format, the end).
     Removed(BufferId),
@@ -135,8 +136,11 @@ impl PipeWire {
         let core_listener = core
             .add_listener_local()
             .error(move |id, _seq, res, message| {
-                // Errors of objects are their own; the core's breaks the connection.
-                if id == pipewire::core::PW_ID_CORE {
+                // Errors of objects are their own; the core's breaks the connection, but for
+                // the one that says the daemon had already removed an object that is let go
+                // of here: the two crossed.
+                let crossed = Error::from_raw_os_error(-res).kind() == ErrorKind::NotFound;
+                if id == pipewire::core::PW_ID_CORE && !crossed {
                     *heard.borrow_mut() = Some(message.to_owned());
                 }
                 tracing::debug!(id, res, message, "PipeWire reported an error");
@@ -207,12 +211,15 @@ impl PipeWire {
             generation_start: 0,
             retry: None,
             node: None,
+            streaming: false,
+            flow: Flow::default(),
         }));
         let buffers = spa_fill::listen(&stream, Rc::clone(&shared))
             .map_err(|e| StreamError::pipewire("follow a stream's buffers", e))?;
         let changes = stream
             .add_local_listener_with_user_data(Rc::clone(&shared))
             .state_changed(|stream, shared, _old, new| {
+                shared.borrow_mut().streams(new == StreamState::Streaming);
                 let event = match new {
                     StreamState::Paused => {
                         let mut s = shared.borrow_mut();
@@ -255,6 +262,7 @@ impl PipeWire {
             })
             .register()
             .map_err(|e| StreamError::pipewire("follow a stream", e))?;
+        let cycles = CycleEnds::listen(&stream, Rc::clone(&shared));
         let params = {
             let s = shared.borrow();
             format::enum_formats(&s.offer, s.allocator.makes_dmabufs())
@@ -268,11 +276,14 @@ impl PipeWire {
                 &mut pods,
             )
             .map_err(|e| StreamError::pipewire("connect a stream", e))?;
+        // Until the first of these a buffer queued starts a cycle by itself, also for a consumer
+        // that takes no frames yet.
+        spa_fill::trigger(&stream);
         Ok(VideoStream {
             shared,
-            seq: 0,
             _changes: changes,
             _buffers: buffers,
+            _cycles: cycles,
             stream,
         })
     }
@@ -281,18 +292,17 @@ impl PipeWire {
 /// A video stream kokeWM produces.
 pub struct VideoStream {
     shared: Rc<RefCell<Shared>>,
-    /// The sequence number of the next frame.
-    seq: u64,
     // Dropped before the stream (whose destruction they need not hear).
     _changes: StreamListener<Rc<RefCell<Shared>>>,
     _buffers: StreamListener<Rc<RefCell<Shared>>>,
+    _cycles: CycleEnds,
     stream: StreamRc,
 }
 
 impl std::fmt::Debug for VideoStream {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VideoStream")
-            .field("seq", &self.seq)
+            .field("queued", &self.shared.borrow().flow.queued)
             .finish_non_exhaustive()
     }
 }
@@ -300,14 +310,24 @@ impl std::fmt::Debug for VideoStream {
 impl VideoStream {
     /// What happened since the last call, the buffers the consumer gave back included.
     pub fn events(&mut self) -> Vec<StreamEvent> {
-        let mut shared = self.shared.borrow_mut();
-        let freed = spa_fill::dequeue_all(&self.stream, &mut shared.table);
-        for id in freed {
-            if shared.current(id) {
-                shared.events.push(StreamEvent::Free(id));
+        {
+            let mut shared = self.shared.borrow_mut();
+            let freed = spa_fill::dequeue_all(&self.stream, &mut shared.table);
+            for (id, frame) in freed {
+                if shared.current(id) {
+                    frame.inspect(|frame| shared.flow.came_back(*frame));
+                    shared.events.push(StreamEvent::Free(id));
+                }
+            }
+            for id in shared.table.done() {
+                if shared.current(id) {
+                    shared.events.push(StreamEvent::Free(id));
+                }
             }
         }
-        std::mem::take(&mut shared.events)
+        self.keep_from_a_paused_consumer();
+        self.hand_over();
+        std::mem::take(&mut self.shared.borrow_mut().events)
     }
 
     /// The node's id, once it is placed.
@@ -325,36 +345,116 @@ impl VideoStream {
         self.shared.borrow().table.len()
     }
 
+    /// Whether the free buffer `id` may be drawn into now. A consumer that is behind may begin to
+    /// read the frame it held only after it was told to be free ([`StreamEvent::Free`]): it is
+    /// not then, until told so again.
+    pub fn claim(&mut self, id: BufferId) -> bool {
+        self.shared.borrow_mut().table.claim(id)
+    }
+
     /// Hands the free buffer `id`, drawn into, to the consumer with `meta`, as the stream's
-    /// next frame. Returns the frame's sequence number.
+    /// next frame: at once, or as soon as it is heard ([`Self::events`]) to take frames.
+    /// Returns the frame's sequence number.
     ///
     /// # Errors
     /// [`StreamError::NotFree`] if `id` is not a free buffer of the stream.
     pub fn queue(&mut self, id: BufferId, meta: &FrameMeta) -> Result<u64, StreamError> {
-        let seq = self.seq;
-        let fill = FrameFill {
-            seq,
-            pts: meta.pts_ns,
-            damage: &meta.damage,
-            transform: meta.transform,
-            cursor: meta.cursor.as_ref(),
+        let seq = {
+            let mut shared = self.shared.borrow_mut();
+            let fill = FrameFill {
+                seq: shared.flow.queued,
+                pts: meta.pts_ns,
+                damage: &meta.damage,
+                transform: meta.transform,
+                cursor: meta.cursor.as_ref(),
+            };
+            if !shared.current(id) || !spa_fill::queue(&self.stream, &mut shared.table, id, &fill) {
+                return Err(StreamError::NotFree(id.0));
+            }
+            shared.flow.queue()
         };
-        let mut shared = self.shared.borrow_mut();
-        if !shared.current(id) {
-            return Err(StreamError::NotFree(id.0));
-        }
-        if !spa_fill::queue(&self.stream, &mut shared.table, id, &fill) {
-            return Err(StreamError::NotFree(id.0));
-        }
-        self.seq += 1;
+        self.hand_over();
         Ok(seq)
     }
 
-    /// Runs a graph cycle without a new frame, in which the buffers the consumer is done
-    /// with come back (a driver's buffers come back only in its cycles): after a frame found
-    /// no free buffer.
+    /// Starts the cycle of the next frame that waits for one, if the consumer takes frames and
+    /// the cycle before has ended (which wakes the app's loop).
+    fn hand_over(&mut self) {
+        let driving = spa_fill::is_driving(&self.stream);
+        let starts = self.shared.borrow_mut().starts_cycle(driving);
+        if starts {
+            spa_fill::trigger(&self.stream);
+            let left = spa_fill::frames_left(&self.stream);
+            // After it, in which the end of one given up may have been told.
+            self.shared.borrow_mut().flow.started(left);
+        }
+    }
+
+    /// Takes back the frames queued that no cycle has handed over: the consumer never sees
+    /// them, and their buffers are free again ([`StreamEvent::Free`] of the next
+    /// [`Self::events`]). One handed over is the consumer's, which may be behind and yet to
+    /// read it; none comes after a frame queued from now on. A consumer that paused may
+    /// negotiate again instead ([`StreamEvent::FormatLost`]), its buffers made again; so may
+    /// one that turns out to have paused by now, or that keeps the buffers the next frames
+    /// need. The stream ends ([`StreamEvent::Ended`]) if they can be kept from the consumer in
+    /// neither way.
+    pub fn take_back(&mut self) {
+        let flushed = self.stream.flush(false);
+        if let Err(e) = &flushed {
+            tracing::warn!(%e, "PipeWire keeps the frames queued: the stream negotiates again");
+        }
+        self.shared.borrow_mut().flow.taken_back(flushed.is_ok());
+        self.keep_from_a_paused_consumer();
+    }
+
+    /// Has a consumer negotiate again that may still get a frame from before one was taken back
+    /// ([`Flow::may_leak`]).
+    fn keep_from_a_paused_consumer(&mut self) {
+        let driving = spa_fill::is_driving(&self.stream);
+        let may_leak = {
+            let shared = self.shared.borrow();
+            shared.flow.may_leak(shared.streaming, driving)
+        };
+        if may_leak {
+            self.make_buffers_again();
+        }
+    }
+
+    /// The consumer negotiates again: its buffers are made again before it gets another frame.
+    /// (One queued into a buffer of now would reach it as an empty new one.) The stream ends if
+    /// PipeWire refuses.
+    fn make_buffers_again(&mut self) {
+        {
+            let mut shared = self.shared.borrow_mut();
+            // Without a format a new one is awaited, with buffers of its own.
+            if shared.format.is_none() {
+                return;
+            }
+            shared.retire_format();
+        }
+        self.renegotiate();
+    }
+
+    /// Has the buffers the consumer is done with come back, after a frame found no free one: they
+    /// are looked for at the end of each graph cycle, for which one without a frame runs if no
+    /// other does or is to. Such a one may show the consumer an older frame than its last: while
+    /// that may be one from before others were taken back, the buffers the app has are waited
+    /// for, and without any the consumer negotiates again ([`StreamEvent::FormatLost`]). Nothing
+    /// while it takes no frames.
     pub fn recycle(&mut self) {
-        spa_fill::trigger(&self.stream);
+        let (runs, waits) = {
+            let mut shared = self.shared.borrow_mut();
+            if !shared.flows() {
+                return;
+            }
+            let waits = shared.table.out().any(|id| shared.current(id));
+            (shared.flow.recycle(), waits)
+        };
+        if runs {
+            self.hand_over();
+        } else if !waits {
+            self.make_buffers_again();
+        }
     }
 
     /// Offers `offer` from now on (a source of another size): the consumer negotiates
@@ -370,15 +470,20 @@ impl VideoStream {
                 s.retire_format();
             }
         }
-        self.renegotiate()
+        self.offer_again()
     }
 
     /// Offers the formats again, from the start (the modifier unfixed): after a device loss,
-    /// the consumer negotiates again and the buffers are made again.
-    ///
-    /// # Errors
-    /// PipeWire refused the new parameters.
-    pub fn renegotiate(&mut self) -> Result<(), StreamError> {
+    /// the consumer negotiates again and the buffers are made again. The stream ends
+    /// ([`StreamEvent::Ended`]) if PipeWire refuses.
+    pub fn renegotiate(&mut self) {
+        if let Err(e) = self.offer_again() {
+            let ended = StreamEvent::Ended(e.to_string());
+            self.shared.borrow_mut().events.push(ended);
+        }
+    }
+
+    fn offer_again(&mut self) -> Result<(), StreamError> {
         let params = {
             let mut s = self.shared.borrow_mut();
             s.fixed = None;
@@ -416,6 +521,154 @@ pub(crate) struct Shared {
     generation_start: u64,
     retry: Option<Retry>,
     node: Option<u32>,
+    /// The consumer takes frames (it is there, and not paused).
+    streaming: bool,
+    flow: Flow,
+}
+
+/// Where the frames queued into the buffers of now are, as far as the stream can tell.
+///
+/// A cycle takes one frame of the stream's queue into its port, which holds one at a time, and
+/// from there to the consumer. Two places keep a frame out of any flush's reach:
+///
+/// - The port, if the consumer has paused and is not heard of yet: the first cycle once it goes
+///   on hands that frame over. It has gone once a frame queued after it comes back.
+/// - The link: it holds the frames of the last two cycles in turn, and a consumer that wakes up
+///   reads the last cycle's. One that is behind has left them unread, and a cycle without a
+///   frame, which writes none, has it read the one of two cycles ago, after the newer one. So
+///   none runs that is not needed, and none at all while a frame from before others were taken
+///   back may be there.
+///
+/// Buffers made again hold nothing from before in either.
+///
+/// Each cycle waits for the end of the one before: PipeWire cuts one short that is running when
+/// another starts, and wakes the consumer once for both.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Flow {
+    /// The frames queued so far: the next one's sequence number.
+    queued: u64,
+    /// Those that wait in the stream for a cycle.
+    waiting: u32,
+    /// The port may hold a frame that the next cycle hands over before those.
+    port: bool,
+    /// Buffers are to come back, and no frame waits: a cycle without one is to run.
+    empty: bool,
+    /// A cycle was started whose end was not heard.
+    running: bool,
+    /// How often another one was wanted since.
+    late: u32,
+    /// A cycle handed a frame over since frames were last taken back.
+    handed: bool,
+    /// The frames to hand over until the link holds none from before some were taken back.
+    unread: u32,
+    /// Frames were taken back after a cycle had handed one over: some of those before this one.
+    withdrew: Option<u64>,
+    /// The consumer was heard to pause after a cycle, or the end of one was not heard: the port
+    /// may hold one of those before this one.
+    stuck: Option<u64>,
+}
+
+/// The end of a cycle is waited for until this many others were wanted
+/// (`pw_stream_trigger_process`: "three times the quantum").
+const LATE_CYCLES: u32 = 3;
+/// The frames a link holds for a consumer (`spa_io_async_buffers`).
+const LINK_FRAMES: u32 = 2;
+
+impl Flow {
+    /// A frame was queued: its sequence number.
+    fn queue(&mut self) -> u64 {
+        let seq = self.queued;
+        self.queued += 1;
+        self.waiting = (self.waiting + 1).min(format::BUFFERS.unsigned_abs());
+        self.want();
+        seq
+    }
+
+    /// Another cycle is wanted: one that runs is given up if its end is long due, as PipeWire
+    /// need not tell of it.
+    fn want(&mut self) {
+        if !self.running {
+            return;
+        }
+        self.late += 1;
+        if self.late > LATE_CYCLES {
+            self.stuck = Some(self.queued);
+            (self.port, self.running) = (true, false);
+        }
+    }
+
+    /// Buffers are to come back: at the end of the cycle that runs or of the next one, without a
+    /// frame if none waits. False if that one may not run, as a frame from before others were
+    /// taken back may be unread.
+    fn recycle(&mut self) -> bool {
+        self.want();
+        if self.waiting > 0 || self.running {
+            return true;
+        }
+        self.empty = self.unread == 0;
+        self.empty
+    }
+
+    /// A cycle was started, which left `left` frames in the stream's queue (or fewer).
+    fn started(&mut self, left: u64) {
+        (self.running, self.late, self.empty) = (true, 0, false);
+        self.handed |= self.port || self.waiting > 0;
+        if self.waiting > 0 {
+            self.unread = self.unread.saturating_sub(1);
+        }
+        // It took one of them, unless the port still held another.
+        let held = std::mem::take(&mut self.port) && left >= u64::from(self.waiting);
+        let waiting = self.waiting.saturating_sub(u32::from(!held));
+        self.waiting = u32::try_from(left).map_or(waiting, |left| waiting.min(left));
+    }
+
+    /// The cycle that ran has ended.
+    fn ended(&mut self) {
+        self.running = false;
+    }
+
+    /// The consumer was heard to take no more frames for now.
+    fn paused(&mut self) {
+        if self.handed || self.withdrew.is_some() {
+            self.stuck = Some(self.queued);
+        }
+    }
+
+    /// The consumer was heard to take frames: the one in the port goes out first.
+    fn went_on(&mut self) {
+        (self.port, self.running) = (self.stuck.is_some(), false);
+    }
+
+    /// The buffer of the frame `seq` came back: the port has had it, and holds none from before.
+    fn came_back(&mut self, seq: u64) {
+        for mark in [&mut self.withdrew, &mut self.stuck] {
+            mark.take_if(|before| seq >= *before);
+        }
+    }
+
+    /// The frames queued were taken back; not `flushed`, they are all in the stream still.
+    fn taken_back(&mut self, flushed: bool) {
+        let kept = !flushed && (self.waiting > 0 || self.handed);
+        // Their buffers come back now, which tells nothing of the port.
+        if self.handed || kept || self.withdrew.is_some() {
+            self.withdrew = Some(self.queued);
+        }
+        if kept || self.stuck.is_some() {
+            self.stuck = Some(self.queued);
+        }
+        if self.handed {
+            self.unread = LINK_FRAMES;
+        }
+        (self.waiting, self.empty, self.handed) = (0, false, false);
+    }
+
+    /// Whether a frame from before others were taken back may still reach the consumer, which is
+    /// `streaming` or not, after a later one. The cycles of another node than this one, not
+    /// `driving`, run without a frame as they will.
+    fn may_leak(self, streaming: bool, driving: bool) -> bool {
+        let in_port = self.withdrew.is_some() && (self.stuck.is_some() || !streaming);
+        in_port || (self.unread > 0 && !driving)
+    }
 }
 
 enum Rejection {
@@ -438,6 +691,38 @@ struct Layout {
 }
 
 impl Shared {
+    /// The consumer takes frames from now on, or takes none for now.
+    fn streams(&mut self, streaming: bool) {
+        match (std::mem::replace(&mut self.streaming, streaming), streaming) {
+            (true, false) => self.flow.paused(),
+            (false, true) => self.flow.went_on(),
+            _ => {}
+        }
+    }
+
+    /// Whether a cycle hands a frame over: into the buffers of a format taken, to a consumer
+    /// that takes it.
+    fn flows(&self) -> bool {
+        self.streaming && self.format.is_some()
+    }
+
+    /// Whether a cycle is to be started now ([`Flow::started`] once it is): the stream is
+    /// `driving` its graph. (Another's cycles hand the frames over as well.)
+    fn starts_cycle(&mut self, driving: bool) -> bool {
+        let flows = self.flows();
+        let flow = &mut self.flow;
+        if !flows || !(flow.port || flow.waiting > 0 || flow.empty) {
+            return false;
+        }
+        flow.handed |= !driving;
+        driving && !flow.running
+    }
+
+    /// A cycle the stream started has ended.
+    pub(crate) fn cycle_ended(&mut self) {
+        self.flow.ended();
+    }
+
     fn current(&self, id: BufferId) -> bool {
         self.format.is_some() && id.0 >= self.generation_start
     }
@@ -454,8 +739,7 @@ impl Shared {
     }
 
     fn offered(&self, format: VideoFormat) -> bool {
-        format.width == self.offer.width
-            && format.height == self.offer.height
+        self.offer.takes(format.width, format.height)
             && self.offer.formats.iter().any(|f| {
                 f.fourcc == format.fourcc
                     && match format.memory {
@@ -588,7 +872,12 @@ impl Shared {
         if let Memory::Dmabuf { .. } = format.memory {
             self.fixed = Some((format, layout));
         }
-        self.format = Some(format);
+        if self.format.replace(format).is_none() {
+            self.flow = Flow {
+                queued: self.flow.queued,
+                ..Flow::default()
+            };
+        }
         self.retry = None;
         tracing::info!(
             fourcc = format.fourcc,
@@ -717,6 +1006,7 @@ mod tests {
             offer: StreamOffer {
                 width: 1920,
                 height: 1080,
+                sizes: None,
                 max_fps: 60,
                 formats: vec![FormatOffer {
                     fourcc: XRGB8888,
@@ -735,6 +1025,278 @@ mod tests {
             generation_start: 0,
             retry: None,
             node: None,
+            streaming: false,
+            flow: Flow::default(),
+        }
+    }
+
+    /// The consumer takes a format (again).
+    fn takes_format(shared: &mut Shared) {
+        let offered = format::enum_formats(&shared.offer, false);
+        shared.format_taken(&offered[0]).expect("taken");
+        assert!(shared.format.is_some());
+    }
+
+    /// Starts a cycle if one is to be; the port held no frame. Whether it was.
+    fn cycle(shared: &mut Shared) -> bool {
+        let starts = shared.starts_cycle(true);
+        if starts {
+            let left = shared.flow.waiting.saturating_sub(1);
+            shared.flow.started(left.into());
+        }
+        starts
+    }
+
+    /// A frame queued: whether a cycle is started then.
+    fn queued(shared: &mut Shared) -> bool {
+        shared.flow.queue();
+        cycle(shared)
+    }
+
+    /// How many cycles run, each after the one before ended.
+    fn cycles(shared: &mut Shared) -> u32 {
+        let mut cycles = 0;
+        shared.flow.ended();
+        while cycle(shared) {
+            cycles += 1;
+            shared.flow.ended();
+        }
+        cycles
+    }
+
+    fn may_leak(shared: &Shared) -> bool {
+        shared.flow.may_leak(shared.streaming, true)
+    }
+
+    /// A stream whose consumer takes frames.
+    fn streaming() -> Shared {
+        let mut stream = shared(&[]);
+        takes_format(&mut stream);
+        stream.streams(true);
+        stream
+    }
+
+    /// A frame waits where it can be taken back until its consumer takes frames.
+    #[test]
+    fn no_cycle_hands_a_frame_to_a_consumer_that_takes_none() {
+        let mut stream = shared(&[]);
+        stream.streams(true);
+        assert!(!queued(&mut stream), "no format is taken");
+        takes_format(&mut stream);
+        assert!(queued(&mut stream));
+        assert_eq!(cycles(&mut stream), 0, "once");
+        stream.streams(false);
+        assert!(!queued(&mut stream), "it paused");
+        stream.streams(true);
+        assert!(cycle(&mut stream), "it goes on");
+        stream.retire_format();
+        assert!(!queued(&mut stream), "its buffers go");
+    }
+
+    /// A cycle hands one frame over: a consumer that goes on gets the last one queued, not the
+    /// first of those that waited. No cycle follows without a frame.
+    #[test]
+    fn a_consumer_that_goes_on_is_owed_a_cycle_for_each_frame() {
+        let mut stream = shared(&[]);
+        takes_format(&mut stream);
+        for _ in 0..3 {
+            assert!(!queued(&mut stream));
+        }
+        stream.streams(true);
+        assert_eq!(cycles(&mut stream), 3);
+        stream.streams(false);
+        for _ in 0..2 {
+            assert!(!queued(&mut stream));
+        }
+        stream.streams(true);
+        let mut held = stream.flow;
+        assert_eq!(cycles(&mut stream), 2, "the port held none");
+        held.started(2);
+        assert_eq!(held.waiting, 2, "it handed over the one in the port");
+        held.started(1);
+        assert_eq!(held.waiting, 1);
+    }
+
+    /// A cycle cuts one short that still runs: each waits for the end of the one before.
+    #[test]
+    fn a_cycle_waits_for_the_one_before() {
+        let mut stream = streaming();
+        assert!(queued(&mut stream));
+        assert!(!queued(&mut stream), "one runs");
+        assert!(!cycle(&mut stream), "whenever it is looked at");
+        stream.flow.ended();
+        assert!(!stream.starts_cycle(false), "another drives the graph");
+        assert!(cycle(&mut stream));
+        assert_eq!(cycles(&mut stream), 0);
+        stream.flow.taken_back(true);
+        assert!(!may_leak(&stream), "none was cut short");
+    }
+
+    /// PipeWire may tell of no end of a cycle: one is given up once others were wanted in vain,
+    /// and what it may have left in the port goes out first, or is kept back.
+    #[test]
+    fn a_cycle_whose_end_is_not_heard_is_given_up() {
+        let mut stream = streaming();
+        assert!(queued(&mut stream));
+        for _ in 0..LATE_CYCLES {
+            assert!(!queued(&mut stream), "it may still end");
+        }
+        let mut full = stream.flow;
+        assert!(full.recycle());
+        assert!(!full.running, "it is given up");
+        full.taken_back(true);
+        assert!(full.may_leak(true, true));
+
+        for _ in 0..1000 {
+            queued(&mut stream);
+        }
+        assert!(
+            cycles(&mut stream) <= format::BUFFERS.unsigned_abs(),
+            "no more than there are buffers"
+        );
+    }
+
+    /// The frames that waited for a consumer that goes on say nothing of the cycle that runs
+    /// then.
+    #[test]
+    fn a_cycle_is_not_late_for_the_frames_queued_before_it() {
+        let mut stream = shared(&[]);
+        takes_format(&mut stream);
+        for _ in 0..format::BUFFERS {
+            queued(&mut stream);
+        }
+        stream.streams(true);
+        assert!(cycle(&mut stream));
+        assert!(stream.flow.recycle());
+        assert!(!cycle(&mut stream), "it runs");
+        assert_eq!(cycles(&mut stream), format::BUFFERS.unsigned_abs() - 1);
+    }
+
+    /// A consumer that is behind reads a frame of two cycles ago in a cycle without one: none
+    /// runs until the frames after a switch have taken the places of those before.
+    #[test]
+    fn no_cycle_without_a_frame_runs_while_one_from_before_may_be_unread() {
+        let mut stream = streaming();
+        assert!(stream.flow.recycle(), "nothing was taken back");
+        assert_eq!(cycles(&mut stream), 1);
+        stream.flow.taken_back(true);
+        assert!(stream.flow.recycle(), "none was handed over");
+        assert_eq!(cycles(&mut stream), 1);
+
+        assert!(queued(&mut stream));
+        assert!(stream.flow.recycle(), "its end has the buffers come back");
+        assert_eq!(cycles(&mut stream), 0, "and none follows it");
+        assert!(stream.flow.recycle());
+        stream.flow.taken_back(true);
+        assert_eq!(cycles(&mut stream), 0, "nor one that was to");
+        for _ in 0..LINK_FRAMES {
+            assert!(!stream.flow.recycle());
+            assert_eq!(cycles(&mut stream), 0);
+            stream.flow.queue();
+            assert!(stream.flow.recycle(), "this one's cycle has them come back");
+            assert_eq!(cycles(&mut stream), 1);
+        }
+        assert!(stream.flow.recycle());
+        assert_eq!(cycles(&mut stream), 1);
+
+        assert!(queued(&mut stream));
+        stream.flow.ended();
+        stream.flow.taken_back(true);
+        assert!(queued(&mut stream));
+        for _ in 0..LATE_CYCLES {
+            assert!(stream.flow.recycle(), "it may still end");
+        }
+        assert!(!stream.flow.recycle(), "it is given up, and none follows");
+        stream.retire_format();
+        takes_format(&mut stream);
+        assert!(stream.flow.recycle(), "its buffers are new");
+    }
+
+    /// Another node's cycles run without a frame whenever none waits.
+    #[test]
+    fn a_frame_from_before_may_leak_through_the_cycles_of_another() {
+        let mut stream = streaming();
+        stream.flow.queue();
+        assert!(!stream.starts_cycle(false));
+        stream.flow.taken_back(true);
+        assert!(stream.flow.may_leak(true, false));
+        assert!(!stream.flow.may_leak(true, true));
+    }
+
+    /// A frame taken back may reach a consumer that paused after its cycle, though it went on
+    /// before it was taken back, or before the pause was heard; not one that waited in the
+    /// stream, one whose consumer never paused, or one in buffers that were made again.
+    #[test]
+    fn a_frame_taken_back_may_leak_only_through_a_pause_after_its_cycle() {
+        let mut stream = shared(&[]);
+        takes_format(&mut stream);
+        assert!(!queued(&mut stream));
+        stream.flow.taken_back(true);
+        assert!(!may_leak(&stream), "no cycle was started for it");
+
+        stream.streams(true);
+        assert!(queued(&mut stream));
+        stream.flow.taken_back(true);
+        assert!(!may_leak(&stream), "it runs");
+        stream.streams(false);
+        assert!(may_leak(&stream), "it paused before that was heard");
+        stream.streams(true);
+        assert!(may_leak(&stream), "it went on before it was looked at");
+
+        stream.retire_format();
+        takes_format(&mut stream);
+        assert!(!may_leak(&stream), "its buffers are new");
+        assert!(queued(&mut stream));
+        stream.streams(false);
+        assert!(!may_leak(&stream), "it is still to be seen");
+        stream.streams(true);
+        stream.flow.taken_back(true);
+        assert!(may_leak(&stream), "it paused before it was taken back");
+    }
+
+    /// Once a frame queued after a pause comes back, what the port held then has gone: a pause
+    /// long over has no consumer negotiate again.
+    #[test]
+    fn a_pause_is_over_once_a_later_frame_comes_back() {
+        let mut stream = streaming();
+        let before = stream.flow.queued;
+        queued(&mut stream);
+        stream.streams(false);
+        stream.streams(true);
+        let after = stream.flow.queued;
+        queued(&mut stream);
+
+        let mut early = stream.flow;
+        early.came_back(before);
+        early.taken_back(true);
+        assert!(
+            early.may_leak(true, true),
+            "one from before the pause tells nothing"
+        );
+
+        stream.flow.came_back(after);
+        stream.flow.taken_back(true);
+        assert!(!may_leak(&stream), "it has long gone on");
+        stream.flow.came_back(after);
+        stream.streams(false);
+        assert!(may_leak(&stream), "one taken back comes back too");
+
+        stream.flow.came_back(stream.flow.queued);
+        assert!(!may_leak(&stream), "one queued after it does not");
+    }
+
+    /// What PipeWire does not give back stays in the stream, whoever takes frames.
+    #[test]
+    fn frames_that_are_not_given_back_may_leak() {
+        for streaming in [false, true] {
+            let mut stream = shared(&[]);
+            takes_format(&mut stream);
+            stream.streams(streaming);
+            stream.flow.taken_back(false);
+            assert!(!may_leak(&stream), "there is none");
+            assert_eq!(queued(&mut stream), streaming);
+            stream.flow.taken_back(false);
+            assert!(may_leak(&stream), "{streaming}");
         }
     }
 

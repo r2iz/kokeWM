@@ -162,7 +162,7 @@ impl State {
             Paced::Frames(SourceKey::Output(id)) => {
                 self.capture.redacted_waits.wait((id, Audience::Share))
             }
-            Paced::Frames(SourceKey::Toplevel(_)) | Paced::Cursor(_) => false,
+            Paced::Frames(SourceKey::Toplevel(_)) | Paced::Cursor(_) | Paced::Nothing => false,
         }
     }
 

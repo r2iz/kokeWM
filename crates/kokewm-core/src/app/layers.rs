@@ -180,8 +180,8 @@ impl State {
     }
 
     /// What `at` is on among the layer surfaces drawn in `layer` (a scene layer of the layer
-    /// shell): the frontmost surface there (a popup before its surface), by its input
-    /// region.
+    /// shell) on the desk there: the frontmost surface there (a popup before its surface), by
+    /// its input region.
     pub(super) fn layer_hit(
         &self,
         layer: SceneLayer,
@@ -190,7 +190,8 @@ impl State {
         let layer = FRONT_TO_BACK
             .into_iter()
             .find(|&l| scene_layer(l) == layer)?;
-        self.outputs.iter().find_map(|(_, entry)| {
+        let on_desk = self.outputs.on_desk(self.outputs.desk_at(at));
+        on_desk.into_iter().find_map(|(_, entry)| {
             let origin = entry.frame.origin().to_f64();
             let map = layer_map_for_output(&entry.output);
             live_on(&map, layer).find_map(|surface| {
@@ -394,8 +395,8 @@ impl State {
             surfaces.into_iter().filter(IsAlive::alive).collect()
         };
         let to = self
-            .pointer_output()
-            .or_else(|| self.outputs.iter().next().map(|(id, _)| id));
+            .pointer_monitor()
+            .or_else(|| self.outputs.monitors().next().map(|(id, _)| id));
         for surface in surfaces {
             let root = surface.wl_surface().clone();
             match to {
@@ -612,8 +613,8 @@ impl WlrLayerShellHandler for State {
         let on = match &output {
             Some(output) => self.output_named(output),
             None => self
-                .pointer_output()
-                .or_else(|| self.outputs.iter().next().map(|(id, _)| id)),
+                .pointer_monitor()
+                .or_else(|| self.outputs.monitors().next().map(|(id, _)| id)),
         };
         tracing::debug!(?layer, ?on, named_output, "a new layer surface");
         let key = SurfaceKey(self.layers.next_key);

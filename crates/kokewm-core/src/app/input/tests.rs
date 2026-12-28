@@ -2136,6 +2136,94 @@ fn agent_consent_needs_a_physical_click_and_take_consumes_both_edges() {
     assert!(!f.state().agent_input_busy());
 }
 
+/// A virtual output, which is put before the desk (ADR-051).
+fn virtual_output(f: &mut Fixture) -> crate::input::OutputId {
+    let mode = crate::app::virtual_outputs::mode(1280, 720, 60).unwrap();
+    f.state_mut().want_virtual_output(mode).unwrap();
+    *f.follow_virtual_outputs().last().unwrap()
+}
+
+/// A program's pointer on a virtual output takes no window along that the user holds: it
+/// waits at the edge of the monitors until the button is up (ADR-051).
+#[test]
+fn a_virtual_pointer_does_not_change_sides_with_a_button_down() {
+    let (mut f, mut app, _, _) = two_windows();
+    let made = virtual_output(&mut f);
+    f.roundtrip(&mut app).unwrap();
+    f.roundtrip(&mut app).unwrap();
+    let monitor = f.output_id();
+    let there = app.virtual_pointer(Some("VIRTUAL-1")).unwrap();
+    let mut points = |f: &mut Fixture| {
+        there.motion_absolute(1, 50, 50, 100, 100);
+        there.frame();
+        f.roundtrip(&mut app).unwrap();
+        f.state().pointer_output()
+    };
+    f.pointer_at(20.0, 20.0);
+    f.button(BTN_LEFT, true);
+    assert_eq!(points(&mut f), Some(monitor));
+    f.button(BTN_LEFT, false);
+    assert_eq!(points(&mut f), Some(made));
+}
+
+/// Nobody at the desk sees a virtual output: a request is asked and answered on the monitors
+/// alone, and the frames of one neither confirm a panel nor end the request.
+#[test]
+fn agent_consent_is_asked_and_given_on_the_monitors_alone() {
+    use crate::app::agent::{Decision, Scope};
+    let (mut f, _app, _, _) = two_windows();
+    let made = virtual_output(&mut f);
+    let monitor = f.output_id();
+    let peer = f.state_mut().agent_connect(200).unwrap();
+    f.state_mut().agent_propose(peer, Scope::Desktop).unwrap();
+    let on = |f: &mut Fixture| {
+        let state = f.state_mut();
+        assert!(state.scene_for(made).scanout_panels.is_empty());
+        let frame = crate::output::FrameId(state.agent_revision());
+        state.agent_submitted(made, frame);
+        state.agent_shown(made, frame);
+        assert!(!state.agent_visible(made));
+    };
+    on(&mut f);
+    assert!(f.state().agent_panel().pending.is_some(), "it goes on");
+    show_controls(&mut f);
+    on(&mut f);
+    let _clock = after_consent_delay(&f);
+    assert!(f.state().agent_panel().armed, "the monitor shows it");
+
+    let allow = control_at(&f, Decision::Allow);
+    for (output, given) in [(made, false), (monitor, true)] {
+        f.inject(InputEvent::PointerMotionAbsolute {
+            output,
+            at: Point::new(allow.x(), allow.y()),
+            time_us: 1,
+        });
+        assert_eq!(f.state().pointer_output(), Some(output));
+        for pressed in [true, false] {
+            f.button(BTN_LEFT, pressed);
+        }
+        assert_eq!(f.state().agent_desktop(), given, "{output:?}");
+    }
+    on(&mut f);
+    show_controls(&mut f);
+    on(&mut f);
+    assert!(f.state().agent_desktop(), "it goes on with a share");
+}
+
+/// With no monitor there is nobody to ask.
+#[test]
+fn agent_consent_is_not_given_without_a_monitor() {
+    use crate::app::agent::Scope;
+    let (mut f, _app, _, _) = two_windows();
+    virtual_output(&mut f);
+    let monitor = f.output_id();
+    assert!(f.state_mut().remove_output(monitor));
+    f.follow_virtual_outputs();
+    let peer = f.state_mut().agent_connect(200).unwrap();
+    assert!(f.state_mut().agent_propose(peer, Scope::Desktop).is_err());
+    assert!(f.state().agent_panel().pending.is_none());
+}
+
 #[test]
 fn agent_desktop_reclaim_during_a_policy_wait_does_not_replay_keys_or_resets() {
     use crate::app::agent::{Decision, Scope};

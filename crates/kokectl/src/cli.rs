@@ -96,7 +96,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, UsageError> {
                 });
         }
         [
-            "outputs" | "input-devices" | "toplevel" | "workspace" | "session",
+            "outputs" | "input-devices" | "toplevel" | "workspace" | "share" | "session",
             ..,
         ] => {
             return shell::parse(&words);
@@ -912,6 +912,10 @@ mod tests {
             }
             Request::WorkspaceList => "workspace list [--json]",
             Request::WorkspaceActivate { .. } => "workspace activate WORKSPACE [--json]",
+            Request::ShareWindow { .. } => "share window WINDOW|--focused [--json]",
+            Request::ShareOutput { .. } => "share output NAME|--focused [--json]",
+            Request::ShareNothing => "share none [--json]",
+            Request::ShareStatus => "share status [--json]",
             Request::SessionExit => "session exit [--json]",
             Request::Version => "version",
             Request::EffectsStatus => "effects status",
@@ -1311,6 +1315,12 @@ mod tests {
             "workspace activate two",
             "workspace activate -1",
             "workspace activate 2 3",
+            "share",
+            "share window",
+            "share output",
+            "share output DP-2 extra",
+            "share none DP-2",
+            "share status extra",
         ];
         for line in table {
             assert!(parse(&args(line)).is_err(), "{line:?}");

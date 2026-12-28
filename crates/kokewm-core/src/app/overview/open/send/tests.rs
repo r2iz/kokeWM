@@ -10,9 +10,9 @@ use crate::app::overview::declared::choice::numbered;
 use crate::app::overview::declared::mode::ItemId;
 use crate::input::OutputId;
 use crate::output::configure::HeadIdentity;
-use crate::wm::WindowId;
 use crate::wm::groups::{GroupId, Groups, OutputSlot};
 use crate::wm::ops::WindowMode;
+use crate::wm::{Desk, WindowId};
 
 fn at(x: f64, y: f64) -> Point<f64, GlobalLogical> {
     Point::new(x, y)
@@ -127,16 +127,18 @@ fn a_sent_window_keeps_its_place_where_the_place_would_be_another_output_s() {
     groups.set_outputs(vec![
         OutputSlot {
             id: a,
+            desk: Desk::Monitors,
             head: head("DP-1"),
             rect: a_area,
         },
         OutputSlot {
             id: b,
+            desk: Desk::Monitors,
             head: head("DP-2"),
             rect: Rect::new(at(1280.0, 0.0), size(2560.0, 800.0)).expect("a rect"),
         },
     ]);
-    let on_a = |r: Rect<f64, GlobalLogical>| groups.output_of(r) == Some(a);
+    let on_a = |r: Rect<f64, GlobalLogical>| groups.output_of(Desk::Monitors, r) == Some(a);
     let wide = Rect::new(at(-400.0, 100.0), size(2700.0, 600.0)).expect("a rect");
     assert!(on_a(wide), "A's window");
     let to = placed((10.0, 10.0), at(500.0, 300.0), wide.size(), a_area);

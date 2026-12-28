@@ -922,6 +922,7 @@ fn a_face_whose_name_another_process_owns_is_not_published() {
     let other_state = DisplayState {
         monitors: vec![Monitor {
             id: id("OTHER-1", "OTH", "other", "9"),
+            instance: 1,
             display_name: "other".into(),
             builtin: false,
             modes: Vec::new(),
@@ -1359,6 +1360,7 @@ fn dp2_state() -> DisplayState {
     DisplayState {
         monitors: vec![Monitor {
             id: dp2.clone(),
+            instance: 5,
             display_name: "GSM 27GN950".into(),
             builtin: false,
             modes: vec![MonitorMode {
@@ -1530,7 +1532,8 @@ fn only_the_portal_backend_casts_and_a_session_answers_its_owner_on_a_private_bu
     assert_eq!(
         cast.source,
         CastSource::Monitor {
-            connector: "DP-2".into()
+            connector: "DP-2".into(),
+            instance: 5
         }
     );
     assert_eq!(cast.cursor, CursorMode::Metadata);
@@ -1625,6 +1628,67 @@ fn a_window_streams_parameters_tell_the_size_its_share_shows_on_a_private_bus() 
     let second = record();
     assert_eq!(size(&second), (80, 60), "a later stream: the size then");
     assert_eq!(size(&first), (64, 48), "the first stream keeps its own");
+    drop(service);
+}
+
+/// ADR-051 on a private bus: `RecordVirtual` as xdg-desktop-portal-gnome 51 calls it (the
+/// record of its order against Mutter 51): the stream's parameters are empty, for its consumer
+/// chooses the size, and `Start` starts a cast of a virtual monitor; only the backend may.
+#[test]
+fn a_virtual_monitor_is_recorded_without_parameters_on_a_private_bus() {
+    use koke_dbus::mutter::{CastSource, CursorMode};
+    use zbus::zvariant::OwnedObjectPath;
+
+    let sandbox = sandbox("sv");
+    let bus = PrivateBus::start(&sandbox, BusKind::Session, &[]).expect("a bus");
+    let fake = Arc::new(FakeMutterBackend::new(dp2_state(), FakeAnswers::Answer));
+    let (service, _handle, events) = start(address(&bus), fake.clone());
+    assert_eq!(events.recv_timeout(TIMEOUT), Ok(DbusEvent::Ready));
+    let other = Client::connect(&address(&bus)).unwrap().conn;
+    let backend = Client::connect(&address(&bus)).unwrap().conn;
+    backend.request_name(PORTAL_BACKEND).unwrap();
+    let no_props: Props = Props::new();
+    let reply = cast_call(
+        &backend,
+        SCREEN_CAST_PATH,
+        SCREEN_CAST,
+        "CreateSession",
+        &(&no_props,),
+    )
+    .expect("a session");
+    let session: OwnedObjectPath = reply.body().deserialize().unwrap();
+
+    let embedded: Props = [("cursor-mode".to_owned(), OwnedValue::from(1_u32))].into();
+    let record = |conn| {
+        let args = (&embedded,);
+        cast_call(conn, session.as_str(), CAST_SESSION, "RecordVirtual", &args)
+    };
+    assert_eq!(
+        error_name(record(&other)),
+        "org.freedesktop.DBus.Error.AccessDenied"
+    );
+    let reply = record(&backend).expect("a stream");
+    let stream: OwnedObjectPath = reply.body().deserialize().unwrap();
+    let parameters: Props = zbus::blocking::fdo::PropertiesProxy::builder(&backend)
+        .destination(SCREEN_CAST)
+        .unwrap()
+        .path(stream.as_str())
+        .unwrap()
+        .build()
+        .unwrap()
+        .get(CAST_STREAM.try_into().unwrap(), "Parameters")
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert!(parameters.is_empty(), "{parameters:?}");
+
+    cast_call(&backend, session.as_str(), CAST_SESSION, "Start", &()).expect("started");
+    let casts = fake.casts();
+    let [cast] = &casts[..] else {
+        panic!("one cast: {casts:?}");
+    };
+    assert_eq!(cast.source, CastSource::Virtual);
+    assert_eq!(cast.cursor, CursorMode::Embedded);
     drop(service);
 }
 

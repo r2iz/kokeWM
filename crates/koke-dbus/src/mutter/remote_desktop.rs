@@ -172,8 +172,10 @@ impl Remotes {
             self.clipboards.admit(ClipboardUser::Remote(id), owner);
         }
         let started = async {
+            let casts = streams.iter().flat_map(|(_, streams)| streams);
+            let casts = casts.map(|(_, request)| request.id).collect();
             let locks = self
-                .answer(|answer| RemoteRequest::Start(id, answer))
+                .answer(|answer| RemoteRequest::Start(id, casts, answer))
                 .await?;
             // It may have closed meanwhile (its owner left).
             self.table().check(id, caller).map_err(refused)?;
@@ -827,6 +829,7 @@ mod tests {
         let id = d.remotes.table().create(":1.4").unwrap();
         let monitor = || CastSource::Monitor {
             connector: "DP-2".into(),
+            instance: 1,
         };
         let stream = |n| {
             d.casts

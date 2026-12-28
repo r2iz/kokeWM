@@ -22,7 +22,7 @@ use crate::app::agent::Decision;
 use crate::app::ime::virtual_keyboard::Read;
 use crate::app::input_capture::CaptureEnd;
 use crate::input::binding::Mods;
-use crate::input::constraint::onto_desktop;
+use crate::input::constraint::{Motion, onto_desktop};
 use crate::input::own_keymap::SeatKeymap;
 use crate::input::{AxisFrame, AxisSource, InputEvent, KeySource, emergency};
 
@@ -64,7 +64,9 @@ pub(in crate::app) enum SenderInput {
         dx: f64,
         dy: f64,
     },
-    /// To this point, or the nearest one an output shows.
+    /// To this point, or the nearest one an output shows; while a button is down or a window is
+    /// dragged, the nearest one of the monitors, or of the virtual output the pointer is on
+    /// (`State::pointer_may_hold_a_window`).
     MotionTo(Point<f64, GlobalLogical>),
     Scroll(SenderScroll),
 }
@@ -195,7 +197,8 @@ impl State {
                 }
             }
             SenderInput::MotionTo(at) => {
-                if let Some(motion) = self.motion_to(at) {
+                let desktop = self.desktop_for(self.pointer_location(), Motion::To(at));
+                if let Some(motion) = self.motion_to(at, &desktop) {
                     self.sender_event(motion);
                 }
             }
@@ -280,18 +283,17 @@ impl State {
         self.read_own_press(Some(keysym))
     }
 
-    /// The motion of a pointer to `at`, or to the nearest point an output shows.
-    pub(super) fn motion_to(&self, at: Point<f64, GlobalLogical>) -> Option<InputEvent> {
+    /// The motion of a pointer to `at`, or to the nearest point of `desktop`.
+    pub(super) fn motion_to(
+        &self,
+        at: Point<f64, GlobalLogical>,
+        desktop: &[Rect<f64, GlobalLogical>],
+    ) -> Option<InputEvent> {
         if !(at.x().is_finite() && at.y().is_finite()) {
             return None;
         }
         let area = |frame: &koke_geom::OutputFrame| frame.logical_rect().to_f64();
-        let desktop: Vec<Rect<f64, GlobalLogical>> = self
-            .outputs
-            .iter()
-            .map(|(_, entry)| area(&entry.frame))
-            .collect();
-        let at = onto_desktop(at, &desktop)?;
+        let at = onto_desktop(at, desktop)?;
         let (output, entry) = self
             .outputs
             .iter()

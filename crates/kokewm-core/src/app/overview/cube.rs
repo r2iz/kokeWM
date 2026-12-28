@@ -223,7 +223,7 @@ impl State {
         if self.session_locked() || self.mode_owns_pointer() {
             return false;
         }
-        let Some(output) = self.pointer_output() else {
+        let Some(output) = self.pointer_monitor() else {
             return false;
         };
         let Some((groups, shown)) = self.windows.group_row(output) else {

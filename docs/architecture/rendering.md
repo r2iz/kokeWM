@@ -65,7 +65,11 @@ GPU による読み取りと、ディスプレイコントローラーによる�
 
 モニターの共有では、次のフレームと同時にキャプチャするか、保持中のシーンを再エンコードする。ウィンドウの共有では対象だけをオフスクリーンに描く。最小化や非表示でモニターに映っていないときも配信を続けられる。
 
-セッションのロック中は、[ウィンドウの共有](../../crates/kokewm-core/src/app/capture/withheld.rs)に黒を渡し、ロックの前に描いて配っていないフレームを捨てる。[ADR-010](../adr/0010-capture-scheduling.md) の決定 20 を参照。
+セッションのロック中は、[ウィンドウの共有](../../crates/kokewm-core/src/app/capture/withheld.rs)に黒を渡し、ロックの前に描いて相手がまだ受け取っていないフレームを捨てる。[ADR-010](../adr/0010-capture-scheduling.md) の決定 20 を参照。
+
+GNOME の選択画面で「切り替えられる対象」を選んだ共有は、流す中身を[共有中に切り替えられる](../../crates/kokewm-core/src/app/screencast/switchable.rs)。始まりは黒で、切り替えたときは、前の対象から取って相手がまだ受け取っていないフレームを捨てる。大きさが変わるときは、黒を約 100 ms 渡してから PipeWire に新しい大きさを出す。[ADR-051](../adr/0051-switchable-shares-and-virtual-monitors.md) を参照。
+
+GNOME の選択画面で「仮想モニター」を選んだ共有では、モニターのない出力を 1 つ足し、その出力を共有する。[要求と配置](../../crates/kokewm-core/src/app/virtual_outputs.rs)は `State` が、[描画と刻み](../../crates/kokewm-core/src/app/runtime/virtual_heads.rs)は `Runtime` が持ち、どのバックエンドのメインループも同じものを呼ぶ。KMS には触れず、共有していないときは何もしない。ウィンドウは、モニター全体か仮想の出力 1 つの[どちらかに属し](../../crates/kokewm-core/src/wm/desk.rs)、属する側にだけ描く。ヒットテスト、キャプチャ、フレームコールバックも同じ所属を見る。[ADR-051](../adr/0051-switchable-shares-and-virtual-monitors.md) の決定 13 を参照。
 
 `[[capture.hide]]` で隠すものがモニターに映っていると、キャプチャはモニターのフレームに乗せず、[隠すものを黒くしたシーン](../../crates/kokewm-core/src/app/capture/redacted.rs)をもう一度描いてエンコードする。共有していないときは何もしない。[ADR-045](../adr/0045-hiding-from-captures.md) を参照。
 

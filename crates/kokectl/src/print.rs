@@ -37,6 +37,7 @@ pub(crate) fn reply(request: &Request, payload: Value) -> Result<String, IpcErro
         Request::ShortcutsList => shortcuts::shortcuts(&reply::decode(payload)?),
         Request::ToplevelList => shell::toplevels(&reply::decode(payload)?),
         Request::WorkspaceList => shell::workspaces(&reply::decode(payload)?),
+        Request::ShareStatus => shell::shares(&reply::decode(payload)?),
         Request::EffectsStatus | Request::EffectsReset { .. } => effects(&reply::decode(payload)?),
         _ if payload.is_null() => String::new(),
         _ => format!("{payload}\n"),
@@ -1289,6 +1290,7 @@ mod tests {
             height: 1440,
             hdr: sdr_white.is_some(),
             sdr_white,
+            is_virtual: false,
         };
         let payload = value(Response::ok(&Outputs {
             outputs: vec![
@@ -1339,6 +1341,7 @@ mod tests {
             height: 2160,
             hdr: false,
             sdr_white: None,
+            is_virtual: false,
         };
         let payload = value(Response::ok(&Outputs {
             outputs: vec![shown],

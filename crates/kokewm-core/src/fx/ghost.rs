@@ -30,8 +30,8 @@ use super::look::Look;
 use super::slide::moved;
 use super::{Fx, Instead, Place, SurfaceKey, TransitionChoice, VisualState};
 use crate::input::OutputId;
-use crate::wm::WindowId;
 use crate::wm::turn::WindowTurn;
+use crate::wm::{Desk, WindowId};
 
 #[cfg(test)]
 mod tests;
@@ -54,6 +54,8 @@ pub(crate) enum GhostPlace {
 pub(super) struct Ghost<G> {
     id: GhostId,
     place: GhostPlace,
+    /// The outputs that may draw it: those the window could be on.
+    desk: Desk,
     /// Its last contents; `None` until the app gives it.
     image: Option<G>,
     /// The window's frame where it rested when it closed: what the transition moves.
@@ -170,7 +172,7 @@ pub(crate) struct DrawnGhost<'a, G> {
 }
 
 impl<G> Fx<G> {
-    /// Window `id`, whose frame rested at `frame`, closed at `now`: as `choice` says, it is
+    /// Window `id` of `desk`, whose frame rested at `frame`, closed at `now`: as `choice` says, it is
     /// drawn on as a ghost of its last contents (an image of `area`) that animates out,
     /// going on from the motion of a transition it was in, at the alpha its opacity and its
     /// alpha in place gave it then, where its crossfade and a slide under way drew it then (it
@@ -183,6 +185,7 @@ impl<G> Fx<G> {
     pub(crate) fn close(
         &mut self,
         id: WindowId,
+        desk: Desk,
         frame: Rect<f64, GlobalLogical>,
         area: Rect<f64, GlobalLogical>,
         choice: &TransitionChoice,
@@ -212,7 +215,7 @@ impl<G> Fx<G> {
         self.transitions.remove(&id);
         self.placed.retain(|&(placed, _), _| placed != id);
         self.meshes.forget(id);
-        Some(self.add_ghost(GhostPlace::Window, frame, area, motion?, alpha, turn))
+        Some(self.add_ghost(GhostPlace::Window, desk, frame, area, motion?, alpha, turn))
     }
 
     /// How window `id`'s ghost animates out as `choice` says from `now`, going on from the
@@ -285,12 +288,13 @@ impl<G> Fx<G> {
         (placed.drawn, mapped(area, frame, placed.drawn))
     }
 
-    /// Surface `key` (an overlay panel), which covered `area`, unmapped at `now`: as `choice`
+    /// Surface `key` (an overlay panel) of `desk`, which covered `area`, unmapped at `now`: as `choice`
     /// says, it is drawn on as a ghost of its last contents that fades out (whatever the
     /// transition's effect: m4-plan E4), going on from its fade in. `None` if it goes at once.
     pub(crate) fn fade_out(
         &mut self,
         key: SurfaceKey,
+        desk: Desk,
         area: Rect<f64, GlobalLogical>,
         choice: &TransitionChoice,
         now: MonoTime,
@@ -310,14 +314,16 @@ impl<G> Fx<G> {
             end: now.checked_add(duration),
         };
         let upright = WindowTurn::default();
-        Some(self.add_ghost(GhostPlace::Surface, area, area, motion, 1.0, upright))
+        Some(self.add_ghost(GhostPlace::Surface, desk, area, area, motion, 1.0, upright))
     }
 
     /// A new ghost, waiting for its image, its look's alpha multiplied by `alpha` and laid over
     /// `turn`.
+    #[allow(clippy::too_many_arguments)]
     fn add_ghost(
         &mut self,
         place: GhostPlace,
+        desk: Desk,
         frame: Rect<f64, GlobalLogical>,
         area: Rect<f64, GlobalLogical>,
         motion: GhostMotion,
@@ -329,6 +335,7 @@ impl<G> Fx<G> {
         self.ghosts.push(Ghost {
             id: ghost,
             place,
+            desk,
             image: None,
             frame,
             area,
@@ -360,12 +367,13 @@ impl<G> Fx<G> {
         }
     }
 
-    /// The ghosts that `output`'s frame (whose logical area is `area`) draws at `target`,
-    /// front to back (the latest closed in front), after [`Fx::begin_frame`]. A ghost drawn
+    /// The ghosts of `desk` that `output`'s frame (whose logical area is `area`) draws at
+    /// `target`, front to back (the latest closed in front), after [`Fx::begin_frame`]. A ghost drawn
     /// makes the output need another frame.
     pub(crate) fn ghosts(
         &mut self,
         output: OutputId,
+        desk: Desk,
         area: &Rect<f64, GlobalLogical>,
         target: MonoTime,
     ) -> Vec<DrawnGhost<'_, G>> {
@@ -374,6 +382,7 @@ impl<G> Fx<G> {
         for ghost in self.ghosts.iter_mut().rev() {
             let Ghost {
                 place,
+                desk: of,
                 image,
                 frame,
                 area: covers,
@@ -420,7 +429,8 @@ impl<G> Fx<G> {
                     area: *covers,
                 });
                 let reach = look.as_ref().map_or(Some(at), GhostLook::reach)?;
-                (alpha > 0.0 && reach.intersects(area)).then_some((image, at, alpha, look, reach))
+                let shows = alpha > 0.0 && *of == desk && reach.intersects(area);
+                shows.then_some((image, at, alpha, look, reach))
             });
             match shown {
                 Some((image, at, alpha, look, reach)) => {
@@ -448,6 +458,17 @@ impl<G> Fx<G> {
     /// the outputs show of them stays until each output's next frame.
     pub(crate) fn end_ghosts(&mut self) {
         for ghost in std::mem::take(&mut self.ghosts) {
+            self.leave(ghost);
+        }
+    }
+
+    /// The ghosts of `desk` end now: its output went.
+    pub(crate) fn end_ghosts_of(&mut self, desk: Desk) {
+        let (gone, kept) = std::mem::take(&mut self.ghosts)
+            .into_iter()
+            .partition(|g| g.desk == desk);
+        self.ghosts = kept;
+        for ghost in gone {
             self.leave(ghost);
         }
     }

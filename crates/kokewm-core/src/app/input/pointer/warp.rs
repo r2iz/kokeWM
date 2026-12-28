@@ -73,6 +73,7 @@ impl State {
     ) -> Option<Point<f64, GlobalLogical>> {
         let (root, origin) = self.surface_frame(surface)?;
         let point = Point::new(origin.x() + pos.x, origin.y() + pos.y);
+        let desk = self.surface_desk(&root);
         let at = match self
             .window_of(&root)
             .and_then(|id| self.window_projection(id))
@@ -83,7 +84,7 @@ impl State {
         (at != self.pointer_location()
             && self
                 .outputs
-                .iter()
+                .on_desk(desk)
                 .any(|(_, output)| output.frame.logical_rect().to_f64().contains_point(at)))
         .then_some(at)
     }

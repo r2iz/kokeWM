@@ -109,11 +109,7 @@ impl State {
     /// under the pointer (else the focused window's) on the window next to the focused one
     /// (`backward`: before it), unless that output shows no window.
     pub(crate) fn fast_switch(&mut self, backward: bool) {
-        let Some(output) = self.pointer_output().or_else(|| {
-            self.windows
-                .focus()
-                .and_then(|id| self.windows.output_of(id))
-        }) else {
+        let Some(output) = self.overview_monitor() else {
             return;
         };
         let order = self.switchable_windows(output);

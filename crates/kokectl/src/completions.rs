@@ -158,6 +158,11 @@ fn values(value: Value, current: &str, names: &Asked<'_>) -> Vec<String> {
             all.push(table::FOCUSED.into());
             all
         }
+        Value::OutputOrFocused => {
+            let mut all = names.desktop_outputs().to_vec();
+            all.push(table::FOCUSED.into());
+            all
+        }
         Value::Seat => listed("", table::SEATS),
         Value::Effect => names.effects().to_vec(),
         Value::Workspace => names.workspaces().to_vec(),

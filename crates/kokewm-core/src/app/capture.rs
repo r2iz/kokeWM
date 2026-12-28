@@ -235,11 +235,13 @@ impl SourceKey {
 }
 
 /// What the scheduler paces a sink by: the frames of a source (an output's ride its frames),
-/// or the cursor's own image on a source.
+/// the cursor's own image on a source, or no source at all: black, which never changes (a
+/// screen cast that shows nothing).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum Paced {
     Frames(SourceKey),
     Cursor(SourceKey),
+    Nothing,
 }
 
 /// A session kokeWM holds (dropping it stops it, and logs its end).
@@ -712,6 +714,9 @@ impl State {
             }
             SourceKey::Toplevel(id) => {
                 let window = self.toplevel_list.window(id)?;
+                if self.windows.desk(window) != self.outputs.desk_at(at) {
+                    return None;
+                }
                 let frame = self.windows.shown_at(window)?;
                 let corner = self.geometry_corner(self.windows.get(window)?.window(), frame);
                 let scale = self.session_scale(key, scale)?;
@@ -1500,17 +1505,16 @@ impl State {
             SourceKey::Output(_) => None,
             SourceKey::Toplevel(_) => self.source_scale(key),
         };
-        let paced = match cursor {
-            CursorMode::Metadata => Paced::Cursor(key),
-            CursorMode::Hidden | CursorMode::Embedded => Paced::Frames(key),
+        // An output's frames ride its frames; the others are drawn on offscreens.
+        let (paced, rides) = match cursor {
+            CursorMode::Metadata => (Paced::Cursor(key), false),
+            CursorMode::Hidden | CursorMode::Embedded => {
+                (Paced::Frames(key), matches!(key, SourceKey::Output(_)))
+            }
         };
         let now = self.clock.now();
         let id = self.capture.scheduler.add(paced, Pacing::Asked, now);
-        // An output's frames ride its frames; the others are drawn on offscreens.
-        let offscreen = match paced {
-            Paced::Frames(SourceKey::Output(_)) => None,
-            Paced::Frames(SourceKey::Toplevel(_)) | Paced::Cursor(_) => Some(OffscreenKey::new()),
-        };
+        let offscreen = (!rides).then(OffscreenKey::new);
         let number = self.capture.next_id;
         self.capture.next_id += 1;
         let process = ClientProcess::of(client, &self.display);

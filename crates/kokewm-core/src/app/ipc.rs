@@ -35,6 +35,7 @@ mod observe;
 mod observed;
 // kokectl's toplevel and workspace commands (m6-plan I4), which the policy's L2 drives too.
 pub(crate) mod shaders;
+mod share;
 pub(crate) mod shell;
 mod subscriptions;
 #[cfg(test)]

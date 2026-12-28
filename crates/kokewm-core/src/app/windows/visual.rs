@@ -338,16 +338,21 @@ impl State {
         }
     }
 
-    /// The windows drawn in `area` (an output's logical area) for the frame of `target`,
-    /// front to back: the shown windows and those fx draws on their way out, where fx draws
-    /// them; each with its frame at rest and whether it is shown. fx has begun the frame.
+    /// The windows drawn on `output` for the frame of `target`, front to back: the shown
+    /// windows of its desk and those fx draws on their way out, where fx draws them; each with its frame at rest and whether it is shown. fx has begun the frame.
     pub(in crate::app) fn windows_drawn_on(
         &self,
-        area: &Rect<f64, GlobalLogical>,
+        output: OutputId,
         target: MonoTime,
     ) -> Vec<(WindowId, Rect<f64, GlobalLogical>, bool)> {
+        let desk = self.outputs.desk_of(output);
+        let Some(area) = self.output_frame(output) else {
+            return Vec::new();
+        };
+        let area = area.logical_rect().to_f64();
         self.windows
             .stacked()
+            .filter(|&(id, ..)| self.windows.desk(id) == desk)
             .filter(|&(id, _, _, shown)| shown || self.fx.vanishing(id, target))
             .filter(|&(id, record, frame, _)| {
                 let parts = self.drawn_at(id, record.window(), frame);
@@ -358,15 +363,15 @@ impl State {
                         .fx
                         .drawn_bounds(id, rest, &parts, target)
                         .iter()
-                        .any(|r| r.intersects(area)),
-                    None => parts.iter().any(|r| r.intersects(area)),
+                        .any(|r| r.intersects(&area)),
+                    None => parts.iter().any(|r| r.intersects(&area)),
                 }
             })
             .filter_map(|(id, _, _, shown)| Some((id, self.windows.rect(id)?, shown)))
             .collect()
     }
 
-    /// Output `output`'s frame (of `area`) for `target` draws `picked`
+    /// Output `output`'s frame for `target` draws `picked`
     /// ([`Self::windows_drawn_on`]): a shown window that rests on the output (as
     /// [`Self::outputs_drawing`] has it) but is not picked, and whose look at `target` is in
     /// motion as the picking judged it (a crossfade bringing it in from another output), makes
@@ -378,15 +383,12 @@ impl State {
     pub(in crate::app) fn await_windows_on(
         &mut self,
         output: OutputId,
-        area: &Rect<f64, GlobalLogical>,
         picked: &BTreeSet<WindowId>,
         target: MonoTime,
     ) {
         let awaited: Vec<(WindowId, Rect<f64, GlobalLogical>)> = (self.windows.shown())
             .filter(|&(id, ..)| !picked.contains(&id) && !self.fx.rests(id, target))
-            .filter(|&(id, record, frame)| {
-                (self.drawn_at(id, record.window(), frame).iter()).any(|r| r.intersects(area))
-            })
+            .filter(|&(id, ..)| self.outputs_drawing(id).any(|drawing| drawing == output))
             .filter_map(|(id, ..)| Some((id, self.windows.rect(id)?)))
             .collect();
         for (id, rest) in awaited {

@@ -8,6 +8,7 @@ use koke_geom::{GlobalLogical, Point, Rect, Size};
 use super::{Home, Windows};
 use crate::input::OutputId;
 use crate::output::configure::HeadIdentity;
+use crate::wm::Desk;
 use crate::wm::groups::OutputSlot;
 use crate::wm::ops::{WindowMode, WmOp};
 
@@ -95,6 +96,7 @@ fn kokewm_keeps_or_drops_the_home_on_every_case_of_the_shared_table() {
                 .zip(&case.outputs)
                 .map(|(n, (head, at))| OutputSlot {
                     id: OutputId(n),
+                    desk: Desk::Monitors,
                     head: head.clone(),
                     rect: *at,
                 })
@@ -106,7 +108,7 @@ fn kokewm_keeps_or_drops_the_home_on_every_case_of_the_shared_table() {
         let (head, monitor) = case.home.clone();
         let home = Home::left(head, monitor, case.start, WindowMode::Normal, None);
         windows
-            .rehome(id, case.start.origin(), None, home)
+            .rehome(id, case.start.origin(), None, Some(home))
             .expect("rehomed");
         for place in &case.places {
             windows.apply(WmOp::Place(id, *place)).expect("placed");

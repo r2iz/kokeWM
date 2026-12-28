@@ -708,10 +708,13 @@ impl State {
     fn policy_world(&mut self) -> World {
         self.policy.serial += 1;
         let keyboard = self.keyboard_owner();
+        // Without a monitor there is no desktop to arrange, though virtual outputs go on.
+        let desktop = self.outputs.monitors().next().is_some();
+        let outputs = self.outputs.iter().filter(|_| desktop);
         bridge::world(
             self.policy.serial,
             &self.windows.world(),
-            self.outputs.iter(),
+            outputs,
             keyboard.as_ref(),
             self.pointer_location(),
         )
@@ -1385,7 +1388,9 @@ impl State {
         let placement = match reply {
             Reply::Manage(reply) => {
                 let world = self.policy_world();
-                match check::manage(reply, &world) {
+                let parent = self.windows.parent(window);
+                let beside = parent.and_then(|parent| self.windows.output_of(parent));
+                match check::manage(reply, beside.map(bridge::policy_output), &world) {
                     Ok(checked) => bridge::placement(checked, self.policy.declarations.effects())
                         .inspect_err(|e| {
                             tracing::warn!(%e, "cannot place a new window there");

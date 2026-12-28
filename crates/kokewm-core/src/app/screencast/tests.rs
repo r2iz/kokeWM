@@ -6,15 +6,22 @@
 //! offscreen of its own) and what paces a cast window no output shows; the policy's cursor
 //! drawn into a metadata cast's frames (`embed`), and its picture as their cursor's image
 //! (`image`); a window cast's share of its window's Captured look (`captured`); what a locked
-//! session keeps from the casts (`locked`).
+//! session keeps from the casts (`locked`); a share the user switches (`switchable`); a virtual
+//! monitor made for its cast (`virtual_monitor`); how many run and what they take (`limits`).
 
 mod captured;
 mod embed;
 mod hdr;
 mod hidden;
 mod image;
+mod limits;
 mod locked;
+mod refused;
+mod switchable;
+mod unnegotiated;
+mod virtual_monitor;
 
+use std::collections::HashMap;
 use std::thread;
 use std::time::Duration;
 
@@ -68,9 +75,13 @@ fn request_with(id: u64, source: CastSource, cursor: CursorMode) -> CastRequest 
     }
 }
 
+/// The monitor `connector` as the face records it: the fixture's are numbered as they come.
 fn monitor(connector: &str) -> CastSource {
+    let number = connector.strip_prefix("fixture-");
+    let nth: Option<u64> = number.and_then(|n| n.parse().ok());
     CastSource::Monitor {
         connector: connector.into(),
+        instance: nth.map_or(u64::MAX, |nth| nth - 1),
     }
 }
 
@@ -249,6 +260,69 @@ fn a_frame_without_a_free_buffer_is_missed_and_drawn_once_one_is_freed() {
     assert_eq!(frame(&mut fixture, &mut drawer, false, true), 1);
     let seqs: Vec<u64> = stream.take_queued().iter().map(|f| f.seq).collect();
     assert_eq!(seqs, [0, 1, 2]);
+}
+
+/// A buffer the consumer began to read after it was free again is passed over until it is done;
+/// one with no other free is missed.
+#[test]
+fn a_buffer_the_consumer_reads_is_not_drawn_into() {
+    let mut fixture = Fixture::new().unwrap();
+    let mut drawer = FakeCaptureDrawer::new();
+    let (_streams, stream) = streaming(&mut fixture, 2);
+    let mut turn = |fixture: &mut Fixture| {
+        next_deadline();
+        let drawn = frame(fixture, &mut drawer, true, true);
+        let queued = stream.take_queued();
+        consume(fixture, &stream);
+        assert_eq!(drawn, queued.len());
+        queued.first().map(|f| f.buffer)
+    };
+    let first = turn(&mut fixture).expect("a frame");
+    let second = turn(&mut fixture).expect("a frame");
+    assert_ne!(first, second);
+    stream.read_late(first);
+    assert_eq!(turn(&mut fixture), Some(second));
+    assert_eq!(turn(&mut fixture), Some(second));
+    stream.read_late(second);
+    assert_eq!(turn(&mut fixture), None);
+    assert_eq!(stream.recycles(), 1, "they are looked for");
+    stream.done_reading();
+    consume(&mut fixture, &stream);
+    let drawn = [turn(&mut fixture), turn(&mut fixture)];
+    assert_eq!(drawn, [Some(first), Some(second)]);
+}
+
+/// One it begins to read while the GPU draws the frame that is to be written into it is left as it
+/// is: that frame goes into another.
+#[test]
+fn a_buffer_read_since_its_frame_was_drawn_is_not_written() {
+    let mut fixture = Fixture::new().unwrap();
+    let mut drawer = FakeCaptureDrawer::new();
+    let (_streams, stream) = streaming(&mut fixture, 2);
+    let pixels: HashMap<_, _> = (0..2)
+        .map(|_| {
+            next_deadline();
+            assert_eq!(frame(&mut fixture, &mut drawer, true, true), 1);
+            let buffer = stream.take_queued()[0].buffer;
+            consume(&mut fixture, &stream);
+            (buffer, stream.pixels(buffer).expect("a memfd"))
+        })
+        .collect();
+    next_deadline();
+    assert_eq!(frame(&mut fixture, &mut drawer, true, false), 1);
+    let read = stream.claimed().expect("it is drawn");
+    stream.read_late(read);
+    drawer.complete();
+    fixture.state_mut().refresh_published();
+    assert_eq!(stream.take_queued(), []);
+    assert!(
+        stream.pixels(read).as_ref() == Some(&pixels[&read]),
+        "written"
+    );
+    next_deadline();
+    assert_eq!(frame(&mut fixture, &mut drawer, false, true), 1, "again");
+    let queued = stream.take_queued();
+    assert!(queued.len() == 1 && queued[0].buffer != read, "{queued:?}");
 }
 
 /// L2 (m3-plan P5): a renegotiation removes the buffers and adds new ones: the frames go
@@ -692,7 +766,8 @@ fn a_metadata_cast_tells_the_cursor_beside_frames_without_it() {
 
 /// The id `Introspect.GetWindows` publishes the fixture's only window by.
 fn published_window(fixture: &Fixture) -> u64 {
-    let windows = fixture.state().portal_windows();
+    let mut windows = fixture.state().portal_windows();
+    windows.retain(|w| w.id != crate::app::screencast::switchable::SWITCHABLE);
     assert_eq!(windows.len(), 1, "one window");
     windows[0].id
 }

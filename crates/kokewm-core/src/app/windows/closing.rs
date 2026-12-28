@@ -298,7 +298,8 @@ impl State {
             TransitionChoice::Declared(running) => self.fx.declared_revision(running.effect),
             TransitionChoice::AtOnce | TransitionChoice::Animate(_) => None,
         };
-        if let Some(ghost) = self.fx.close(id, start.frame, start.area, &choice, now) {
+        let desk = self.windows.desk(id);
+        if let Some(ghost) = (self.fx).close(id, desk, start.frame, start.area, &choice, now) {
             let texts =
                 (start.decoration.as_ref()).map_or_else(AllNames::default, |d| d.text_names());
             let what = SeedFor {
@@ -409,7 +410,8 @@ impl State {
         if !self.admit_heavy(Effect::Zap, now) {
             return;
         }
-        if let Some(ghost) = self.fx.fade_out(key, area, &choice, now) {
+        let desk = self.outputs.desk_of(output);
+        if let Some(ghost) = self.fx.fade_out(key, desk, area, &choice, now) {
             let what = SeedFor {
                 image: ImageFor::Ghost(ghost),
                 of: self.picture_of(surface),
@@ -686,7 +688,8 @@ impl State {
     ) -> (Vec<SceneGhost>, Vec<SceneGhost>) {
         let (mut windows, mut panels) = (Vec::new(), Vec::new());
         let out = self.output_frame(output);
-        let drawn = self.fx.ghosts(output, area, target).into_iter();
+        let desk = self.outputs.desk_of(output);
+        let drawn = self.fx.ghosts(output, desk, area, target).into_iter();
         let drawn: Vec<_> = drawn
             .map(|ghost| {
                 let masks = ghost.image.masks.iter();

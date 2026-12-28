@@ -26,6 +26,7 @@ fn output(name: &str, scale: f64) -> OutputInfo {
         width: 1920,
         height: 1200,
         hdr: false,
+        is_virtual: false,
     }
 }
 

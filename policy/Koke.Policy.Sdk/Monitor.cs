@@ -18,6 +18,12 @@ readonly record struct Monitor(string Make, string Model, string Serial, string 
         world.Output(id) is { } output ? Of(output.Identity) : null;
 
     /// <summary>
+    /// Whether this is no monitor but a virtual output, which kokeWM makes anew each time: once it went, it does not
+    /// come back.
+    /// </summary>
+    public bool IsVirtual => this is { Make: "kokeWM", Model: "Virtual" };
+
+    /// <summary>
     /// A short name of the monitor that is the same in every process (64-bit FNV-1a of its fields,
     /// in hex), for tags that outlive the policy.
     /// </summary>

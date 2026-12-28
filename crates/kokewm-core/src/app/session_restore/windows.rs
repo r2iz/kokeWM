@@ -34,7 +34,7 @@ use crate::decor;
 use crate::input::OutputId;
 use crate::protocols::xdg_session_management::SessionId;
 use crate::wm::ops::{TiledEdges, WindowMode, WmOp};
-use crate::wm::{Home, WindowId};
+use crate::wm::{Desk, Home, WindowId};
 
 /// How much of what is remembered comes back.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -146,7 +146,7 @@ impl State {
     }
 
     /// What is to be remembered of window `id`, the one `(session, name)`; `None`: it is not
-    /// mapped, or on no output, and what is remembered stays.
+    /// mapped, or on no monitor, and what is remembered stays.
     fn window_now(&self, id: WindowId, (session, name): (&SessionId, &str)) -> Option<Remembered> {
         let has_size = |rect: &Rect<f64, GlobalLogical>| !rect.size().is_empty();
         // Where it goes, while its client is still to take the size there.
@@ -159,7 +159,7 @@ impl State {
             .windows
             .output_of(id)
             .or_else(|| self.window_output(id))?;
-        let entry = self.outputs.get(output)?;
+        let entry = self.outputs.get(output).filter(|entry| !entry.is_virtual)?;
         let mode = self.windows.mode(id)?;
         let snapped = self.windows.snapped(id);
         let own = self
@@ -252,7 +252,7 @@ impl State {
         };
         let there: Vec<There<'_>> = self
             .outputs
-            .iter()
+            .monitors()
             .map(|(id, entry)| There {
                 id,
                 head: &entry.identity,
@@ -353,14 +353,15 @@ impl State {
         let home = self.windows.home(id)?;
         let mode = self.windows.mode(id)?;
         let (output, entry) =
-            (self.outputs.iter()).find(|(_, entry)| home.is_on(&entry.identity))?;
+            (self.outputs.monitors()).find(|(_, entry)| home.is_on(&entry.identity))?;
         let area = entry.frame.logical_rect().to_f64();
         let frame = home.place_on(area, entry.usable.to_f64(), mode);
         let there = Rect::new(frame.origin(), size).ok()?;
         let group = self
             .awaited_workspace(id)
             .and_then(|workspace| self.group_of(workspace, Some(output)));
-        self.windows.apply(WmOp::Place(id, there)).ok()?;
+        let place = WmOp::PlaceOn(id, there, Desk::Monitors);
+        self.windows.apply(place).ok()?;
         let _known = self.windows.apply(WmOp::SetGroup(id, group));
         if group.is_some_and(|group| self.windows.group_hides_on(group, output)) {
             self.refuse_earlier_activations(id);
@@ -368,11 +369,12 @@ impl State {
         Some(frame)
     }
 
-    /// The output the policy's `answer` puts its window on.
+    /// The monitor the policy's `answer` puts its window on.
     fn output_of_answer(&self, answer: &Placement) -> Option<OutputId> {
         let least = Size::new(1.0, 1.0).ok();
         let size = answer.size.filter(|size| !size.is_empty()).or(least)?;
-        self.windows.output_at(Rect::new(answer.at, size).ok()?)
+        let rect = Rect::new(answer.at, size).ok()?;
+        self.windows.output_at(Desk::Monitors, rect)
     }
 
     /// The output the client of window `id` asked it to be fullscreen on.
@@ -427,7 +429,7 @@ impl State {
         if let Some(home) = home
             && let Some(at) = self.windows.position(id)
         {
-            let _known = self.windows.rehome(id, at, None, home);
+            let _known = self.windows.rehome(id, at, None, Some(home));
         }
         if minimized {
             let _known = self.windows.apply(WmOp::SetMinimized(id, true));
