@@ -2,8 +2,9 @@
 //! A title a rule hides in the title bar kokeWM draws: the bar shows it until the next one's
 //! raster is up, after the client's own contents have changed. No capture shows it meanwhile,
 //! while the screen goes on showing it, and the captures show the window again once the bar
-//! does. A title the policy wrote: `written`.
+//! does. A title the policy wrote: `written`; the casts a user points at the window: `casts`.
 
+mod casts;
 mod written;
 
 use super::*;
