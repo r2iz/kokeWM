@@ -489,6 +489,7 @@ pub(crate) struct TextCache<T> {
     masks: HashMap<MaskOf, RasterKey>,
     gpu_in_use: Usage,
     gpu_lru: Usage,
+    /// The rasters not all up yet that a holder references, once each, in the order they came.
     uploads: VecDeque<RasterKey>,
     holders: HashMap<TextHolder, Holding>,
     slots: HashMap<SlotKey, TextHolder>,
@@ -797,13 +798,13 @@ impl<T: Clone> TextCache<T> {
     /// No worker answers any more: every holder lets go of the earlier text it draws. Whether
     /// one did.
     pub(crate) fn unanswered(&mut self) -> bool {
-        self.let_go_formers(|_| true)
+        self.let_go_formers(|_, _| true)
     }
 
-    /// The holders `of` says let go of the earlier text they draw; whether one did.
-    fn let_go_formers(&mut self, of: impl Fn(&Holding) -> bool) -> bool {
+    /// The holders `of` says of this cache let go of the earlier text they draw; whether one did.
+    fn let_go_formers(&mut self, of: impl Fn(&Self, &Holding) -> bool) -> bool {
         let gone: Vec<TextHolder> = (self.holders.iter())
-            .filter(|(_, holding)| holding.former.is_some() && of(holding))
+            .filter(|(_, holding)| holding.former.is_some() && of(self, holding))
             .map(|(holder, _)| *holder)
             .collect();
         for holder in &gone {
@@ -942,9 +943,10 @@ impl<T: Clone> TextCache<T> {
         }
         self.tell_renewal();
         if held_back {
-            let waiting: Vec<RasterKey> = self.uploads.iter().copied().collect();
-            done.unshown =
-                self.let_go_formers(|h| h.pending.is_some_and(|key| waiting.contains(&key)));
+            done.unshown = self.let_go_formers(|cache, holding| {
+                let pending = holding.pending.and_then(|key| cache.gpu.get(&key));
+                pending.is_some_and(|raster| !raster.is_whole())
+            });
             // What they let go of may be the room the rest waited for.
             done.left = done.unshown;
         }
@@ -1247,9 +1249,15 @@ impl<T: Clone> TextCache<T> {
         }
     }
 
-    /// Drops `key`'s GPU raster, and its place among the masks by what they are of.
+    /// Drops `key`'s GPU raster, and its place among the uploads and among the masks by what
+    /// they are of.
     fn drop_gpu(&mut self, key: &RasterKey) -> Option<GpuRaster<T>> {
         let gone = self.gpu.remove(key)?;
+        if gone.pixels.is_some()
+            && let Some(at) = self.uploads.iter().position(|queued| queued == key)
+        {
+            self.uploads.remove(at);
+        }
         let mask = MaskOf {
             coverage: Arc::clone(&gone.coverage),
             spec: key.spec,

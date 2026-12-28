@@ -349,6 +349,33 @@ fn an_earlier_text_is_let_go_of_when_the_next_does_not_go_up() {
     assert_eq!(former(drawn), None, "up once the uploads go on");
 }
 
+/// A raster no window waits for any more is not queued either: while the first one's upload fails,
+/// loop after loop, the queue holds what waits and no more.
+#[test]
+fn rasters_let_go_of_leave_the_queue_while_the_uploads_fail() {
+    let mut rig = Rig::new(TextCacheLimits::default());
+    let mut generation = FakeGeneration::default();
+    generation.fail.set(true);
+    let (first, other) = (holder(1, 3, 120), holder(2, 3, 120));
+    rig.cache.text(first, &titled("first"), &generation);
+    for n in 0..20 {
+        let next = titled(&format!("title {n}"));
+        rig.cache.text(other, &next, &generation);
+        rig.pump();
+        rig.cache.text(first, &titled("first"), &generation);
+        rig.cache.text(other, &next, &generation);
+        rig.cache
+            .upload(&mut generation, &mut UploadBudget::per_loop());
+        assert!(rig.cache.usage().uploading <= 2, "loop {n}");
+        assert!(rig.cache.uploads.len() <= 2, "loop {n}");
+    }
+    generation.fail.set(false);
+    rig.upload_all(&mut generation);
+    for (holder, text) in [(first, "first"), (other, "title 19")] {
+        assert!(rig.cache.text(holder, &titled(text), &generation).is_some());
+    }
+}
+
 /// A request the worker let go of is asked again as its holder is next drawn: the outputs draw,
 /// or the earlier text would stay.
 #[test]
