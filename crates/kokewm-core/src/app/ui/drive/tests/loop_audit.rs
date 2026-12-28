@@ -274,17 +274,12 @@ fn a_tree_the_pins_held_past_its_proposal_ends_off_the_main_thread() {
     let third = Arc::new(largest(Dress::Bare));
     let third_at = Arc::as_ptr(&third);
     fixture.state_mut().set_own_decoration(Some(third));
-    let shows_third = |f: &Fixture| {
-        f.state()
-            .decoration_revision(id)
-            .is_some_and(|r| std::ptr::eq(r.tree(), third_at))
-    };
-    loop_until(
-        &mut fixture,
-        &mut client,
-        "the pins hold the second alone",
-        |f| watched.strong_count() == 1 || shows_third(f),
-    );
+    one_loop(&mut fixture, &mut client);
+    // The worker lets go of the rest. No loop runs meanwhile: one could publish the third tree.
+    let mut waits = 0..2000;
+    while watched.strong_count() > 1 && waits.next().is_some() {
+        std::thread::sleep(Duration::from_millis(2));
+    }
     assert!(
         watched.strong_count() == 1 && pinned(&fixture),
         "the main thread's pins hold the second tree's last reference"
