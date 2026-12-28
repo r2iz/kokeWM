@@ -383,7 +383,8 @@ impl State {
     /// a monitor, those that none of them reaches go onto the nearest one (see [`rehomed`]), or
     /// stay where they are when none is left; off a virtual output, all of its own, wherever
     /// they lay, those no monitor reaches to where the windows wait for one when there is none.
-    /// Each remembers where it was, unless that was a virtual output, and the policy is told.
+    /// Each remembers where it was, unless that was a virtual output or it is on its way to one,
+    /// and the policy is told.
     /// What the batches hold for a virtual output goes with it, and so does a pointer on it.
     fn rehome_windows(&mut self, id: OutputId, gone: &OutputEntry) {
         let from = gone.frame.logical_rect().to_f64();
@@ -421,7 +422,9 @@ impl State {
             let Some((at, within)) = to else {
                 continue;
             };
-            let home = (!gone.is_virtual).then(|| {
+            // One on its way to a virtual output has left the monitor already.
+            let stays = self.desk_bound_for(id) == Desk::Monitors;
+            let home = (!gone.is_virtual && stays).then(|| {
                 Home::left(
                     gone.identity.clone(),
                     from,

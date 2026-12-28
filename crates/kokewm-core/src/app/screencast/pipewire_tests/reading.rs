@@ -37,6 +37,7 @@ fn a_buffer_read_late_is_not_drawn_into_on_a_private_pipewire() {
 fn a_consumer_that_takes_its_time_reads_whole_frames_on_a_private_pipewire() {
     const FRAMES: usize = 20;
     let mut cast = Cast::new("p5-takes-its-time", 0);
+    cast.drawer.shade_memfds();
     let (remote, config) = cast.address();
     let node = cast.node;
     let done = Arc::new(AtomicBool::new(false));
@@ -71,6 +72,9 @@ fn a_consumer_that_takes_its_time_reads_whole_frames_on_a_private_pipewire() {
     reader.join().expect("the reader");
     let rewritten = got.iter().filter(|frame| frame.rewritten).count();
     assert_eq!(rewritten, 0, "of {}", got.len());
+    // The pixels tell a frame from the next, as the sequence numbers do.
+    let alike = |pair: &[ReadFrame]| pair[0].sample == pair[1].sample;
+    assert!(!got.windows(2).any(alike), "{got:?}");
     let seq = |frame: Option<&ReadFrame>| frame.and_then(|frame| frame.seq).expect("a header");
     let shown = seq(got.last()) - seq(got.first());
     assert!(shown > 2 * got.len() as u64, "it was behind: {shown}");

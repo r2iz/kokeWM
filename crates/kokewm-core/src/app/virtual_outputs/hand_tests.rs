@@ -6,18 +6,21 @@
 use koke_geom::{GlobalLogical, OutputFrame, Point, Rect, Scale120, Size, Transform};
 use smithay::backend::input::{TabletToolCapabilities, TabletToolDescriptor, TabletToolType};
 
-use super::belonging_tests::{assert_only_on, drawn_window, point_at};
+use super::belonging_tests::{
+    assert_only_on, bind_outputs, drawn_window, point_at, set_mode, settle, take_size,
+};
 use super::desk_tests::{NAME, area, come, go, holds, rect_of, send, window_at};
 use crate::config::parse;
 use crate::input::tablet::{TabletInfo, ToolAction, ToolAxes, ToolEvent};
 use crate::input::touch::{FingerAction, FingerChange, TouchFrame};
 use crate::input::{DeviceId, DeviceInfo, InputEvent};
 use crate::output::configure::HeadId;
-use crate::testkit::client::{ToolSaid, TouchSaid};
+use crate::testkit::client::{ClientToplevel, TestClient, ToolSaid, TouchSaid};
 use crate::testkit::fixture::Fixture;
 use crate::testkit::input_codes::BTN_LEFT;
-use crate::wm::Desk;
 use crate::wm::interactive::Interaction;
+use crate::wm::ops::WindowMode;
+use crate::wm::{Desk, WindowId};
 
 const DEVICE: DeviceId = DeviceId(5);
 
@@ -137,20 +140,107 @@ fn beside(corner: Point<f64, GlobalLogical>) -> Point<f64, GlobalLogical> {
     Point::new(corner.x() + 10.0, corner.y() + 10.0)
 }
 
+/// What a window that a hand moves has yet to take a size for.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Asked {
+    Nothing,
+    Resize,
+    /// Its maximize ends as the hand takes it along.
+    Restore,
+}
+
+/// Window `id`, on a virtual output, is asked for a size that the hand finds not taken.
+fn ask(fixture: &mut Fixture, of: (&mut TestClient, ClientToplevel, WindowId), asked: Asked) {
+    let (app, toplevel, id) = of;
+    match asked {
+        Asked::Nothing => {}
+        Asked::Resize => {
+            let state = fixture.state_mut();
+            state.resize_window(id, (200.0, 150.0)).expect("asked");
+        }
+        Asked::Restore => {
+            set_mode(fixture, id, WindowMode::Maximized);
+            take_size(fixture, app, toplevel);
+        }
+    }
+}
+
+/// A client takes the size it was asked for, or not in time, once a pen or a finger has its window
+/// elsewhere on the virtual output, held there or let go: that is where it is.
+#[test]
+fn a_size_taken_late_leaves_a_window_where_the_hand_took_it() {
+    let kinds = [Kind::Pen, Kind::RelativePen, Kind::Finger];
+    let asks = kinds.map(|kind| [(kind, Asked::Resize), (kind, Asked::Restore)]);
+    let ways = [(true, true), (true, false), (false, true), (false, false)];
+    let asks = asks.into_iter().flatten();
+    for ((kind, asked), (held, answers)) in asks.flat_map(|ask| ways.map(|way| (ask, way))) {
+        let case = format!("{kind:?}, {asked:?}, held: {held}, answers: {answers}");
+        let mut fixture = Fixture::new().expect("a fixture");
+        let (mut app, toplevel, window) = drawn_window(&mut fixture, 100.0, 100.0);
+        app.take_touch().expect("the fingers");
+        let (_, made) = come(&mut fixture);
+        bind_outputs(&mut fixture, &mut app);
+        send(&mut fixture, window);
+        let shared = area(&fixture, made);
+        let mut hand = Hand::new(&mut fixture, kind, (NAME, shared));
+        fixture.settle(&mut [&mut app]).expect("settled");
+        ask(&mut fixture, (&mut app, toplevel, window), asked);
+        let on_it = beside(rect_of(&fixture, window).origin());
+        let (x, y) = (on_it.x() - shared.left(), on_it.y() - shared.top());
+        point_at(&mut fixture, made, x, y);
+        hand.down(&mut fixture, on_it);
+        let state = fixture.state_mut();
+        assert!(state.begin_interactive(window, Interaction::Move, BTN_LEFT));
+        hand.by(&mut fixture, 300.0, 200.0);
+        if !held {
+            hand.up(&mut fixture);
+        }
+        let there = rect_of(&fixture, window);
+
+        settle(&mut fixture, answers.then_some((&mut app, toplevel)));
+
+        assert_only_on(&mut fixture, window, Some(made));
+        let rect = rect_of(&fixture, window);
+        assert!(rect.contains_point(hand.at), "{case}: {rect:?}");
+        if asked == Asked::Resize {
+            assert_eq!(rect.origin(), there.origin(), "{case}");
+            assert_eq!(rect.width() == 200.0, answers, "{case}: {rect:?}");
+        }
+        if held {
+            hand.by(&mut fixture, 5.0, 7.0);
+            let on = Point::new(rect.left() + 5.0, rect.top() + 7.0);
+            assert_eq!(rect_of(&fixture, window).origin(), on, "{case}: it goes on");
+            hand.up(&mut fixture);
+            assert_only_on(&mut fixture, window, Some(made));
+        }
+    }
+}
+
 /// The virtual output goes while a pen or a finger moves a window there, and another comes in its
 /// place: neither the window nor the pointer goes on that one, whatever the hand does until it is
-/// lifted.
+/// lifted, and whenever the client takes a size it was asked for before.
 #[test]
 fn a_window_moved_by_a_hand_whose_virtual_output_went_goes_to_no_later_one() {
-    for kind in [Kind::Pen, Kind::RelativePen, Kind::Finger] {
-        for output in [NAME, "focused"] {
-            let case = format!("{kind:?} on {output}");
+    let kinds = [Kind::Pen, Kind::RelativePen, Kind::Finger];
+    let hands = kinds.map(|kind| [NAME, "focused"].map(|output| (kind, output)));
+    let asks = [
+        (Asked::Nothing, false),
+        (Asked::Resize, false),
+        (Asked::Resize, true),
+        (Asked::Restore, false),
+        (Asked::Restore, true),
+    ];
+    for (kind, output) in hands.into_iter().flatten() {
+        for (asked, answers_held) in asks {
+            let case = format!("{kind:?} on {output}, {asked:?}, answers held: {answers_held}");
             let mut fixture = Fixture::new().expect("a fixture");
-            let (mut app, _, window) = drawn_window(&mut fixture, 100.0, 100.0);
+            let (mut app, toplevel, window) = drawn_window(&mut fixture, 100.0, 100.0);
             app.take_touch().expect("the fingers");
             let monitor = fixture.output_id();
             let (first, made) = come(&mut fixture);
+            bind_outputs(&mut fixture, &mut app);
             send(&mut fixture, window);
+            ask(&mut fixture, (&mut app, toplevel, window), asked);
             let shared = area(&fixture, made);
             let mut hand = Hand::new(&mut fixture, kind, (output, shared));
             fixture.settle(&mut [&mut app]).expect("settled");
@@ -169,7 +259,7 @@ fn a_window_moved_by_a_hand_whose_virtual_output_went_goes_to_no_later_one() {
             go(&mut fixture, first);
             let (_, next) = come(&mut fixture);
             assert_eq!(area(&fixture, next), shared, "it lies where the first did");
-            let stays = rect_of(&fixture, window);
+            let mut stays = rect_of(&fixture, window);
             for step in 0..4 {
                 if step < 3 {
                     hand.by(&mut fixture, 3.0, 2.0);
@@ -179,7 +269,23 @@ fn a_window_moved_by_a_hand_whose_virtual_output_went_goes_to_no_later_one() {
                 assert_only_on(&mut fixture, window, Some(monitor));
                 assert!(!fixture.state().shows_pointer(next), "{case}, {step}");
                 assert_eq!(rect_of(&fixture, window), stays, "{case}, {step}");
+                if step == 1 && answers_held {
+                    take_size(&mut fixture, &mut app, toplevel);
+                    assert_only_on(&mut fixture, window, Some(monitor));
+                    stays = rect_of(&fixture, window);
+                }
             }
+            if asked != Asked::Nothing && !answers_held {
+                take_size(&mut fixture, &mut app, toplevel);
+                assert_only_on(&mut fixture, window, Some(monitor));
+            }
+            let rect = rect_of(&fixture, window);
+            let seen = rect.intersection(&area(&fixture, monitor));
+            let seen = seen.expect("on the monitor");
+            assert!(
+                seen.width() >= 32.0 && seen.height() >= 32.0,
+                "{case}: {rect:?}"
+            );
             let state = fixture.state();
             assert!(state.input.buttons().is_empty(), "{case}");
             assert!(!state.interactive.is_active(), "{case}");

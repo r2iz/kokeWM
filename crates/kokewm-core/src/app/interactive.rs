@@ -716,7 +716,8 @@ impl State {
                 }
                 return;
             }
-            Stage::Leaving(_) | Stage::Restoring(_) => return,
+            Stage::Leaving(_) => return,
+            Stage::Restoring(grip) => return self.restored_goes_along(window, grip, at),
         }
         let Some(rect) = drag.rect_at(at) else {
             return;
@@ -726,6 +727,7 @@ impl State {
                 let output_before = self.windows.output_of(window);
                 let desk = self.pointer_desk();
                 if (self.windows.apply(WmOp::PlaceOn(window, rect, desk))).is_ok() {
+                    self.held_places_go_to(window, rect.origin(), desk);
                     // Taken to another output, it leaves the slide of the one it left (as a
                     // place does: CP-M4-3 Q2-3; J-1255).
                     if self.windows.output_of(window) != output_before {

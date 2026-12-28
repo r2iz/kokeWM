@@ -43,7 +43,7 @@ use crate::elements::scene::SceneSnapPreview;
 use crate::input::OutputId;
 use crate::wm::interactive::Drag;
 use crate::wm::ops::{WindowMode, WmOp};
-use crate::wm::snap::{SnapArea, SnapTo, Zone, far_enough, zone_at};
+use crate::wm::snap::{Grip, SnapArea, SnapTo, Zone, far_enough, zone_at};
 use crate::wm::{ArrivalTicket, WindowId};
 
 /// Where a drop now would put the moving window: `area` of `output` (its usable area for a
@@ -206,6 +206,9 @@ impl State {
         self.windows.set_after_fullscreen(id, WindowMode::Normal);
         if self.windows.mode(id) == Some(WindowMode::Normal) && !snapped {
             if self.follow_restored(id) {
+                if let Some(at) = self.windows.position(id) {
+                    self.held_places_go_to(id, at, self.pointer_desk());
+                }
                 self.interactive.moved = true;
                 self.redraw_scene();
             }
@@ -228,6 +231,27 @@ impl State {
             self.set_mode(id, WindowMode::Normal, &mut batch);
         }
         self.commit_batch(batch);
+        self.restored_goes_along(id, grip, at);
+    }
+
+    /// The pointer went to `at` with window `id`, which waits to go back to its own size
+    /// ([`Stage::Restoring`]). Where it is, or was to go, on another desk than the pointer, it goes
+    /// to the pointer instead; without a place to go to any more (its output went), it follows the
+    /// pointer from now on.
+    pub(super) fn restored_goes_along(
+        &mut self,
+        id: WindowId,
+        grip: Grip,
+        at: Point<f64, GlobalLogical>,
+    ) {
+        let desk = self.pointer_desk();
+        let Some(held) = self.held_place(id) else {
+            self.interactive.moved |= self.follow_restored(id);
+            return;
+        };
+        if self.windows.desk(id) != desk || self.desk_bound_for(id) != desk {
+            self.held_places_go_to(id, grip.origin_for(held.size(), at), desk);
+        }
     }
 
     /// Whether the pointer took window `id` out of its size mode and waits to have it at its

@@ -7,6 +7,8 @@
 //! - A consumer that gave none back for [`REMAKE_AFTER`] has its buffers made again, once: one
 //!   that lost them goes on with the new ones. While such waits come one after another it is not
 //!   done again, for a consumer may just be that slow.
+//! - Before either, however late the loop comes to it, there is a last look, and [`LAST_LOOK`] for
+//!   what it finds.
 //! - One that gave none back for [`END_AFTER`] ends its cast. That is long after, since one that
 //!   takes a frame every few seconds looks the same, and the wait costs two cycles a second.
 //!
@@ -18,6 +20,8 @@ use koke_time::MonoTime;
 
 /// How far the looks are apart, at first and at most.
 const LOOKS_APART: (Duration, Duration) = (Duration::from_millis(16), Duration::from_millis(500));
+/// How long a graph cycle has to tell of a buffer that came back.
+const LAST_LOOK: Duration = Duration::from_millis(100);
 const REMAKE_AFTER: Duration = Duration::from_secs(2);
 const END_AFTER: Duration = Duration::from_secs(30);
 /// Without a wait of [`REMAKE_AFTER`] for so long, the next one may make the buffers again.
@@ -46,6 +50,8 @@ pub(super) struct Stall {
 struct Wait {
     since: MonoTime,
     look: MonoTime,
+    /// The last look before what is due now was taken.
+    looked: bool,
     remade: bool,
 }
 
@@ -63,6 +69,7 @@ impl Stall {
         self.wait.get_or_insert(Wait {
             since: now,
             look: now.checked_add(LOOKS_APART.0).unwrap_or(now),
+            looked: false,
             remade: false,
         });
     }
@@ -81,18 +88,27 @@ impl Stall {
     pub(super) fn step(&mut self, now: MonoTime) -> Option<Step> {
         let wait = self.wait.as_mut().filter(|wait| wait.look <= now)?;
         let waited = now.saturating_duration_since(wait.since);
-        let apart = (waited / 4).clamp(LOOKS_APART.0, LOOKS_APART.1);
-        wait.look = now.checked_add(apart).unwrap_or(now);
-        if waited >= END_AFTER {
-            return Some(Step::End);
-        }
         let again = |long: MonoTime| now.saturating_duration_since(long) < FORGET_AFTER;
-        if waited >= REMAKE_AFTER && !self.long.is_some_and(again) {
+        let step = if waited >= END_AFTER {
+            Step::End
+        } else if waited >= REMAKE_AFTER && !self.long.is_some_and(again) {
+            Step::Remake
+        } else {
+            Step::Look
+        };
+        wait.looked = step != Step::Look && !wait.looked;
+        let (step, apart) = if wait.looked {
+            (Step::Look, LAST_LOOK)
+        } else {
+            let apart = (waited / 4).clamp(LOOKS_APART.0, LOOKS_APART.1);
+            (step, apart)
+        };
+        wait.look = now.checked_add(apart).unwrap_or(now);
+        if step == Step::Remake {
             self.long = Some(now);
             wait.remade = true;
-            return Some(Step::Remake);
         }
-        Some(Step::Look)
+        Some(step)
     }
 }
 
@@ -139,6 +155,23 @@ mod tests {
         let others = steps.iter().filter(|(_, step)| *step != Step::Look);
         let others: Vec<(u64, Step)> = others.map(|(at, step)| (at.as_secs(), *step)).collect();
         assert_eq!(others, [(2, Step::Remake), (30, Step::End)]);
+    }
+
+    /// However late it is come to, the buffers are looked for once more before they are made again
+    /// and before the end: only a look tells that one came back.
+    #[test]
+    fn a_wait_looks_once_more_before_it_acts() {
+        let start = MonoTime::ORIGIN;
+        for (late, step) in [(5, Step::Remake), (40, Step::End)] {
+            let mut stall = Stall::default();
+            stall.follow(start, true);
+            let now = after(start, Duration::from_secs(late));
+            assert_eq!(stall.step(now), Some(Step::Look));
+            let next = stall.deadline().expect("it waits");
+            let soon = next.saturating_duration_since(now);
+            assert!((1..=200).contains(&soon.as_millis()), "{soon:?}");
+            assert_eq!(stall.step(next), Some(step));
+        }
     }
 
     /// A consumer that gives a buffer back every few seconds has them made again once, however

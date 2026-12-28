@@ -294,6 +294,14 @@ impl State {
             .unwrap_or_else(|| self.desk_bound_for(id))
     }
 
+    /// Window `id` is to go to `desk`, as `batch` decides now: if that is another one than it went
+    /// to, a press on it before has it no more.
+    fn sent_to(&mut self, id: WindowId, desk: Desk, batch: &Batch) {
+        if desk != self.going_desk(id, batch) {
+            self.press_lets_go(id);
+        }
+    }
+
     /// The desk window `id` goes to: where the batches that wait put it last, or the one it is
     /// on.
     pub(super) fn desk_bound_for(&self, id: WindowId) -> Desk {
@@ -448,7 +456,8 @@ impl State {
                 let desk = self.going_desk(id, batch);
                 self.batch_op(WmOp::PlaceOn(id, rect, desk), batch);
             }
-            WmOp::PlaceOn(id, rect, _) => {
+            WmOp::PlaceOn(id, rect, desk) => {
+                self.sent_to(id, desk, batch);
                 self.seed_crossfade(id);
                 self.supersede_places(id, rect, batch);
                 match self.resize_to(id, rect.size(), batch) {
@@ -588,6 +597,7 @@ impl State {
                 return false;
             }
         };
+        self.sent_to(id, desk, batch);
         // The change cross-fades to the place it puts the window in (a maximize, a restore, a
         // fullscreen's cover); a place the window's new size decides (the middle of its
         // output) takes no seed of the crossfade it was chosen for (J-1228; judgment-log 129).
@@ -908,11 +918,8 @@ impl State {
     /// Applies `ops` at once and in their order as one reassignment no transition animates (an
     /// overview's send: groups, places at the windows' sizes, raises; m8-plan 3.3, J-8449), and
     /// gives the pointer to what is under it. A place wins over the places batches hold for the
-    /// window until it takes a new size (the policy's, a maximize's end): they move to its top
-    /// left at the sizes they hold, a place in the middle of an area goes, and the batches still
-    /// wait for the size; so does where the window goes back to from its mode. Unlike a batch's
-    /// end, it leaves the focus where it is and tells the policy nothing: the caller settles the
-    /// focus, then tells.
+    /// window ([`Self::held_places_go_to`]). Unlike a batch's end, it leaves the focus where it is
+    /// and tells the policy nothing: the caller settles the focus, then tells.
     pub(super) fn reassign(&mut self, ops: Vec<WmOp>) {
         for op in ops {
             if let Some((id, rect)) = op.placed() {
@@ -921,14 +928,29 @@ impl State {
                     WmOp::PlaceOn(.., desk) => desk,
                     _ => self.windows.desk(id),
                 };
-                self.txns.rework(|held| held.placed_over(id, at, desk));
-                self.windows.move_going_back(id, at);
+                self.held_places_go_to(id, at, desk);
                 self.place_without_crossfade(id);
             }
             self.apply_now(op);
         }
         self.refresh_pointer();
         self.fail_hidden_window_shots();
+    }
+
+    /// Window `id` is put at `at` on `desk` at once, by the user's hand or a reassignment, which
+    /// wins over the places decided before that batches hold until it takes a new size (the
+    /// policy's, a maximize's end): they move there at the sizes they hold, a place in the middle
+    /// of an area goes, and the batches still wait for the size. So does where the window goes
+    /// back to from its mode, and a resize that its client has yet to answer places it no more.
+    pub(super) fn held_places_go_to(
+        &mut self,
+        id: WindowId,
+        at: Point<f64, GlobalLogical>,
+        desk: Desk,
+    ) {
+        self.txns.rework(|held| held.placed_over(id, at, desk));
+        self.windows.move_going_back(id, at);
+        self.interactive.unanchor(id);
     }
 
     /// The frame the window manager holds window `id` to, whatever its client draws: where
@@ -1010,10 +1032,17 @@ impl State {
     }
 
     /// The output window `id` is on, for its size modes ([`Self::output_of_window`]); while a
-    /// request brings it somewhere, the one it goes to.
+    /// request brings it somewhere, the one it goes to; on its way to another desk, one of that
+    /// desk's, the nearest if the one it was to go to went.
     pub(super) fn output_bound_for(&self, id: WindowId) -> Option<OutputId> {
+        let desk = self.desk_bound_for(id);
+        if desk != self.windows.desk(id) {
+            let there = self.held_place(id).or_else(|| self.windows.rect(id))?;
+            let on = self.windows.output_at(desk, self.within_reach(desk, there));
+            return on.or_else(|| self.outputs.on_desk(desk).next().map(|(first, _)| first));
+        }
         (self.requested_frame(id))
-            .and_then(|frame| self.windows.output_at(self.desk_bound_for(id), frame))
+            .and_then(|frame| self.windows.output_at(desk, frame))
             .or_else(|| self.output_of_window(id))
     }
 
