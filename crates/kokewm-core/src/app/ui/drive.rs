@@ -759,6 +759,12 @@ impl State {
         self.ui.windows.host_welcomed();
     }
 
+    /// The policy host was sent the whole world after it may have lost changes: the trees it made
+    /// meanwhile may be of what it held before.
+    pub(crate) fn decorations_host_resynced(&mut self) {
+        self.ui.windows.host_resynced();
+    }
+
     /// A policy host declared its UI, the same as kokeWM held: after a host's going, the
     /// windows are told again.
     pub(crate) fn decorations_host_declared(&mut self) {

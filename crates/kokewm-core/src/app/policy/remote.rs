@@ -13,7 +13,8 @@
 //!   1 sends the whole world (the pointer in it); version 2 sends what changed
 //!   (`koke_policy::delta::diff`; the pointer goes with the requests and events that need it,
 //!   so that it moving alone sends nothing), and the whole world again when the host asks
-//!   with `Resync`. The host keeps the latest world it was sent.
+//!   with `Resync`. The host keeps the latest world it was sent. One that asks after it was sent
+//!   changes may have lost them and answered from the world before ([`Decision::Resynced`]).
 //! - Version 2's answers carry the commands the host decided along with them; an answer
 //!   kokeWM drops (late, say) is told of ([`Decision::Dropped`]).
 //! - What the host decides counts from when it was read: [`PolicyPort::poll`] never gives
@@ -128,6 +129,8 @@ struct Connection {
     ping: Ping,
     /// The world the host was sent last, as its version has it.
     sent_world: Option<World>,
+    /// Whether it was sent changes since the last whole world.
+    sent_changes: bool,
 }
 
 /// What the host sent, read from its connection ([`Remote::hear`]) and not taken yet
@@ -208,6 +211,7 @@ impl Remote {
                 missed: 0,
             },
             sent_world: None,
+            sent_changes: false,
         });
         tracing::info!(connection = id.0, "a policy host connected");
         Ok(id)
@@ -371,7 +375,11 @@ impl Remote {
                 }
                 tracing::debug!("the policy asked for the whole world");
                 let world = world.expect("a resync is sent the world");
+                let lost = connection.sent_changes;
                 send_whole_world(connection, world, version)?;
+                if lost {
+                    self.received.push_back((now, Decision::Resynced));
+                }
             }
             message @ FromPolicy::DeclareShader(_) => {
                 if self.arbiter.link() != Link::Ready {
@@ -529,6 +537,7 @@ fn send_whole_world(
         .channel
         .send(ToPolicy::FullState(world.clone()))?;
     connection.sent_world = Some(world);
+    connection.sent_changes = false;
     Ok(())
 }
 
@@ -549,6 +558,7 @@ fn send_world(
     if version >= 2 {
         let change = delta::diff(sent, &world);
         connection.channel.send(ToPolicy::WorldDelta(change))?;
+        connection.sent_changes = true;
     } else {
         connection
             .channel

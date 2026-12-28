@@ -815,6 +815,12 @@ impl<S: PartialOrd + Copy> UiWindows<S> {
         self.rebuilds.host_welcomed();
     }
 
+    /// The policy host was sent the whole world after it may have lost changes: every window it
+    /// was told of is told again.
+    pub(crate) fn host_resynced(&mut self) {
+        self.rebuilds.host_resynced();
+    }
+
     /// The policy host went: its notices end, the windows keep what they draw, and the
     /// hand-overs that waited for its answers end.
     pub(crate) fn host_gone(&mut self) {

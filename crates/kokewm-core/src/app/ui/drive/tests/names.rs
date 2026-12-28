@@ -124,6 +124,14 @@ impl Written {
         self.sends(vec![tree]);
     }
 
+    /// The host asks for the whole world.
+    fn resyncs(&mut self) {
+        self.hosted.host.send(FromPolicy::Resync);
+        let state = self.hosted.fixture.state_mut();
+        assert!(state.policy_readable(self.hosted.conn));
+        self.settle();
+    }
+
     fn redeclares(&mut self, inputs: Option<(bool, bool)>) {
         self.revision += 1;
         self.sends(vec![declare(SLOT, self.revision, written_bar(inputs))]);
@@ -406,4 +414,56 @@ fn a_tree_made_for_a_slot_that_reads_no_name_any_more_goes_by_no_former_one() {
     let tree = w.tree("News", None);
     w.sends(vec![declared, tree]);
     assert_eq!(w.shows(), by("News", &["work/News"]));
+}
+
+/// The host could not follow the change that told it a title, and answered the notice of it from the
+/// world it held: once it was sent the whole world, it is told of the window again.
+#[test]
+fn a_tree_of_a_world_the_host_lost_is_made_again_from_the_whole_one() {
+    for answers_first in [false, true] {
+        let mut w = Written::new(TITLE_ALONE, "work", "Bank");
+        let id = w.asked_once();
+        w.sends_tree("Bank", Some(id));
+        w.says("work", "News");
+        let id = w.asked_once();
+        if answers_first {
+            w.sends_tree("Bank", Some(id));
+            w.resyncs();
+        } else {
+            w.resyncs();
+            assert_eq!(w.asked(), [0; 0], "one notice at a time");
+            w.sends_tree("Bank", Some(id));
+        }
+        assert_eq!(w.shows().0, "Bank", "the setup");
+        let id = w.asked_once();
+        w.sends_tree("News", Some(id));
+        assert_eq!(w.shows(), by("News", &["work/News"]), "{answers_first}");
+        assert_eq!(w.asked(), [0; 0], "{answers_first}");
+    }
+}
+
+/// Nothing is lost between two whole worlds with no change between them: a host that asks over and
+/// over is not told over and over.
+#[test]
+fn a_host_that_asks_for_the_world_over_and_over_is_told_once_for_a_change() {
+    let mut w = Written::new(TITLE_ALONE, "work", "Bank");
+    let id = w.asked_once();
+    w.sends_tree("Bank", Some(id));
+    for title in ["News", "Weather"] {
+        w.says("work", title);
+        let id = w.asked_once();
+        w.sends_tree(title, Some(id));
+        w.resyncs();
+        let id = w.asked_once();
+        for _ in 0..3 {
+            w.resyncs();
+        }
+        w.sends_tree(title, Some(id));
+        for _ in 0..3 {
+            w.resyncs();
+        }
+        assert_eq!(w.asked(), [0; 0], "{title}");
+        let names = format!("work/{title}");
+        assert_eq!(w.shows(), by(title, &[names.as_str()]));
+    }
 }

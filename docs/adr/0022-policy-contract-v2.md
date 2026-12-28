@@ -65,6 +65,7 @@ kokeWM と C# ポリシーホストは別々に更新できる。同じ [Protobu
 - `base` は適用先の serial、`serial` は適用後の値。`windows` は追加・変更した `WindowInfo` の全体、`removed` は削除した ID の一覧。
 - `outputs` `stack` `window_focus` `keyboard_owner` `groups` は変更時だけラッパーメッセージで全体を置き換える。proto3 の repeated だけでは空への変更と未変更を区別できない。
 - `base` が一致しなければホストは `Resync` を送り、完全な状態が届くまでは手元の状態で応答する。
+- 前に完全な `World` を送ってから差分を送っていた場合、`Resync` への応答の後で、`rebuild_on` のある装飾の作り直しをもう一度頼む（[ADR-031](0031-ui-tree-and-text.md) の決定 32 の通知。返事を待っている通知があれば、その後）。ホストは失った差分の前の状態で答えていることがあり、答えの番号からは分からない。差分を送っていなければ頼まないので、ホストが `Resync` をくり返しても通知は増えない。
 
 `apply(prev, delta(prev, now)) == now` と、同じ状態の差分が空になることをプロパティテストで検証する。変更理由や操作開始など差分に含まれないイベントも送る。プロセス内の `FloatingPolicy` は完全な状態を受け取る。
 

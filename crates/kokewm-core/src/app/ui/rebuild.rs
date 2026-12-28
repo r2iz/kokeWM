@@ -11,6 +11,7 @@
 //! | a loop | at most [`MAX_NOTICES_PER_LOOP`] notices; the rest wait for the next loop, in order |
 //! | the end of a notice | its answer (the window's patch of its `rebuild_id`; applied or refused alike), [`ANSWER_WAIT`] without one, a new declaration of its slot (its answer would be stale) or the host's going; an answer of another id ends nothing |
 //! | the host's going | every notice ends, nothing is told until the next host declares; then every window is told again |
+//! | the host sent the whole world again | after it may have lost changes ([`Rebuilds::host_resynced`]): every window it was told of is told once more, after the answer of the notice in flight; that answer, and those before, may be of the world the host held |
 //! | the order of the answers | an answer to a notice before the last one answered is not taken ([`ToldNotices`]); one past [`ANSWER_WAIT`] is, while no later one was |
 //! | a diff that may be of other names than the window's now | asked for once more, unless the last notice was told since the window is called so: at most a notice for each change of its names |
 //!
@@ -62,7 +63,8 @@ pub(crate) trait Notices {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NoticeCause {
     /// The host was not told the window's values of the slot's revision: the window took
-    /// the slot, the slot was declared anew, or a host came after one that went.
+    /// the slot, the slot was declared anew, or a host came after one that went; or it may have
+    /// answered from a world without them ([`Rebuilds::host_resynced`]).
     First,
     /// Which of the values told before changed: its atoms, its title, its app id.
     Changed {
@@ -127,7 +129,8 @@ type Key = (UiSlotId, WindowId);
 struct Flight {
     revision: u32,
     latest: RebuildValues,
-    /// The values of the last notice (in flight or ended); none: never told this host.
+    /// The values of the last notice (in flight or ended); none: never told this host, or not since
+    /// it was sent the whole world again.
     told: Option<RebuildValues>,
     in_flight: Option<(u32, MonoTime)>,
     queued: bool,
@@ -327,6 +330,16 @@ impl Rebuilds {
     pub(crate) fn host_welcomed(&mut self) {
         for flight in self.flights.values_mut() {
             flight.said.next_host();
+        }
+    }
+
+    /// The host was sent the whole world after it may have lost changes to it: every window it was
+    /// told of is told again.
+    pub(crate) fn host_resynced(&mut self) {
+        for (key, flight) in &mut self.flights {
+            if flight.told.take().is_some() && !std::mem::replace(&mut flight.queued, true) {
+                self.queue.push_back(*key);
+            }
         }
     }
 

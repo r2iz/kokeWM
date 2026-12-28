@@ -189,6 +189,9 @@ pub(crate) enum Decision {
     Dropped { seq: u64 },
     /// A policy host said `Hello` and was welcomed in `version`.
     Welcomed { version: u32 },
+    /// The policy host asked for the whole world and was sent it, after changes it may have lost:
+    /// what it answered until now may be of the world before them.
+    Resynced,
     /// The policy host declared an image (version 3).
     Image(DeclareImage),
     /// The policy host declared a shader (version 4).
@@ -1309,6 +1312,7 @@ impl State {
             }
             Decision::Dropped { seq } => self.answer_dropped(Some(seq)),
             Decision::Welcomed { version } => self.policy_welcomed(version),
+            Decision::Resynced => self.decorations_host_resynced(),
             Decision::Image(image) => self.policy_image_declared(image),
             Decision::Shader(shader) => self.policy_shader_declared(shader),
         }

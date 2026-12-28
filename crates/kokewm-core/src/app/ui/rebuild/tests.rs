@@ -179,6 +179,41 @@ fn the_host_s_going_ends_every_notice_and_the_next_host_is_told_all_again() {
 }
 
 #[test]
+fn a_host_sent_the_whole_world_again_is_told_once_more_after_its_answer() {
+    let mut rebuilds = Rebuilds::default();
+    let mut host = speaking();
+    for n in 1..=3 {
+        rebuilds.want(SLOT, window(n), 1, values(false), CALLED);
+    }
+    rebuilds.flush_ready(t(0), &mut host, &|w| w != window(3));
+    assert!(rebuilds.answered(SLOT, window(1), 1));
+    rebuilds.host_resynced();
+    rebuilds.host_resynced();
+    let not_the_third = |w| w != window(3);
+    assert_eq!(rebuilds.flush_ready(t(1), &mut host, &not_the_third), 1);
+    assert_eq!(
+        rebuilds.in_flight(SLOT, window(2)),
+        Some(2),
+        "it is waited for"
+    );
+    assert!(rebuilds.answered(SLOT, window(2), 2));
+    assert_eq!(rebuilds.flush(t(2), &mut host), 2);
+    let told: Vec<WindowId> = host.told.iter().map(|(_, w, _, _)| *w).collect();
+    let [one, two, three] = [1, 2, 3].map(window);
+    assert_eq!(told.len(), 5, "{told:?}");
+    assert_eq!(told[..3], [one, two, one]);
+    assert!(
+        told[3..].contains(&two) && told[3..].contains(&three),
+        "{told:?}"
+    );
+    assert_eq!(host.causes, [NoticeCause::First; 5]);
+    for (_, window, _, id) in host.told.clone() {
+        rebuilds.answered(SLOT, window, id);
+    }
+    assert_eq!(rebuilds.flush(t(3), &mut host), 0);
+}
+
+#[test]
 fn a_notice_not_told_has_nothing_in_flight_and_a_forgotten_window_nothing_at_all() {
     let mut rebuilds = Rebuilds::default();
     let mut undeclared = Host::default();

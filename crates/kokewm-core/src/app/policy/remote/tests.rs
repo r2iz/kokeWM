@@ -375,6 +375,34 @@ fn a_resync_is_answered_with_the_whole_world() {
     );
 }
 
+/// A host that asks after it was sent changes may have lost them and answered without them; one
+/// that asks again before another change lost nothing more.
+#[test]
+fn a_resync_after_a_change_tells_that_the_host_may_have_lost_it() {
+    let (mut remote, conn, mut fake) = ready_tier2();
+    let resynced = |remote: &mut Remote| {
+        let decided = polled(remote, 10).into_iter();
+        decided.filter(|d| *d == Decision::Resynced).count()
+    };
+    let resync = |remote: &mut Remote, fake: &mut FakePolicy, world: &World| {
+        fake.send(FromPolicy::Resync);
+        assert!(remote.readable(conn, world, at(10)));
+    };
+    resync(&mut remote, &mut fake, &world(1));
+    assert_eq!(resynced(&mut remote), 0, "nothing was sent since the first");
+    for serial in [2, 4] {
+        let now = world_at(serial, 0.0, &format!("title {serial}"));
+        remote.notify(Event::ModifiersReleased, &now);
+        for _ in 0..3 {
+            resync(&mut remote, &mut fake, &now);
+        }
+        assert_eq!(resynced(&mut remote), 1, "{serial}");
+        remote.notify(Event::ModifiersReleased, &now);
+        resync(&mut remote, &mut fake, &now);
+        assert_eq!(resynced(&mut remote), 0, "{serial}: an event is no change");
+    }
+}
+
 /// The world a `Resync` is answered with is the session's version's: the latest has all of it.
 #[test]
 fn a_resync_is_answered_in_the_sessions_version() {

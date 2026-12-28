@@ -201,7 +201,7 @@ impl<P: PolicyPort, F: Policy> Failover<P, F> {
     /// Adds what the primary decided by `by` to `out`, but for the answers to requests that
     /// were answered in its stead already, with the requests' own numbers (and the kept
     /// answer for one of another kind, whose own is dropped); while the policy is handed
-    /// over, only its welcome and its own commands, held.
+    /// over, only what it was told (its welcome, the whole world) and its own commands, held.
     fn primary_decided(&mut self, by: MonoTime, out: &mut Vec<Decision>) {
         let mut decided = Vec::new();
         self.primary.poll(by, &mut decided);
@@ -211,7 +211,7 @@ impl<P: PolicyPort, F: Policy> Failover<P, F> {
                     Decision::Commands { commands, version } => {
                         out.push(Decision::Held { commands, version });
                     }
-                    welcome @ Decision::Welcomed { .. } => out.push(welcome),
+                    told @ (Decision::Welcomed { .. } | Decision::Resynced) => out.push(told),
                     // The store keeps them while the policy is handed over (ADR-022
                     // decision 14).
                     image @ Decision::Image(_) => out.push(image),
@@ -902,7 +902,8 @@ mod tests {
         );
     }
 
-    /// Handed over, the primary is as away: asked and told nothing, its decisions dropped,
+    /// Handed over, the primary is as away: asked and told nothing, its decisions dropped (not that
+    /// it was sent the whole world),
     /// what it was sent answered in its stead at once; handed back, it is asked again.
     #[test]
     fn a_policy_handed_over_is_as_away_until_handed_back() {
@@ -910,6 +911,7 @@ mod tests {
         let sent = f.request(manage(), &world(1), at(0));
         f.primary.answer(0, 5, placed(100.0));
         f.primary.due.push((at(5), commands(vec![spawn(1)])));
+        f.primary.due.push((at(5), Decision::Resynced));
 
         assert!(f.toggle_fallback());
         let new = f.request(manage(), &world(2), at(10));
@@ -921,6 +923,7 @@ mod tests {
                     commands: vec![spawn(1)],
                     version: 2,
                 },
+                Decision::Resynced,
                 stead(sent, placed(1.0)),
                 stead(new, placed(2.0)),
                 fallback_commands(vec![spawn(1001)]),
