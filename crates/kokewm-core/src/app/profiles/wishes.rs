@@ -13,8 +13,11 @@
 
 #[cfg(test)]
 mod mirror_tests;
+mod sight;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use sight::Sight;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -53,16 +56,21 @@ pub(crate) struct OutputWishes {
     session: Overrides,
     runtime: Overrides,
     automatic: BTreeMap<HeadIdentity, AutomaticHdr>,
+    kept_off: KeptOff,
+}
+
+/// Why heads are off that are wanted on otherwise. Never saved.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct KeptOff {
     /// The monitors powered off while running, each with its reasons (none is not kept).
     holds: BTreeMap<HeadIdentity, PowerHold>,
     /// The heads wanted on that could not be lit: there is nothing on them to mirror.
     unlit: BTreeSet<HeadId>,
     /// A closed lid covers the laptop's panels, which go off if another head shows the
-    /// desktop. Never saved.
+    /// desktop.
     covers_panels: bool,
-    /// The monitors that show the desktop, as they were all put off at once: nothing is to
-    /// show it then, not even a covered panel. Empty otherwise.
-    dark: BTreeSet<HeadIdentity>,
+    /// Whoever put off all that showed the desktop, if nobody asked otherwise since.
+    put_off: Option<sight::PutOff>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -81,28 +89,26 @@ impl OutputWishes {
             session,
             runtime: Overrides::default(),
             automatic: BTreeMap::new(),
-            holds: BTreeMap::new(),
-            unlit: BTreeSet::new(),
-            covers_panels: false,
-            dark: BTreeSet::new(),
+            kept_off: KeptOff::default(),
         }
+    }
+
+    /// Why heads are off that are wanted on otherwise, to tell whether that changed.
+    pub(crate) fn kept_off(&self) -> &KeptOff {
+        &self.kept_off
     }
 
     /// The heads wanted on that could not be lit are `unlit` from now on: what mirrors one
     /// shows what it does without it. Whether they changed.
     pub(crate) fn cannot_light(&mut self, unlit: BTreeSet<HeadId>) -> bool {
-        let changed = self.unlit != unlit;
-        self.unlit = unlit;
+        let changed = self.kept_off.unlit != unlit;
+        self.kept_off.unlit = unlit;
         changed
     }
 
     /// Whether a closed lid `covers` the laptop's panels from now on. Whether that changed.
     pub(crate) fn cover_panels(&mut self, covers: bool) -> bool {
-        let changed = std::mem::replace(&mut self.covers_panels, covers) != covers;
-        if changed {
-            self.dark.clear();
-        }
-        changed
+        std::mem::replace(&mut self.kept_off.covers_panels, covers) != covers
     }
 
     /// These wishes as they are with the lid open.
@@ -128,35 +134,25 @@ impl OutputWishes {
     /// What is wanted of `heads` with the laptop's panels off for its closed lid; `None` with
     /// the lid open, and if no other head would show the desktop then. One the user or a
     /// program put off does not, unless all were put off at once; one that is off for the
-    /// idleness or a sleep does, for that ends by itself.
+    /// idleness or a sleep does, for that ends by itself, if KMS did not refuse to end it.
     fn without_panels(&self, heads: &[Head], overrides: &Overrides) -> Option<DesiredOutputs> {
-        if !self.covers_panels {
+        if !self.kept_off.covers_panels {
             return None;
         }
-        let desired = self.under_the_lid(heads, overrides);
-        let desktops = self.desktops(heads, &desired);
-        let shows_desktop = desktops
-            .iter()
-            .any(|monitor| !self.hold(monitor).is_from_outside());
-        let dark_as_asked = !desktops.is_empty() && desktops == self.dark;
-        (shows_desktop || dark_as_asked).then_some(desired)
-    }
-
-    /// Whether one of `heads`, which show `shown`, shows the desktop. One the user or a program
-    /// put off does not; one that is off for the idleness or a sleep does, for that ends by
-    /// itself.
-    pub(crate) fn is_desktop_shown(&self, heads: &[Head], shown: &DesiredOutputs) -> bool {
-        heads.iter().any(|head| {
-            let output = shown.get(head.id);
-            output.is_some_and(DesiredOutput::is_laid_out)
-                && !self.hold(&head.identity).is_from_outside()
-        })
+        let desired = self.beside_the_panels(heads, overrides);
+        let is_on_or_will_be = |monitor| {
+            let held = self.hold(monitor);
+            !held.is_held() || held.ends_by_itself()
+        };
+        let shows_desktop = (self.desktops(heads, &desired).iter()).any(is_on_or_will_be);
+        (shows_desktop || self.put_off_with_all(heads).is_some()).then_some(desired)
     }
 
     /// What is wanted of `heads` but for the panels a closed lid covers, whatever is left then.
-    fn under_the_lid(&self, heads: &[Head], overrides: &Overrides) -> DesiredOutputs {
-        let panels =
-            (heads.iter()).filter(|head| self.covers_panels && head.identity.is_built_in());
+    fn beside_the_panels(&self, heads: &[Head], overrides: &Overrides) -> DesiredOutputs {
+        let panels = heads
+            .iter()
+            .filter(|head| self.kept_off.covers_panels && head.identity.is_built_in());
         let covered = Overrides {
             covered: panels.map(|head| head.id).collect(),
             ..overrides.clone()
@@ -169,29 +165,17 @@ impl OutputWishes {
     fn desktops(&self, heads: &[Head], desired: &DesiredOutputs) -> BTreeSet<HeadIdentity> {
         let shows_desktop = |head: &&Head| {
             let output = desired.get(head.id);
-            output.is_some_and(DesiredOutput::is_laid_out) && !self.unlit.contains(&head.id)
+            output.is_some_and(DesiredOutput::is_laid_out)
+                && !self.kept_off.unlit.contains(&head.id)
         };
         let desktops = heads.iter().filter(shows_desktop);
         desktops.map(|head| head.identity.clone()).collect()
     }
 
-    /// These wishes, just asked by someone who puts every output there is off at once, or cannot
-    /// say that: if they put off all of `heads` that show the desktop, a closed lid lights no
-    /// panel for it.
-    pub(crate) fn dark_as_asked(&self, heads: &[Head]) -> Self {
-        let desktops = self.desktops(heads, &self.under_the_lid(heads, &self.overrides()));
-        let mut asked = self.clone();
-        asked.dark = desktops;
-        let is_off = |monitor| self.hold(monitor).is_from_outside();
-        if !asked.dark.iter().all(is_off) {
-            asked.dark.clear();
-        }
-        asked
-    }
-
-    /// What the app wants of `heads` ([`resolve`]), those of the monitors a reason holds off
-    /// [`Power::Off`]; a head that mirrors another one is powered as that one is, and one that
-    /// is black without it is off while every head that shows the desktop is.
+    /// What the app wants of `heads` ([`resolve`]): those of the monitors a reason holds off, or
+    /// that all were put off with, [`Power::Off`]; a head that mirrors another one is powered as
+    /// that one is, and one that is black without it is off while every head that shows the
+    /// desktop is.
     pub(crate) fn desired(&self, heads: &[Head]) -> DesiredOutputs {
         let mut overrides = self.overrides();
         for id in self.automatic.keys() {
@@ -208,10 +192,16 @@ impl OutputWishes {
         let mut desired = self
             .without_panels(heads, &overrides)
             .unwrap_or_else(|| resolve(heads, &self.saved, &overrides));
+        let off_with_all = self.put_off_with_all(heads);
         for head in heads {
             if let Some(&output) = desired.get(head.id) {
-                let power = self.hold(&head.identity).power();
-                desired.set(head.id, DesiredOutput { power, ..output });
+                let is_off = off_with_all.is_some_and(|off| off.contains(&head.identity));
+                let power = if is_off {
+                    Power::Off
+                } else {
+                    self.hold(&head.identity).power()
+                };
+                desired.set(head.id, output.powered(power));
             }
         }
         let mut desktop = heads
@@ -233,6 +223,29 @@ impl OutputWishes {
             desired.set(head.id, DesiredOutput { power, ..output });
         }
         desired
+    }
+
+    /// `desired`, what these wishes want of `heads`, as far as a change of the heads' power alone
+    /// goes: these wishes differ from those `before` in nothing else, and `so_far` is wanted of the
+    /// heads. The panels a lid covers or not for it wait: a refused modeset of theirs would refuse
+    /// the power too.
+    pub(crate) fn wanted_powered(
+        &self,
+        before: &Self,
+        heads: &[Head],
+        desired: DesiredOutputs,
+        so_far: &DesiredOutputs,
+    ) -> DesiredOutputs {
+        if self.covered(heads) == before.covered(heads) {
+            return desired;
+        }
+        let mut powered = so_far.clone();
+        for head in heads {
+            if let (Some(&was), Some(now)) = (so_far.get(head.id), desired.get(head.id)) {
+                powered.set(head.id, was.powered(now.power));
+            }
+        }
+        powered
     }
 
     /// Whether `outputs.toml` turns the monitor of `identity` on by name
@@ -272,7 +285,7 @@ impl OutputWishes {
     /// The runtime changes over the session's.
     fn overrides(&self) -> Overrides {
         let mut overrides = self.runtime.over(&self.session);
-        overrides.unlit.clone_from(&self.unlit);
+        overrides.unlit.clone_from(&self.kept_off.unlit);
         overrides
     }
 
@@ -339,17 +352,15 @@ impl OutputWishes {
 
     /// These wishes after `asks`, each of a monitor, in order ([`Self::powered`]). An on is
     /// asked of the `heads` that mirror its monitor in `shown` too: what held one off before it
-    /// mirrored does not hold it once it ends (ADR-041).
-    pub(crate) fn powered_many(
+    /// mirrored does not hold it once it ends (ADR-041). One that nobody asked is not on for a
+    /// mirror someone put off: the source may be lit for nothing else than that.
+    fn powered_many(
         &self,
         asks: &[(HeadIdentity, PowerAsk)],
         heads: &[Head],
         shown: &DesiredOutputs,
     ) -> Self {
         let mut powered = self.clone();
-        if asks.iter().any(|(_, ask)| ask.is_from_outside()) {
-            powered.dark.clear();
-        }
         for (identity, ask) in asks {
             powered = powered.powered(identity, *ask);
             let Some(source) = heads.iter().find(|head| head.identity == *identity) else {
@@ -359,8 +370,12 @@ impl OutputWishes {
                 let shows = shown.get(head.id).map(|output| output.shows);
                 ask.power() == Power::On && shows == Some(Shows::Mirror(source.id))
             });
+            let ask = match *ask {
+                PowerAsk::AlwaysLit => PowerAsk::Wake,
+                ask => ask,
+            };
             for mirror in mirrors {
-                powered = powered.powered(&mirror.identity, *ask);
+                powered = powered.powered(&mirror.identity, ask);
             }
         }
         powered
@@ -383,25 +398,26 @@ impl OutputWishes {
         self.with_hold(identity, held)
     }
 
-    /// The monitors the machine's sleep holds off, wherever they are now: on the connector
-    /// they were on, on another, or on none.
-    pub(crate) fn asleep(&self) -> impl Iterator<Item = &HeadIdentity> {
-        self.holds
-            .iter()
-            .filter(|(_, held)| held.is_for_sleep())
+    /// The monitors `way_back` lets on ([`PowerAsk::is_way_back`]), wherever they are now: on the
+    /// connector they were on, on another, or on none. The sleep and the idleness end for all of
+    /// them at once.
+    pub(crate) fn waiting_for(&self, way_back: PowerAsk) -> impl Iterator<Item = &HeadIdentity> {
+        (self.kept_off.holds.iter())
+            .filter(move |(_, held)| held.waits_for(way_back))
             .map(|(identity, _)| identity)
     }
 
     fn hold(&self, identity: &HeadIdentity) -> PowerHold {
-        self.holds.get(identity).copied().unwrap_or_default()
+        let held = self.kept_off.holds.get(identity);
+        held.copied().unwrap_or_default()
     }
 
     fn with_hold(&self, identity: &HeadIdentity, held: PowerHold) -> Self {
         let mut powered = self.clone();
         if held.is_held() {
-            powered.holds.insert(identity.clone(), held);
+            powered.kept_off.holds.insert(identity.clone(), held);
         } else {
-            powered.holds.remove(identity);
+            powered.kept_off.holds.remove(identity);
         }
         powered
     }
@@ -412,21 +428,27 @@ impl OutputWishes {
     /// one whose make, model and serial another connected head shows too is not (twins are
     /// told apart by their connectors; once one of them went, its changes go to the other
     /// if that has none of its own, as a move would). The session's changes stay with their
-    /// connectors.
+    /// connectors. What the backend refused of a monitor that went is forgotten
+    /// ([`PowerHold::unplugged`]).
     pub(crate) fn followed(&self, connected: &[Head]) -> Self {
         let mut followed = self.clone();
-        followed
-            .automatic
-            .retain(|id, _| connected.iter().any(|head| head.identity == *id));
+        let is_there = |id: &HeadIdentity| connected.iter().any(|head| head.identity == *id);
+        followed.automatic.retain(|id, _| is_there(id));
+        followed.kept_off.holds.retain(|id, held| {
+            if !is_there(id) {
+                *held = held.unplugged();
+            }
+            held.is_held()
+        });
         for head in connected {
             let to = &head.identity;
             if let Some(from) = left_behind(to, connected, self.runtime.monitors()) {
                 followed.runtime.moved(from, to.clone());
             }
-            if let Some(from) = left_behind(to, connected, self.holds.keys())
-                && let Some(held) = followed.holds.remove(from)
+            if let Some(from) = left_behind(to, connected, self.kept_off.holds.keys())
+                && let Some(held) = followed.kept_off.holds.remove(from)
             {
-                followed.holds.insert(to.clone(), held);
+                followed.kept_off.holds.insert(to.clone(), held);
             }
         }
         followed

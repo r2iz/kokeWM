@@ -9,7 +9,7 @@ use koke_geom::{Framebuffer, Point, Scale120, Size};
 use super::OutputWishes;
 use crate::app::power::PowerAsk;
 use crate::app::profiles::file::{ProfilesError, load};
-use crate::app::profiles::{ModeSpec, OutputSettings, Overrides, Profiles};
+use crate::app::profiles::{ModeSpec, OutputSettings, Overrides, Profiles, Sight};
 use crate::output::configure::{
     ColorOverrides, DesiredColor, DesiredOutput, DesiredOutputs, Head, HeadId, HeadIdentity, Mode,
     Power, Shows,
@@ -1131,7 +1131,12 @@ fn the_monitors_asleep_are_found_wherever_they_are() {
         .powered(&dp2, PowerAsk::SleepOff)
         .powered(&dp4, PowerAsk::IdleOff)
         .powered(&dp4, PowerAsk::SleepOff);
-    let found = |wishes: &OutputWishes| wishes.asleep().cloned().collect::<Vec<_>>();
+    let found = |wishes: &OutputWishes| {
+        wishes
+            .waiting_for(PowerAsk::Resume)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
     assert_eq!(found(&asleep), [dp2.clone(), dp4.clone()]);
 
     let gone = asleep.followed(&heads()[1..]);
@@ -1213,6 +1218,15 @@ fn a_closed_lid_leaves_the_panel_on_if_no_other_monitor_would_show_the_desktop()
         let away = wishes.powered(dp2, ask);
         assert_eq!(on(&away, heads), [DP2], "off for a while only: {ask:?}");
     }
+    for (ask, way_back) in [
+        (PowerAsk::IdleOff, PowerAsk::Wake),
+        (PowerAsk::SleepOff, PowerAsk::Resume),
+    ] {
+        let away = wishes.powered(dp2, ask);
+        let asked = away.powered(dp2, way_back);
+        let refused = asked.kept_power(dp2, Power::Off, Some((way_back, &away)));
+        assert_eq!(on(&refused, heads), [EDP1, DP2], "it stays off: {ask:?}");
+    }
 }
 
 /// A monitor put off by the user, or by a program, shows no desktop until it is asked on again.
@@ -1234,24 +1248,37 @@ fn a_monitor_put_off_from_outside_does_not_stand_in_for_the_panel() {
     assert_eq!(on(&back, &heads[..2]), [DP2]);
 }
 
-/// Every output was put off at once: that is to show nothing, not to show the desktop on a panel
-/// nobody sees. It stands until one of them is asked something, or goes.
+/// What a monitor shows counts, not what is wanted of it. One that is off for the idleness or a
+/// sleep shows the desktop again once that ends, unless it was put off from outside too, or the
+/// backend refused to let it on.
 #[test]
-fn a_monitor_put_off_from_outside_shows_no_desktop() {
+fn a_monitor_that_is_off_for_a_while_shows_the_desktop_again() {
     let heads = laptop();
-    let wishes = OutputWishes::new(None, Profiles::default(), Overrides::default());
-    let shown = wishes.desired(&heads[..1]);
+    let wishes = OutputWishes::default();
+    let sight = |wishes: &OutputWishes| wishes.sight(&heads, &wishes.desired(&heads[..1]));
     let monitor = &heads[0].identity;
-    assert!(wishes.is_desktop_shown(&heads, &shown));
-    for ends_by_itself in [PowerAsk::IdleOff, PowerAsk::SleepOff] {
-        let off = wishes.powered(monitor, ends_by_itself);
-        assert!(off.is_desktop_shown(&heads, &shown), "{ends_by_itself:?}");
-        let off = off.powered(monitor, PowerAsk::ExternalOff);
-        assert!(!off.is_desktop_shown(&heads, &shown), "{ends_by_itself:?}");
+    assert_eq!(sight(&wishes), Sight::Shown);
+    let cannot_be_lit = wishes.sight(&heads, &DesiredOutputs::default());
+    assert_eq!(cannot_be_lit, Sight::Dark);
+    let ways = [
+        (PowerAsk::IdleOff, PowerAsk::Wake),
+        (PowerAsk::SleepOff, PowerAsk::Resume),
+    ];
+    for (ask, way_back) in ways {
+        let off = wishes.powered(monitor, ask);
+        assert_eq!(sight(&off), Sight::Returns, "{ask:?}");
+        let put_off = off.powered(monitor, PowerAsk::ExternalOff);
+        assert_eq!(sight(&put_off), Sight::Dark, "{ask:?}");
+        let refused = off.powered(monitor, way_back);
+        let refused = refused.kept_power(monitor, Power::Off, Some((way_back, &off)));
+        assert_eq!(sight(&refused), Sight::Dark, "{ask:?}");
+        let on = refused.powered(monitor, way_back);
+        assert_eq!(sight(&on), Sight::Shown, "{ask:?}");
     }
-    assert!(!wishes.is_desktop_shown(&heads, &DesiredOutputs::default()));
 }
 
+/// Every output was put off at once: that is to show nothing, not to show the desktop on a panel
+/// nobody sees. It stands until one of them is asked something, or goes, or the lid opens.
 #[test]
 fn outputs_put_off_all_at_once_leave_a_covered_panel_off() {
     let heads = laptop();
@@ -1259,36 +1286,110 @@ fn outputs_put_off_all_at_once_leave_a_covered_panel_off() {
     let mut lid = OutputWishes::default();
     lid.cover_panels(true);
     let shown = lid.desired(&heads);
-    let off = |asks: &[&HeadIdentity]| {
-        let asks: Vec<_> = (asks.iter())
+    let off = |monitors: &[&HeadIdentity], at_once| {
+        let asks: Vec<_> = (monitors.iter())
             .map(|&monitor| (monitor.clone(), PowerAsk::ExternalOff))
             .collect();
-        lid.powered_many(&asks, &heads, &shown)
+        lid.asked(&asks, &heads, &shown, at_once)
     };
-    let one_by_one = off(&[&dp2, &dp4]);
-    assert_eq!(on(&one_by_one, &heads), [EDP1, DP2, DP4]);
-    let all = one_by_one.dark_as_asked(&heads);
+    let by_name = off(&[&dp2, &dp4], false);
+    assert_eq!(on(&by_name, &heads), [EDP1, DP2, DP4]);
+    let all = off(&[&dp2, &dp4], true);
     assert_eq!(on(&all, &heads), [DP2, DP4]);
     assert_eq!(on(&all, &heads[..2]), [EDP1, DP2], "DP-4 went");
-    let one = off(&[&dp2]).dark_as_asked(&heads);
+    let one = off(&[&dp2], true);
     assert_eq!(on(&one, &heads[..2]), [EDP1, DP2], "DP-4 was on then");
 
-    let again = |ask| [(dp2.clone(), ask)];
-    let later = all.powered_many(&again(PowerAsk::IdleOff), &heads, &shown);
+    let again = |of: &OutputWishes, ask| of.asked(&[(dp2.clone(), ask)], &heads, &shown, false);
+    let later = again(&all, PowerAsk::IdleOff);
     assert_eq!(
         on(&later, &heads),
         [DP2, DP4],
         "the timeout says nothing new"
     );
-    let later = all.powered_many(&again(PowerAsk::ExplicitOn), &heads, &shown);
+    let later = again(&all, PowerAsk::ExplicitOn);
     assert_eq!(on(&later, &heads), [DP2, DP4], "DP-2 is on");
-    let later = later.powered_many(&again(PowerAsk::ExternalOff), &heads, &shown);
+    let later = again(&later, PowerAsk::ExternalOff);
     assert_eq!(on(&later, &heads), [EDP1, DP2, DP4], "that one alone");
 
     let mut opened = all.clone();
-    opened.cover_panels(false);
-    opened.cover_panels(true);
+    opened.forget_put_off();
     assert_eq!(on(&opened, &heads), [EDP1, DP2, DP4], "it was opened since");
+}
+
+/// A head that could not be lit as all were put off stays off with them, should it be lit later:
+/// whoever put them off could not name it.
+#[test]
+fn a_head_that_is_lit_later_stays_off_with_all_the_others() {
+    let heads = laptop();
+    let [edp1, dp2] = [0, 1].map(|i: usize| heads[i].identity.clone());
+    let mut wishes = OutputWishes::default();
+    wishes.cannot_light(BTreeSet::from([EDP1]));
+    let shown = wishes.desired(&heads[1..]);
+    let off = |monitors: &[&HeadIdentity], at_once| {
+        let asks: Vec<_> = (monitors.iter())
+            .map(|&monitor| (monitor.clone(), PowerAsk::ExternalOff))
+            .collect();
+        wishes.asked(&asks, &heads[..2], &shown, at_once)
+    };
+    let power = |wishes: &OutputWishes| wanted(wishes, &heads[..2], EDP1).power;
+    let unlit = || BTreeSet::from([EDP1]);
+
+    let mut all = off(&[&dp2], true);
+    assert_eq!(power(&all), Power::Off);
+    assert!(!all.may_be_lit_otherwise(&heads[..2], unlit(), &edp1));
+    all.cannot_light(BTreeSet::new());
+    assert_eq!(power(&all), Power::Off, "it is lit now");
+    let shown = all.desired(&heads[..2]);
+    assert!(all.may_be_let_on(&heads[..2], &shown).is_empty());
+    let on = |monitor: &HeadIdentity| [(monitor.clone(), PowerAsk::ExplicitOn)];
+    let one = all.asked(&on(&dp2), &heads[..2], &shown, false);
+    assert_eq!(power(&one), Power::Off, "it is put off by itself now");
+    let unlit_still = wishes.desired(&heads[1..]);
+    let one = all.asked(&on(&dp2), &heads[..2], &unlit_still, false);
+    assert_eq!(power(&one), Power::On, "nobody saw it go off");
+
+    let by_name = off(&[&dp2], false);
+    assert_eq!(power(&by_name), Power::On, "it was not named");
+    assert!(by_name.may_be_lit_otherwise(&heads[..2], unlit(), &edp1));
+
+    let mut came = off(&[&dp2], true);
+    assert!(
+        came.may_be_lit_otherwise(&heads, unlit(), &edp1),
+        "DP-4 is lit"
+    );
+    let neither = BTreeSet::from([EDP1, DP4]);
+    assert!(!came.may_be_lit_otherwise(&heads, neither, &edp1));
+    came.follow_put_off(&heads, &DesiredOutputs::default());
+    let shown = came.desired(&heads[..2]);
+    let off = came.may_be_let_on(&heads[..2], &shown);
+    assert_eq!(off, [dp2], "DP-4 came and went");
+}
+
+/// Each head was put off by its name: they stay off, until one of them goes or another comes that
+/// can be lit.
+#[test]
+fn heads_put_off_one_by_one_stay_off_until_others_are_there() {
+    let heads = laptop();
+    let [edp1, dp2] = [0, 1].map(|i: usize| heads[i].identity.clone());
+    let wishes = OutputWishes::default();
+    let shown = wishes.desired(&heads[..2]);
+    let off = |wishes: &OutputWishes, monitor: &HeadIdentity| {
+        let asks = [(monitor.clone(), PowerAsk::ExternalOff)];
+        wishes.asked(&asks, &heads[..2], &shown, false)
+    };
+    let let_on =
+        |wishes: &OutputWishes, heads: &[Head]| wishes.may_be_let_on(heads, &wishes.desired(heads));
+    let one = off(&wishes, &dp2);
+    assert_eq!(
+        let_on(&one, &heads[..2]),
+        vec![dp2.clone()],
+        "the panel is not"
+    );
+    let both = off(&one, &edp1);
+    assert!(let_on(&both, &heads[..2]).is_empty());
+    assert_eq!(let_on(&both, &heads[..1]), vec![edp1.clone()], "DP-2 went");
+    assert_eq!(let_on(&both, &heads), [edp1, dp2], "DP-4 came");
 }
 
 /// A head that could not be lit as wanted is wanted as it was lit: over the profile until the

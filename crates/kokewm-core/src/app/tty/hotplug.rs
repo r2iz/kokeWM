@@ -287,6 +287,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         self.wishes = self.wishes.followed(self.configured.heads());
         self.follow_corrections();
         self.want_connected_heads();
+        self.light.look_again();
     }
 
     /// Turns the heads of `gone` off (those driven), and wants them no more.

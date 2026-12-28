@@ -2,15 +2,16 @@
 //! The last head left is lit as it was. A mode may be wanted that KMS does not drive a head in:
 //! asked while the head was off, saved for it, or taken before and no longer. While another head
 //! shows the desktop the refused one stays off, and still wanted so. Once none does (the others
-//! went, were put off, or are refused too), it is lit in the mode and color it was lit in last, in
-//! the mode wanted for its SDR if HDR was refused, or in its preferred mode, and that is what the
-//! session wants of it from then on ([`OutputWishes::kept_lit`]).
+//! went, were put off, or are refused too: `app::always_lit`), it is lit in the mode and color it
+//! was lit in last, in the mode wanted for its SDR if HDR was refused, or in its preferred mode,
+//! and that is what the session wants of it from then on ([`OutputWishes::kept_lit`]).
 //!
 //! [`OutputWishes::kept_lit`]: crate::app::profiles::OutputWishes::kept_lit
 
 use std::collections::BTreeMap;
 
 use super::TtyApp;
+use crate::app::profiles::Sight;
 use crate::backend::tty::color::ConnectorColors;
 use crate::backend::tty::kms::KmsSession;
 use crate::backend::tty::seat::VtSwitch;
@@ -93,33 +94,22 @@ enum Tried {
 impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: VtSwitch + 'static>
     TtyApp<C, K, V>
 {
-    /// Whether a head shows the desktop, or will once what it is off for ends by itself.
-    pub(super) fn is_desktop_shown(&self) -> bool {
-        (self.wishes).is_desktop_shown(self.configured.heads(), &self.shown)
-    }
-
-    /// The heads were configured as a whole for what the app wants of them, or refused so. If
-    /// that leaves none to show the desktop, each is lit as far as it goes, unless a retry
-    /// that does so is due.
-    pub(super) fn light_what_can_be(&mut self) {
-        if self.fd_retry.deadline().is_none() && !self.is_desktop_shown() {
-            self.configure_wanted(self.desired.clone());
-            self.lay_out_heads();
-        }
-    }
-
     /// Lights one of the heads KMS refused in another way if no head shows the desktop. The head
     /// that is wanted so from now on and cannot be lit yet, if one is.
     pub(super) fn light_the_last_head(&mut self, left_off: &LeftOff) -> Option<HeadId> {
         let refused = left_off.refused.iter();
         for &(id, output) in refused.filter(|(_, output)| output.is_laid_out()) {
-            if self.is_desktop_shown() {
+            let heads = self.configured.heads();
+            if self.wishes.sight(heads, &self.shown) != Sight::Dark {
                 return None;
             }
-            let heads = self.configured.heads();
             let Some(head) = heads.iter().find(|head| head.id == id).cloned() else {
                 continue;
             };
+            let unlit = (self.wishes).unlit(heads, &self.desired, &self.shown);
+            if !(self.wishes).may_be_lit_otherwise(heads, unlit, &head.identity) {
+                continue;
+            }
             let in_sdr = self.wishes.kept_color(&head.identity, DesiredColor::Sdr);
             let in_sdr = self.wanted(&in_sdr, &self.shown).get(id).map(|o| o.mode);
             // What it showed by itself, or the user no longer wants, is not to be kept.

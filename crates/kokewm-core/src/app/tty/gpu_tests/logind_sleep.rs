@@ -21,6 +21,7 @@ use tracing::Level;
 
 use super::output_change::{DESK, DP2, DP4, mode, on};
 use super::{LIMITS, Session, one_line};
+use crate::app::PowerAsk;
 use crate::app::ipc::answer;
 use crate::app::tty::power::HeadPower;
 use crate::backend::tty::lease::LeaseKms as _;
@@ -67,7 +68,7 @@ impl Session {
     }
 
     /// The machine announces a sleep, and may sleep once every head is off.
-    fn every_head_to_sleep(&mut self) {
+    pub(super) fn every_head_to_sleep(&mut self) {
         let (mut logind, delay) = Logind::new();
         self.app.runtime.state_mut().prepare_for_sleep(delay);
         self.until_app("the machine may sleep", |_| logind.is_let_go());
@@ -88,7 +89,11 @@ impl Session {
     fn until_both_are_lit(&mut self, what: &str) {
         self.until_app(what, |s| s.heads_on() == [DP2, DP4]);
         self.until_no_flip_pending(what);
-        assert_eq!(self.app.wishes.asleep().count(), 0, "{what}");
+        assert_eq!(
+            self.app.wishes.waiting_for(PowerAsk::Resume).count(),
+            0,
+            "{what}"
+        );
     }
 
     fn dp4_mirrors(&mut self, source: Option<&str>) {

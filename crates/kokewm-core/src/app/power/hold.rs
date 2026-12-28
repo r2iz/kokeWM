@@ -6,8 +6,8 @@
 
 use crate::output::configure::Power;
 
-/// The reasons a monitor is held off: none, any of them, or all three.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+/// The reasons a monitor is held off: none, or any of them.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct PowerHold {
     /// Asked off from outside: an output-power client, or kokectl's `output … power off`.
     external: bool,
@@ -15,6 +15,9 @@ pub(crate) struct PowerHold {
     idle: bool,
     /// logind's sleep: the monitors on as the machine went to sleep (`app::sleep`).
     sleep: bool,
+    /// The backend refused to let it on, and was not asked since. What undoes the other reasons
+    /// asks it again; with none, only an ask in so many words does, or nothing being lit.
+    refused: bool,
 }
 
 /// Who asks a monitor's power, and which way.
@@ -35,6 +38,9 @@ pub(crate) enum PowerAsk {
     Wake,
     /// On, after the sleep: lets on only what the sleep put off.
     Resume,
+    /// On, for no other monitor shows the desktop (`app::always_lit`): lets on what
+    /// [`Self::ExplicitOn`] does, though nobody asks it.
+    AlwaysLit,
 }
 
 impl PowerAsk {
@@ -47,7 +53,7 @@ impl PowerAsk {
     }
 
     /// Why it asks, for the log: `external`, `idle`, `sleep` (the reasons it adds), or
-    /// `explicit`, `input`, `resume` (the ways back).
+    /// `explicit`, `input`, `resume`, `always-lit` (the ways back).
     pub(crate) fn reason(self) -> &'static str {
         match self {
             Self::ExternalOff => "external",
@@ -56,6 +62,7 @@ impl PowerAsk {
             Self::ExplicitOn => "explicit",
             Self::Wake => "input",
             Self::Resume => "resume",
+            Self::AlwaysLit => "always-lit",
         }
     }
 
@@ -63,7 +70,7 @@ impl PowerAsk {
     pub(crate) fn power(self) -> Power {
         match self {
             Self::ExternalOff | Self::IdleOff | Self::SleepOff => Power::Off,
-            Self::ExplicitOn | Self::Wake | Self::Resume => Power::On,
+            Self::ExplicitOn | Self::Wake | Self::Resume | Self::AlwaysLit => Power::On,
         }
     }
 
@@ -95,7 +102,7 @@ impl PowerAsk {
             Self::ExternalOff => &[Reason::External],
             Self::IdleOff | Self::Wake => &[Reason::Idle],
             Self::SleepOff | Self::Resume => &[Reason::Sleep],
-            Self::ExplicitOn => &[Reason::External, Reason::Idle],
+            Self::ExplicitOn | Self::AlwaysLit => &[Reason::External, Reason::Idle],
         }
     }
 }
@@ -112,6 +119,14 @@ impl PowerHold {
     /// This hold after `ask`: an off adds its reason, an on takes away the reasons it may.
     #[must_use]
     pub(crate) fn asked(self, ask: PowerAsk) -> Self {
+        let on = |held: Self, in_so_many_words: bool| {
+            let is_asked = in_so_many_words || held != self;
+            let others = held.external || held.idle || held.sleep;
+            Self {
+                refused: held.refused && (others || !is_asked),
+                ..held
+            }
+        };
         match ask {
             PowerAsk::ExternalOff => Self {
                 external: true,
@@ -122,49 +137,98 @@ impl PowerHold {
                 sleep: true,
                 ..self
             },
-            PowerAsk::ExplicitOn => Self {
-                external: false,
-                idle: false,
-                ..self
-            },
-            PowerAsk::Wake => Self {
-                idle: false,
-                ..self
-            },
-            PowerAsk::Resume => Self {
-                sleep: false,
-                ..self
-            },
+            PowerAsk::ExplicitOn | PowerAsk::AlwaysLit => {
+                let held = Self {
+                    external: false,
+                    idle: false,
+                    ..self
+                };
+                on(held, true)
+            }
+            PowerAsk::Wake => {
+                let held = Self {
+                    idle: false,
+                    ..self
+                };
+                on(held, false)
+            }
+            PowerAsk::Resume => {
+                let held = Self {
+                    sleep: false,
+                    ..self
+                };
+                on(held, false)
+            }
         }
     }
 
     /// This hold, the one asked of a monitor, after the backend refused the power step it led
     /// to, the monitor showing `shown`. `asked` is the last on asked of it with the hold
     /// before that ask, when an ask led to the step (CP-M6-3 G1-1). On is no reason. Off
-    /// after the input's wake or the sleep's end is the hold before it, when that held the
-    /// monitor (J-4017 (a): the next input, or the next sign that the sleep is over, asks it
-    /// again). Off otherwise keeps the reasons left, else is as if asked off from outside, so
-    /// that only the explicit on asks it again (J-3613 (a)).
+    /// after the input's wake, the sleep's end or an on nobody asked is the hold before it, when
+    /// that held the monitor (J-4017 (a): the next input, or the next sign that the sleep is over,
+    /// asks it again). Off otherwise keeps the reasons left, else is for the refusal alone, so that
+    /// only the explicit on asks it again (J-3613 (a)).
     #[must_use]
     pub(crate) fn after_refused(self, asked: Option<(PowerAsk, Self)>, shown: Power) -> Self {
         match (shown, asked) {
             (Power::On, _) => Self::default(),
-            (Power::Off, Some((PowerAsk::Wake | PowerAsk::Resume, before))) if before.is_held() => {
-                before
-            }
+            (
+                Power::Off,
+                Some((PowerAsk::Wake | PowerAsk::Resume | PowerAsk::AlwaysLit, before)),
+            ) if before.is_held() => Self {
+                refused: true,
+                ..before
+            },
             (Power::Off, _) if self.is_held() => self,
-            (Power::Off, _) => Self::default().asked(PowerAsk::ExternalOff),
+            (Power::Off, _) => Self {
+                refused: true,
+                ..Self::default()
+            },
         }
     }
 
-    /// Whether it was put off from outside: nothing but an ask lets it on.
+    /// This hold once the monitor is unplugged: what the backend refused then says nothing of it once
+    /// it is back, and nor does the idleness or the sleep that was over as it was asked on.
+    #[must_use]
+    pub(crate) fn unplugged(self) -> Self {
+        if !self.refused {
+            return self;
+        }
+        Self {
+            external: self.external,
+            ..Self::default()
+        }
+    }
+
+    /// Whether someone put it off: nothing but an ask in so many words lets it on.
     pub(crate) fn is_from_outside(self) -> bool {
         self.external
+    }
+
+    /// Whether the backend refused to let it on, the last time it was asked.
+    pub(crate) fn is_refused(self) -> bool {
+        self.refused
+    }
+
+    /// Whether `way_back` ends a reason it is held off for.
+    pub(crate) fn waits_for(self, way_back: PowerAsk) -> bool {
+        match way_back {
+            PowerAsk::Wake => self.idle,
+            PowerAsk::Resume => self.sleep,
+            _ => false,
+        }
     }
 
     /// Whether the machine's sleep holds the monitor off.
     pub(crate) fn is_for_sleep(self) -> bool {
         self.sleep
+    }
+
+    /// Whether it is off only until the idleness or the sleep ends, for all that is known: it was
+    /// not put off from outside, and the backend did not refuse to let it on again.
+    pub(crate) fn ends_by_itself(self) -> bool {
+        (self.idle || self.sleep) && !self.external && !self.refused
     }
 
     /// Off while any reason holds, else on.
@@ -178,7 +242,7 @@ impl PowerHold {
 
     /// Whether any reason holds the monitor off.
     pub(crate) fn is_held(self) -> bool {
-        self.external || self.idle || self.sleep
+        self.external || self.idle || self.sleep || self.refused
     }
 }
 
@@ -187,13 +251,14 @@ mod tests {
     use super::{PowerAsk, PowerHold};
     use crate::output::configure::Power;
 
-    const ASKS: [PowerAsk; 6] = [
+    const ASKS: [PowerAsk; 7] = [
         PowerAsk::ExternalOff,
         PowerAsk::IdleOff,
         PowerAsk::SleepOff,
         PowerAsk::ExplicitOn,
         PowerAsk::Wake,
         PowerAsk::Resume,
+        PowerAsk::AlwaysLit,
     ];
 
     fn hold(external: bool, idle: bool, sleep: bool) -> PowerHold {
@@ -201,6 +266,14 @@ mod tests {
             external,
             idle,
             sleep,
+            refused: false,
+        }
+    }
+
+    fn refused(held: PowerHold) -> PowerHold {
+        PowerHold {
+            refused: true,
+            ..held
         }
     }
 
@@ -219,6 +292,7 @@ mod tests {
                 external,
                 idle,
                 sleep,
+                ..
             } = before;
             let expected = [
                 (PowerAsk::ExternalOff, hold(true, idle, sleep)),
@@ -227,6 +301,7 @@ mod tests {
                 (PowerAsk::ExplicitOn, hold(false, false, sleep)),
                 (PowerAsk::Wake, hold(external, false, sleep)),
                 (PowerAsk::Resume, hold(external, idle, false)),
+                (PowerAsk::AlwaysLit, hold(false, false, sleep)),
             ];
             for (ask, after) in expected {
                 assert_eq!(before.asked(ask), after, "{before:?} after {ask:?}");
@@ -296,11 +371,11 @@ mod tests {
     /// made of every hold there can be. An off refused leaves the monitor on with no reason;
     /// the input's wake refused leaves it the timeout's again, so that the next input asks it
     /// again (not as if asked off from outside, which only the explicit on lets on), and the
-    /// sleep's end refused leaves it the sleep's; the explicit on refused holds it as if asked
-    /// off from outside.
+    /// sleep's end refused leaves it the sleep's, and so on for an on that nobody asked; the
+    /// explicit on refused holds it for that alone.
     #[test]
     fn hold_after_each_refused_step() {
-        let outside = hold(true, false, false);
+        let stays_off = refused(PowerHold::default());
         for before in every_hold() {
             for ask in ASKS {
                 let asked = before.asked(ask);
@@ -313,13 +388,14 @@ mod tests {
                     PowerAsk::ExternalOff | PowerAsk::IdleOff | PowerAsk::SleepOff => {
                         PowerHold::default()
                     }
-                    PowerAsk::Wake | PowerAsk::Resume => before,
-                    PowerAsk::ExplicitOn => outside,
+                    PowerAsk::Wake | PowerAsk::Resume | PowerAsk::AlwaysLit => refused(before),
+                    PowerAsk::ExplicitOn => stays_off,
                 };
                 assert_eq!(after, expected, "{before:?} refused {ask:?}");
                 assert_eq!(after.power(), shown, "{before:?} refused {ask:?}");
                 let woken = after.asked(PowerAsk::Wake).power();
-                let input_again = if ask == PowerAsk::Wake {
+                let timeouts = before == hold(false, true, false);
+                let input_again = if timeouts && ask != PowerAsk::ExplicitOn {
                     Power::On
                 } else {
                     shown
@@ -332,7 +408,7 @@ mod tests {
     /// The four rules of a refused power step, for every hold it leaves, every ask (or none:
     /// a step no ask of this configuration made) and either power the head shows: on is no
     /// reason; off after the input's wake or the sleep's end is the hold before it, when that
-    /// held the monitor; off keeps the reasons left, else is the outside's. The hold agrees
+    /// held the monitor; off keeps the reasons left, else is the refusal's. The hold agrees
     /// with what the head shows.
     #[test]
     fn hold_after_refused_every_hold_ask_and_shown_power() {
@@ -344,13 +420,12 @@ mod tests {
                     let after = now.after_refused(asks_of.map(|ask| (ask, before)), shown);
                     let expected = match (shown, asks_of) {
                         (Power::On, _) => PowerHold::default(),
-                        (Power::Off, Some(PowerAsk::Wake | PowerAsk::Resume))
-                            if before.is_held() =>
-                        {
-                            before
-                        }
+                        (
+                            Power::Off,
+                            Some(PowerAsk::Wake | PowerAsk::Resume | PowerAsk::AlwaysLit),
+                        ) if before.is_held() => refused(before),
                         (Power::Off, _) if now.is_held() => now,
-                        (Power::Off, _) => hold(true, false, false),
+                        (Power::Off, _) => refused(PowerHold::default()),
                     };
                     assert_eq!(
                         after, expected,
@@ -359,6 +434,44 @@ mod tests {
                     assert_eq!(after.power(), shown, "{now:?} {asks_of:?} {shown:?}");
                 }
             }
+        }
+    }
+
+    /// What is off for the idleness or a sleep comes on once that ends, but for what was put off
+    /// from outside too, or what the backend refused to let on.
+    #[test]
+    fn a_refused_wake_does_not_end_by_itself() {
+        for held in every_hold() {
+            let ends = held.is_held() && !held.is_from_outside();
+            assert_eq!(held.ends_by_itself(), ends, "{held:?}");
+            assert!(!refused(held).ends_by_itself(), "{held:?}");
+            assert_eq!(refused(held).is_from_outside(), held.is_from_outside());
+        }
+    }
+
+    /// A refusal stands until the monitor is asked on: once nothing else holds it, and only in so
+    /// many words, or as nothing is lit, if nothing else held it.
+    #[test]
+    fn a_refused_monitor_is_tried_again_by_what_lets_it_on() {
+        for held in every_hold() {
+            for ask in ASKS {
+                let after = held.asked(ask);
+                let lets_on = held.is_held() && !after.is_held();
+                let in_so_many_words = matches!(ask, PowerAsk::ExplicitOn | PowerAsk::AlwaysLit);
+                let is_tried = lets_on || (in_so_many_words && !after.is_held());
+                let expected = if is_tried { after } else { refused(after) };
+                assert_eq!(refused(held).asked(ask), expected, "{held:?} {ask:?}");
+            }
+        }
+    }
+
+    /// A monitor that was refused, and is plugged in again, is held by nothing but whoever put it off.
+    #[test]
+    fn a_monitor_that_was_unplugged_may_be_let_on() {
+        for held in every_hold() {
+            assert_eq!(held.unplugged(), held);
+            let after = refused(held).unplugged();
+            assert_eq!(after, hold(held.external, false, false), "{held:?}");
         }
     }
 

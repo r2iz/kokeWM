@@ -307,28 +307,18 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         }
     }
 
-    /// A head that is wanted on and could not be lit has nothing to mirror: when these heads
+    /// A head that is wanted on and could not be lit has nothing to mirror: as these heads
     /// changed (one was refused, or lit again), the heads that would mirror them are configured
-    /// for what they show then (`mirror_fallback`). If KMS refuses that too, they stay as they
-    /// are until the heads are next configured, which asks it again (`fd_retry` does so while
-    /// a head may light later), unless none would show the desktop (`last_lit`).
-    pub(super) fn follow_unlit_sources(&mut self) {
-        if !self.session.is_active() || self.stop.is_stopping() {
-            return;
-        }
-        let unlit = self.desired.unlit_in(&self.shown).collect();
-        if !self.wishes.cannot_light(unlit)
-            || self.wanted(&self.wishes, &self.shown) == self.desired
-        {
-            return;
-        }
+    /// for what they show then (`mirror_fallback`). So are those that may be on again after all
+    /// were put off. If KMS refuses that too, they stay as they are until the heads are next
+    /// configured, which asks it again (`fd_retry` does so while a head may light later), unless
+    /// none would show the desktop (`app::always_lit`).
+    pub(super) fn want_what_else_is_lit(&mut self) {
         if let Err(e) = self.want(self.wishes.clone()) {
-            tracing::warn!(%e, "the mirrors of an output that cannot be lit stay as they are");
+            tracing::warn!(%e, "the outputs beside one that cannot be lit stay as they are");
             self.desired = self.wanted(&self.wishes, &self.shown);
             self.follow_heads_left_off(&e);
         }
-        // A mirror KMS refused before is not tried again for its new role alone.
-        self.light_what_can_be();
     }
 
     /// Tells, once, that no head that is on shows the desktop: each is black without the head

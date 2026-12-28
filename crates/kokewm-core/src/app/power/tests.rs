@@ -12,7 +12,6 @@ use std::time::Duration;
 
 use koke_policy::contract::Event;
 use koke_time::MonoTime;
-use smithay::output::{Output, PhysicalProperties, Subpixel};
 use tempfile::TempDir;
 
 use super::{PowerAnswer, PowerAsk};
@@ -177,11 +176,10 @@ fn hold_a_refused_wake_is_asked_again_by_the_next_input() {
     );
 }
 
-/// An output the timeout put off whose head is let go (disabled, say) and comes back held
-/// off for the idleness (the backend's wishes keep its monitor's reasons) is still the
-/// input's wake's: the wake is the head's, not the output's.
+/// An output the timeout put off whose head is let go (disabled, or a panel under the closed lid)
+/// is not off for the idleness once that is over: the wake is the head's, not the output's.
 #[test]
-fn hold_an_output_back_on_its_head_is_woken_by_the_next_input() {
+fn hold_the_input_wakes_a_head_whose_output_went() {
     let (mut fixture, _dir) = two_outputs_with_dpms("");
     let [left, right] = fixture.output_ids()[..] else {
         panic!("two outputs");
@@ -192,37 +190,22 @@ fn hold_an_output_back_on_its_head_is_woken_by_the_next_input() {
     for id in [left, right] {
         fixture.state_mut().set_output_powered(id, false);
     }
-    let frame = fixture.state().output_frame(right).expect("its frame");
     fixture.remove_output(right);
 
     fixture.key_combo(&[KEY_A]);
     assert_eq!(
         fixture.state_mut().take_power_requests(),
-        [(HEADS[0], PowerAsk::Wake)],
-        "the head without an output waits"
-    );
-    fixture.state_mut().set_output_powered(left, true);
-
-    let monitor = Output::new(
-        "back".into(),
-        PhysicalProperties {
-            size: (0, 0).into(),
-            subpixel: Subpixel::Unknown,
-            make: "kokeWM".into(),
-            model: "back".into(),
-            serial_number: String::new(),
-        },
-    );
-    let back = fixture.state_mut().add_output(monitor, frame, HEADS[1]);
-    fixture.state_mut().set_output_powered(back, false);
-    fixture.key_combo(&[KEY_A]);
-
-    assert_eq!(
-        fixture.state_mut().take_power_requests(),
-        [(HEADS[1], PowerAsk::Wake)]
+        HEADS.map(|head| (head, PowerAsk::Wake))
     );
     fixture.key_combo(&[KEY_A]);
     assert!(fixture.state_mut().take_power_requests().is_empty(), "once");
+
+    let refused = PowerAnswer::Refused;
+    fixture.state_mut().power_answered(HEADS[1], refused);
+    fixture.key_combo(&[KEY_A]);
+    let again = fixture.state_mut().take_power_requests();
+    let wake = (HEADS[1], PowerAsk::Wake);
+    assert!(again.contains(&wake), "it could not be let on: {again:?}");
 }
 
 /// An output's asks wait in the order they came, with those a later one supersedes left

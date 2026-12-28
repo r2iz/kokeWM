@@ -57,18 +57,22 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// not wanted, so the next activation does not ask it again, and the state is told
     /// (`power_answered`): the output-power clients learn the mode the head kept.
     ///
-    /// The sleep ends for every monitor at once: a [`PowerAsk::Resume`] of any head is one of
-    /// each monitor the sleep holds off (`OutputWishes::asleep`), first. One that was unplugged
-    /// meanwhile, or is on another connector now, would stay dark for a reason nobody undoes.
+    /// The sleep ends for every monitor at once, and so does the idleness: a
+    /// [`PowerAsk::Resume`] or a [`PowerAsk::Wake`] of any head is one of each monitor that waits
+    /// for it (`OutputWishes::waiting_for`), first. One that was unplugged meanwhile, is on another
+    /// connector now or under the closed lid would stay dark for a reason nobody undoes.
     pub(super) fn carry_out_power(&mut self) {
         let asked = self.runtime.state_mut().take_power_requests();
         if asked.is_empty() {
             return;
         }
-        let sleep_ends = asked.iter().any(|(_, ask)| *ask == PowerAsk::Resume);
-        let asleep = self.wishes.asleep().filter(|_| sleep_ends);
-        let mut asks: Vec<_> = asleep
-            .map(|monitor| (monitor.clone(), PowerAsk::Resume))
+        let mut asks: Vec<_> = [PowerAsk::Resume, PowerAsk::Wake]
+            .into_iter()
+            .filter(|ends| asked.iter().any(|(_, ask)| ask == ends))
+            .flat_map(|ends| {
+                let waiting = self.wishes.waiting_for(ends);
+                waiting.map(move |monitor| (monitor.clone(), ends))
+            })
             .collect();
         for (head, ask) in asked {
             let ask = self.identity_of(head).map(|monitor| (monitor, ask));

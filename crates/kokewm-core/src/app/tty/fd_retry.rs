@@ -158,6 +158,13 @@ impl FdRetry {
         self.run.as_ref().map(|run| run.at)
     }
 
+    /// Whether the configuration will be tried again, the app wanting `wanted` of the heads and
+    /// the heads showing `shown`: a head the run left off is owed that still.
+    pub(crate) fn will_try(&self, wanted: &DesiredOutputs, shown: &DesiredOutputs) -> bool {
+        let mut heads = self.run.iter().flat_map(|run| &run.heads);
+        heads.any(|&head| is_owed(wanted, shown, head))
+    }
+
     /// Whether the configuration is to be tried again at `now`, the app wanting `wanted` of
     /// the heads and the heads showing `shown`: once its time came, while a head the run left
     /// off is owed what the app wants of it still ([`is_owed`]; otherwise the run ends). The app
@@ -168,14 +175,13 @@ impl FdRetry {
         shown: &DesiredOutputs,
         now: MonoTime,
     ) -> bool {
+        if !self.will_try(wanted, shown) {
+            self.run = None;
+            self.tried = false;
+        }
         let Some(run) = &mut self.run else {
             return false;
         };
-        if !run.heads.iter().any(|&head| is_owed(wanted, shown, head)) {
-            self.run = None;
-            self.tried = false;
-            return false;
-        }
         if run.wanted != *wanted {
             run.wanted = wanted.clone();
         }
@@ -397,6 +403,21 @@ mod tests {
             Retry::Starts { at: at(3_000) },
             "each configuration's refusals are a run of their own"
         );
+    }
+
+    /// A run nobody ended yet tries nothing if it owes no head anything: whoever leaves the light
+    /// to it waits in vain.
+    #[test]
+    fn a_run_that_owes_no_head_anything_will_not_try() {
+        let mut retry = FdRetry::default();
+        let (on, off) = (wanted(true), wanted(false));
+        assert!(!retry.will_try(&on, &off), "no run is under way");
+        retry.refused(&on, &[A], at(0));
+
+        assert!(retry.will_try(&on, &off));
+        assert!(!retry.will_try(&off, &off), "A is not wanted on any more");
+        assert!(!retry.will_try(&on, &on), "A is lit");
+        assert!(retry.deadline().is_some());
     }
 
     /// A configuration that left no head off for now ends the run.

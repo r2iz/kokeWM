@@ -450,8 +450,8 @@ fn a_head_without_an_output_is_let_on_after_the_sleep() {
     assert_eq!(fixture.state_mut().take_power_requests(), [], "once");
 }
 
-/// A head the backend could not light after the sleep is asked on again by the next input,
-/// whatever became of its output meanwhile.
+/// A head the backend could not light after the sleep is asked on again by the next input, as one
+/// with an output is, whatever became of its output meanwhile.
 #[test]
 fn a_head_refused_after_the_sleep_is_asked_on_again_without_its_output() {
     let mut fixture = Fixture::two_outputs().expect("a fixture");
@@ -469,5 +469,8 @@ fn a_head_refused_after_the_sleep_is_asked_on_again_without_its_output() {
 
     fixture.key_combo(&[KEY_A]);
 
-    assert_eq!(fixture.state_mut().take_power_requests(), [RESUMED[1]]);
+    assert_eq!(
+        fixture.state_mut().take_power_requests(),
+        [RESUMED[1], (HeadId(1), PowerAsk::Wake)]
+    );
 }

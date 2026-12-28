@@ -139,7 +139,7 @@ impl State {
     /// its output's controls are told its mode as it stays, or, when the backend cannot power
     /// outputs, those that asked are told `failed`. A head whose power on was refused is left
     /// to the input's wake to ask again, and, after a sleep, to the next sign that the sleep
-    /// is over too; so is one without an output (a mirror), which the input's wake does not ask.
+    /// is over too; so is one without an output (a mirror), whether or not a sleep held it off.
     pub(crate) fn power_answered(&mut self, head: HeadId, answer: PowerAnswer) {
         let output = self.outputs.by_head(head);
         match answer {
@@ -189,9 +189,9 @@ impl State {
 
     /// The user was active: with `[power] wake_on_input`, the outputs the DPMS timeout put
     /// off are asked on again ([`PowerAsk::Wake`]: not those held off from outside), unless
-    /// the machine is going to sleep (`app::sleep`). A head without an output now waits for
-    /// the next input after one comes back. A sleep nothing told the end of is over then, with
-    /// or without `wake_on_input`.
+    /// the machine is going to sleep (`app::sleep`). So is a head without an output now: one that
+    /// comes back there is not off for an idleness that is over. A sleep nothing told the end of is
+    /// over then, with or without `wake_on_input`.
     pub(super) fn wake_outputs(&mut self) {
         if self.sleep_holds_input(self.clock.now()) {
             return;
@@ -201,11 +201,7 @@ impl State {
             return;
         }
         for head in std::mem::take(&mut self.power.wakeable) {
-            if self.outputs.by_head(head).is_some() {
-                self.request_head_power(head, PowerAsk::Wake);
-            } else {
-                self.power.wakeable.insert(head);
-            }
+            self.request_head_power(head, PowerAsk::Wake);
         }
     }
 
