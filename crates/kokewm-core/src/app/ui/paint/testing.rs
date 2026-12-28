@@ -433,7 +433,7 @@ pub(crate) fn ghost_glass(
             _ => None,
         })
         .expect("its glass");
-    crate::elements::ghost::GhostGlass::of(glass, (0, 0), scale).expect("a ghost's glass")
+    crate::elements::ghost::GhostGlass::of(glass.lie(), (0, 0), scale).expect("a ghost's glass")
 }
 
 /// A closed window's decoration's glass that lies at `rect` in its ghost's image (taken at a
@@ -468,5 +468,5 @@ pub(crate) fn ghost_glass_at(
         )
         .expect("a glass");
     let scale = koke_geom::Scale120::ONE;
-    crate::elements::ghost::GhostGlass::of(&glass, (0, 0), scale).expect("a ghost's glass")
+    crate::elements::ghost::GhostGlass::of(glass.lie(), (0, 0), scale).expect("a ghost's glass")
 }

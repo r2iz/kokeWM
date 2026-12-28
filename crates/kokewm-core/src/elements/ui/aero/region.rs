@@ -50,6 +50,8 @@ pub(crate) struct GlassRegion {
     rects: Rc<[Rectangle<i32, Physical>]>,
     /// What lies over it beside the rectangles ([`Self::beside`]).
     over: Rc<[Rectangle<i32, Physical>]>,
+    /// Where another glass takes its place now and then ([`Self::giving_way`]).
+    gives_way: Rc<[Rectangle<i32, Physical>]>,
 }
 
 /// A box a glass's blur is computed for, and what of the region it draws there.
@@ -98,6 +100,16 @@ pub(crate) fn cut(
     cut_into(MAX_RECTS, rects, holes)
 }
 
+/// As [`cut`], `None` where a hole was left out: better no blur than two.
+pub(crate) fn cut_all(
+    rects: Vec<Rectangle<i32, Physical>>,
+    holes: &[Rectangle<i32, Physical>],
+) -> Option<Vec<Rectangle<i32, Physical>>> {
+    let left = cut(rects, holes.iter().copied());
+    let overlap = left.iter().any(|r| holes.iter().any(|h| h.overlaps(*r)));
+    (!overlap).then_some(left)
+}
+
 /// As [`cut`], a hole that would make more than `most` rectangles left out.
 pub(super) fn cut_into(
     most: usize,
@@ -128,10 +140,11 @@ impl GlassRegion {
     /// The region of `rects` (disjoint); `None` if they cover nothing, or are too many.
     pub(crate) fn new(rects: Vec<Rectangle<i32, Physical>>) -> Option<Self> {
         let rects: Rc<[_]> = rects.into_iter().filter(|r| !r.is_empty()).collect();
-        let over = Rc::from([]);
-        (1..=MAX_RECTS)
-            .contains(&rects.len())
-            .then_some(Self { rects, over })
+        (1..=MAX_RECTS).contains(&rects.len()).then(|| Self {
+            rects,
+            over: Rc::from([]),
+            gives_way: Rc::from([]),
+        })
     }
 
     /// The same region, `over` lying over the glass beside its rectangles (what they were cut out
@@ -143,6 +156,26 @@ impl GlassRegion {
             over: over.into_iter().collect(),
             ..self
         }
+    }
+
+    /// The same region, `to` the part of it (or past it) where its window's decoration has a glass
+    /// too for as long as that is drawn whole, and only then.
+    pub(crate) fn giving_way(self, to: impl IntoIterator<Item = Rectangle<i32, Physical>>) -> Self {
+        Self {
+            gives_way: to.into_iter().collect(),
+            ..self
+        }
+    }
+
+    /// What is left of it while the decoration's glass is drawn whole ([`Self::giving_way`]);
+    /// `None`: nothing, or what cannot be told in [`MAX_RECTS`] rectangles.
+    pub(super) fn given_way(&self) -> Option<Self> {
+        if self.gives_way.is_empty() {
+            return Some(self.clone());
+        }
+        let left = cut_all(self.rects.to_vec(), &self.gives_way)?;
+        let over = self.over.iter().chain(&*self.gives_way).copied();
+        Some(Self::new(left)?.beside(over))
     }
 
     pub(crate) fn rects(&self) -> &[Rectangle<i32, Physical>] {
@@ -186,6 +219,7 @@ impl GlassRegion {
         let part = |rects: Vec<_>| Self {
             rects: rects.into(),
             over: self.over.clone(),
+            gives_way: self.gives_way.clone(),
         };
         parts.into_iter().map(part).collect()
     }
@@ -199,6 +233,7 @@ impl GlassRegion {
         Some(Self {
             rects: self.rects.iter().map(moved).collect::<Option<_>>()?,
             over: self.over.iter().filter_map(moved).collect(),
+            gives_way: self.gives_way.iter().map(moved).collect::<Option<_>>()?,
         })
     }
 
@@ -790,6 +825,40 @@ mod tests {
         let parts = region.parts(4.0, 4);
         assert_eq!(parts.len(), 2);
         assert!(parts.iter().all(|part| part.over == region.over));
+    }
+
+    /// Where the decoration's glass takes its place while that is drawn whole, a region is as it is
+    /// but then, moved and in parts as it does.
+    #[test]
+    fn a_region_gives_way_to_a_glass_drawn_whole() {
+        let bar = rect(10, 5, 100, 30);
+        let bars = vec![bar, rect(10, 905, 100, 30)];
+        let region = GlassRegion::new(bars.clone()).unwrap();
+        assert_eq!(region.given_way(), Some(region.clone()), "to none");
+
+        let half = rect(10, 0, 50, 40);
+        let region = region.giving_way([half]);
+        assert_eq!(region.rects(), bars, "as it is but then");
+        let left = |region: &GlassRegion| {
+            let mut left = region
+                .given_way()
+                .map_or(Vec::new(), |r| r.rects().to_vec());
+            left.sort_by_key(|r| r.loc.y);
+            left
+        };
+        assert_eq!(left(&region), [rect(60, 5, 50, 30), bars[1]]);
+        let moved = region.moved((7, -3)).expect("it fits");
+        assert_eq!(left(&moved), [rect(67, 2, 50, 30), rect(17, 902, 100, 30)]);
+        let parts = region.parts(4.0, 4);
+        let parts: Vec<_> = parts.iter().map(left).collect();
+        assert_eq!(parts, [[rect(60, 5, 50, 30)], [bars[1]]]);
+
+        let whole = GlassRegion::new(vec![bar]).unwrap().giving_way([bar]);
+        assert_eq!(whole.given_way(), None, "nothing is left");
+        let columns: Vec<_> = (0..500).map(|x| rect(2 * x, 0, 1, 600)).collect();
+        let strips = (0..60).map(|y| rect(0, 10 * y, 2000, 2));
+        let many = GlassRegion::new(columns).unwrap().giving_way(strips);
+        assert_eq!(many.given_way(), None, "better no blur than two");
     }
 
     /// A shrunk window's half px of the output is several of the region's: it goes under what lies

@@ -1,11 +1,129 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! L3 of the blur a client asked for behind its window (ADR-040) once the window closes bent: the
-//! masks of the ghosts draw no more of the clients' regions in one frame than the frame may.
+//! L3 of the blur a client asked for behind its window (ADR-040) once the window closes bent or
+//! turned: its ghost keeps it whatever the window's last frame drew in its place, and the masks
+//! of the ghosts draw no more of the clients' regions in one frame than the frame may.
 
 use super::*;
+use crate::app::windows::closing::testing::close_turned;
 use crate::elements::ghost::{GhostGlass, GhostMask};
 use crate::elements::ui::aero::LyingImage;
+use crate::fx::VisualState;
 use crate::vk_smithay::renderer::snapshots::Snapshot;
+
+const TURN: f32 = 0.3;
+/// How far the glasses blur: the frame's and its client's fit in what a frame of [`DESK`] may
+/// blur.
+const BLUR: f32 = 8.0;
+
+/// How the last frame of a window drew it, before it closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Last {
+    AtRest,
+    /// Four fifths as large, as in the middle of a transition.
+    Smaller,
+}
+
+/// How its close draws its ghost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Closes {
+    Turned,
+    /// On the mesh of a squeeze that hardly began.
+    Bent,
+}
+
+/// The largest difference of a channel across [`EDGE`] on row `y`.
+fn contrast(image: &Image8, y: f64) -> u8 {
+    let y = y as u32;
+    let (a, b) = (
+        image.rgba(EDGE as u32 - 2, y),
+        image.rgba(EDGE as u32 + 1, y),
+    );
+    (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap_or(0)
+}
+
+/// While a window is moved or scaled, its frame's glass is drawn over the client it leaves out
+/// too, in place of the client's own blur. Its ghost, whose frame leaves the client out again,
+/// blurs behind it as its client asked, and only then.
+#[test]
+fn a_window_closed_as_it_is_scaled_keeps_the_blur_its_client_asked_for_on_the_gpu() {
+    for last in [Last::AtRest, Last::Smaller] {
+        for closes in [Closes::Turned, Closes::Bent] {
+            for asked in [true, false] {
+                keeps_its_clients_blur(last, closes, asked);
+            }
+        }
+    }
+}
+
+fn keeps_its_clients_blur(last: Last, closes: Closes, asked: bool) {
+    let what = format!("closing-client-blur-{last:?}-{closes:?}-{asked}");
+    let mut gpu = desk(&what, Scale120::ONE);
+    let state = gpu.fixture().state_mut();
+    let mut config = state.config().clone();
+    config.effects.client_blur.radius = f64::from(BLUR);
+    state.use_config(config);
+    let mut client = gpu.fixture().connect().expect("a client");
+    let behind = map_behind(&mut gpu, &mut client);
+    let size = (WINDOW.0 as u32, WINDOW.1 as u32);
+    let around = tinted_glass_decoration(size, BLUR, Color(0), Some(false), None);
+    let (toplevel, id) = map_decorated(&mut gpu, &mut client, around, AT);
+    let whole = (0, 0, WINDOW.0, WINDOW.1);
+    client
+        .fill(toplevel, [0x40; 4], [0, 0, WINDOW.0, WINDOW.1])
+        .expect("translucent");
+    if asked {
+        client
+            .set_blur_region(toplevel, Some(&[whole]))
+            .expect("asked");
+        client.commit(toplevel).expect("a commit");
+    }
+    gpu.fixture().roundtrip(&mut client).expect("a roundtrip");
+    let state = gpu.fixture().state_mut();
+    match closes {
+        Closes::Turned => close_turned(state, TURN),
+        Closes::Bent => close_bent(state, Some(0.02)),
+    }
+    let rest = state.windows().rect(id).expect("a frame");
+    let middle = rest.top() + rest.height() / 2.0;
+    let scene = gpu.prepared_scene_with(MonotonicClock.now(), |scene| {
+        let mut windows = scene.windows.iter_mut();
+        let window = windows.find(|w| w.decoration.as_ref().is_some_and(|d| d.ui.window == id));
+        if last == Last::Smaller {
+            let (w, h) = (rest.width(), rest.height());
+            let drawn = Rect::from_edges(
+                rest.left() + w * 0.1,
+                rest.top() + h * 0.1,
+                rest.right() - w * 0.1,
+                rest.bottom() - h * 0.1,
+            );
+            window.expect("the window").visual = Some(VisualState {
+                drawn: drawn.expect("a frame"),
+                ..VisualState::identity(rest)
+            });
+        }
+    });
+    let live = contrast(&shown(&mut gpu, &scene), middle);
+
+    let start = close(&mut gpu, &mut client, toplevel);
+    let scene = scene_of(&mut gpu, after(start, 40), None);
+    assert_eq!(scene.ghosts.len(), 1, "{what}: its ghost");
+    let image = shown(&mut gpu, &scene);
+    let sharp = contrast(&image, 2.0);
+    assert!(sharp > 0x80, "{what}: the premise: {sharp:#x}");
+    let blurred = |inside: u8| inside < sharp / 2;
+    assert_eq!(
+        blurred(live),
+        asked || last == Last::Smaller,
+        "{what}: behind the window: {live:#x} of {sharp:#x}"
+    );
+    let inside = contrast(&image, middle);
+    assert_eq!(
+        blurred(inside),
+        asked,
+        "{what}: behind the ghost: {inside:#x} of {sharp:#x}"
+    );
+    finish(gpu, client, &[toplevel, behind[1], behind[0]]);
+}
 
 /// How many rectangles the mask of `glass` draws in an image of `size`.
 fn drawn_in_its_mask(

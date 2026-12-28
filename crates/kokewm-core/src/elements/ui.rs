@@ -290,6 +290,17 @@ impl<T> UiPiece<T> {
         }
     }
 
+    /// Where it hides it besides for as long as its window is drawn scaled and moved, however it is
+    /// drawn now ([`GlassElement::hides_drawn_whole`]).
+    ///
+    /// [`GlassElement::hides_drawn_whole`]: aero::GlassElement::hides_drawn_whole
+    pub(crate) fn hides_drawn_whole(&self) -> Vec<Rectangle<i32, Physical>> {
+        match self {
+            Self::Glass(glass) => glass.hides_drawn_whole(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Whether it is a shadow's shape ([`SdfShape::Shadow`]), mixed or not.
     pub(crate) fn is_shadow(&self) -> bool {
         match self {

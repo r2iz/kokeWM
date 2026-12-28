@@ -35,12 +35,14 @@ use crate::app::decoration::decoration_reach;
 use crate::app::policy::images::ImageStore;
 use crate::app::ui::revision::UiSceneRevision;
 use crate::app::ui::text_cache::{TextViewer, UiTextureStore};
-use crate::elements::client_glass::{DecorationDrawn, SceneClientGlasses, client_glasses};
+use crate::elements::client_glass::{
+    DecorationDrawn, LowestGlass, SceneClientGlasses, client_glasses,
+};
 use crate::elements::declared::NodeContent;
 use crate::elements::scene::{SceneSnapshot, SceneUi, SceneWindow, UnsettledMask, ui_origin};
 use crate::elements::ui::aero::{
-    AeroFrame, ClientCover, FrameWindow, GlassDrawn, GlassHolder, admit_frame, has_backdrop,
-    mapped_client_hole,
+    AeroFrame, ClientCover, FrameWindow, GlassDrawn, GlassHolder, GlassLie, admit_frame,
+    has_backdrop, mapped_client_hole,
 };
 use crate::elements::ui::{UiOps, UiPiece, UiPlace};
 use crate::geom_bridge::{rect_from_smithay, render_scale_to_smithay};
@@ -274,15 +276,23 @@ where
             let alpha = scene.windows[at].visual.as_ref().map_or(1.0, |v| v.alpha);
             Some(DecorationDrawn {
                 hides: pieces.iter().flat_map(|p| p.hides(alpha)).collect(),
+                hides_drawn_whole: (pieces.iter())
+                    .flat_map(UiPiece::hides_drawn_whole)
+                    .collect(),
                 glasses: glasses_drawn[at].clone(),
             })
         })
     });
     let clients = clients.unwrap_or_default();
+    let mut gave_way: Vec<Option<GlassLie>> = vec![None; made.len()];
     for (at, glass) in clients.lowest {
-        if let Some((_, pieces)) = &mut made[at] {
+        match (glass, &mut made[at]) {
             // Under all of the decoration: in front of its fills it would blur them.
-            pieces.push(UiPiece::Glass(Box::new(glass)));
+            (LowestGlass::Made(glass), Some((_, pieces))) => {
+                pieces.push(UiPiece::Glass(Box::new(glass)));
+            }
+            (LowestGlass::GivesWay(lie), _) => gave_way[at] = Some(lie),
+            (LowestGlass::Made(_), None) => {}
         }
     }
     let mut held: Vec<_> = clients
@@ -383,7 +393,7 @@ where
             .map(|(_, pieces)| Rc::new(pieces) as Rc<dyn Any>);
     }
     let mut latest = Vec::with_capacity(scene.windows.len());
-    for (w, made) in scene.windows.iter_mut().zip(made) {
+    for ((w, made), gave_way) in scene.windows.iter_mut().zip(made).zip(gave_way) {
         let Some((window, pieces)) = made else {
             if let Some(ui) = w.decoration.as_mut().map(|d| &mut d.ui) {
                 ui.pieces = None;
@@ -400,7 +410,8 @@ where
         {
             let geometry = w.window.geometry();
             let kept = LatestPieces::new(pieces.clone(), tree, out.scale(), covers, geometry)
-                .with_client_clip(w.client_clip(tree, out.scale()));
+                .with_client_clip(w.client_clip(tree, out.scale()))
+                .with_blur_given_way(gave_way);
             latest.push((window, kept));
         }
         if let Some(ui) = w.decoration.as_mut().map(|d| &mut d.ui) {

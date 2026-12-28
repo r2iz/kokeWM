@@ -48,7 +48,7 @@ use crate::elements::effect::{EffectRenderer, PlaneEffect, Radii, RoundedArea};
 use crate::elements::ghost::{GhostElement, GhostGlass};
 use crate::elements::layer::{ClientClip, bounding_rect, client_geometry};
 use crate::elements::plane::PlaneElement;
-use crate::elements::ui::aero::LyingImage;
+use crate::elements::ui::aero::{GlassLie, LyingImage};
 use crate::elements::ui::{UiElement, UiPiece, bent_elements};
 use crate::geom_bridge::{rect_from_smithay, render_scale_to_smithay};
 use crate::vk_smithay::renderer::layers::{LayerRenderer, LayerTarget};
@@ -179,11 +179,8 @@ impl<T: Clone> GhostDecoration<T> {
         // (judgment-log 139.5); `covers`, the box the shown revision's reach gives, is the floor.
         let drawn = bent_elements::<R>(latest.pieces(), to_tree);
         let drawn = (drawn.iter()).map(|e| e.geometry(render_scale_to_smithay(scale)));
-        let glasses: Option<Vec<_>> = (latest.pieces().iter())
-            .filter_map(|piece| match piece {
-                UiPiece::Glass(glass) => glass.whole(),
-                _ => None,
-            })
+        let glasses: Option<Vec<_>> = (latest.glasses())
+            .filter_map(GlassLie::whole)
             .map(|whole| {
                 let x = whole.loc.x.checked_add(to_tree.0)?;
                 let y = whole.loc.y.checked_add(to_tree.1)?;
@@ -198,14 +195,9 @@ impl<T: Clone> GhostDecoration<T> {
         let by = into_image(tree.x, rect.loc.x).zip(into_image(tree.y, rect.loc.y));
         let by = by.ok_or(Undressed::Unplaceable)?;
         // The glasses the frame admitted (it left the others out): blurred under the ghost.
-        let glasses = latest
-            .pieces()
-            .iter()
-            .filter_map(|piece| match piece {
-                UiPiece::Glass(glass) => GhostGlass::of(glass, by, scale),
-                _ => None,
-            })
-            .collect();
+        let glasses = latest.glasses();
+        let glasses = glasses.filter_map(|lie| GhostGlass::of(lie, by, scale));
+        let glasses = glasses.collect();
         // The client's clip as the frame drew it (square where it fell back to its rectangle),
         // moved from the output into the image as the pieces are.
         let client = latest

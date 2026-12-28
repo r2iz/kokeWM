@@ -1848,7 +1848,7 @@ fn a_ghosts_glass_keeps_its_blur_apart_from_its_windows_mapped_glass() {
         false,
     );
     let lying = glasses_of(&lying).next().expect("its glass where it lies");
-    let ghost = GhostGlass::of(lying, (0, 0), Scale120::ONE).expect("the ghost's glass");
+    let ghost = GhostGlass::of(lying.lie(), (0, 0), Scale120::ONE).expect("the ghost's glass");
     let frame = AeroFrame::new(OUTPUT.into(), true);
     let ghosts = ghost
         .glass(
@@ -1917,7 +1917,7 @@ fn two_ghosts_of_one_window_keep_their_glasses_blurs_apart() {
         .expect("the window's mapped glass");
     let lying = made_under(None);
     let lying = glasses_of(&lying).next().expect("its glass where it lies");
-    let ghost = GhostGlass::of(lying, (0, 0), Scale120::ONE).expect("the ghost's glass");
+    let ghost = GhostGlass::of(lying.lie(), (0, 0), Scale120::ONE).expect("the ghost's glass");
     let frame = AeroFrame::new(OUTPUT.into(), true);
     let of = |key: u64| {
         ghost
@@ -2583,7 +2583,7 @@ fn a_turned_windows_glass_keeps_around_the_client_it_leaves_out() {
     let resting = made(&mut frame, GlassDrawn::Lying);
     let ghost = {
         let resting = glasses_of(&resting).next().expect("its glass at rest");
-        GhostGlass::of(resting, (0, 0), Scale120::ONE).expect("it fits")
+        GhostGlass::of(resting.lie(), (0, 0), Scale120::ONE).expect("it fits")
     };
     // What each draw of an effect that maps the window by `map` is cut to, where the window
     // rests: `None`, not at all.

@@ -37,12 +37,12 @@ pub(crate) struct GhostGlass {
 }
 
 impl GhostGlass {
-    /// The glass of `glass` (a decoration's, as an output of `scale` made it), moved by `by`
-    /// whole physical px from the output into the ghost's image; `None` if it does not fit
-    /// the coordinates.
-    pub(crate) fn of(glass: &GlassElement, by: (i32, i32), scale: Scale120) -> Option<Self> {
+    /// The glass that lay at `lie` on an output of `scale` (a decoration's, or its client's), moved
+    /// by `by` whole physical px from the output into the ghost's image; `None` if it does not
+    /// fit the coordinates.
+    pub(crate) fn of(lie: &GlassLie, by: (i32, i32), scale: Scale120) -> Option<Self> {
         Some(Self {
-            lie: glass.lie().moved(by)?,
+            lie: lie.moved(by)?,
             id: Id::new(),
             scale,
         })

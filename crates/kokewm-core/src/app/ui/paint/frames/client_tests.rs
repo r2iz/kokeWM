@@ -4,7 +4,9 @@
 //! draws, and how it shares the output's blur area with the decorations'.
 
 use super::{AtRest, attach};
-use koke_geom::{GlobalLogical, Homography, OutputFrame, Point, Rect, Scale120, Size, Transform};
+use koke_geom::{
+    Affine2, GlobalLogical, Homography, OutputFrame, Point, Rect, Scale120, Size, Transform,
+};
 use koke_resource::census::Census;
 use koke_ui::{Backdrop, Color, Style};
 use smithay::backend::renderer::Color32F;
@@ -26,7 +28,7 @@ use crate::elements::ghost::GhostGlass;
 use crate::elements::overlay::{OverlayCache, output_elements};
 use crate::elements::scene::{OutputElement, SceneSnapshot};
 use crate::elements::ui::aero::{
-    AeroElement, AeroFrame, ClientBlur, GlassDrawn, GlassElement, GlassMap, GlassRights,
+    AeroElement, AeroFrame, ClientBlur, GlassDrawn, GlassElement, GlassMap, GlassRights, MaskReach,
 };
 use crate::elements::ui::{UiElement, UiPiece};
 use crate::fx::{Tilt, VisualState};
@@ -509,7 +511,7 @@ fn a_blur_has_a_least_radius_unless_it_is_none() {
     let mut frame = frame_of(&fixture).with_client_blur(asked);
     let elements = drawn_in(&mut fixture, &mut scene, &mut frame);
     let twice = Scale120::from_wire(240).expect("a scale");
-    let ghost = GhostGlass::of(glasses(&elements)[0], (0, 0), twice).expect("in the image");
+    let ghost = GhostGlass::of(glasses(&elements)[0].lie(), (0, 0), twice).expect("in the image");
     let map = GlassDrawn::Mapped(GlassMap {
         map: Homography::identity(),
         alpha: 1.0,
@@ -1188,16 +1190,12 @@ fn ghosts_masks_draw_what_the_windows_leave_of_a_frames_rectangles() {
     // Closed windows as those that stay, their images their decorated boxes.
     let window = latest(&fixture);
     let pieces = paint.latest_pieces(window, fixture.output_id());
-    let mut pieces = pieces.expect("its latest").pieces().iter();
-    let glass = pieces.find_map(|piece| match piece {
-        UiPiece::Glass(glass) => Some(glass),
-        _ => None,
-    });
-    let glass = glass.expect("its client's");
+    let lie = pieces.expect("its latest").glasses().next();
+    let lie = lie.expect("its client's").clone();
     let corner = rest_of(&fixture, window);
     let by = (-corner.left() as i32, -corner.top() as i32);
     let glasses: Vec<_> = (0..4)
-        .map(|_| GhostGlass::of(glass, by, Scale120::ONE).expect("in the image"))
+        .map(|_| GhostGlass::of(&lie, by, Scale120::ONE).expect("in the image"))
         .collect();
     let out = output(&fixture);
     let ghost = |n: usize, masks| {
@@ -1341,7 +1339,7 @@ fn the_blur_goes_with_a_closing_window() {
     let elements = drawn(&mut fixture);
     // Its image: the decorated box at (100, 100), drawn at half its width.
     let glass = glasses(&elements)[0];
-    let taken = GhostGlass::of(glass, (-100, -100), Scale120::ONE).expect("in the image");
+    let taken = GhostGlass::of(glass.lie(), (-100, -100), Scale120::ONE).expect("in the image");
     let half = Size::new(35.0, 79.0).expect("a size");
     let ghost = SceneGhost {
         key: SnapshotKey(9201),
@@ -1369,6 +1367,69 @@ fn the_blur_goes_with_a_closing_window() {
     assert_eq!(shown(glass), [px(601, 128, 33, 48)]);
     assert_eq!(glass.blurs()[0].multiply, [0.5; 4]);
     assert_eq!(glass.rights(), GlassRights::Blurs);
+}
+
+/// A decoration's glass that leaves the client out is drawn over it too while its window is scaled
+/// and moved: the client's gives way to it just then. A window closed at any time leaves its ghost
+/// both, to be drawn by the same rule.
+#[test]
+fn a_clients_blur_gives_way_to_a_decorations_drawn_whole() {
+    for scaled in [false, true] {
+        let mut fixture = Fixture::new().expect("a fixture");
+        let mut client = fixture.connect().expect("a client");
+        let look = glass_frame(Some(false), None);
+        let (_, window) = decorated(&mut fixture, &mut client, look);
+        let rest = rest_of(&fixture, window);
+        let mut scene = scene_of(&mut fixture);
+        if scaled {
+            let half = Size::new(rest.width() / 2.0, rest.height() / 2.0).expect("a size");
+            scene.windows[0].visual = Some(VisualState {
+                drawn: Rect::new(Point::new(300.0, 200.0), half).expect("a rectangle"),
+                ..VisualState::identity(rest)
+            });
+        }
+        let mut frame = frame_of(&fixture);
+        let paint = attached(&mut fixture, &mut scene, &mut frame);
+        let ui = scene.windows[0].decoration.as_ref().map(|d| &d.ui);
+        let live = glass_pieces(ui.and_then(|ui| ui.pieces.as_ref()));
+        let clients = live.iter().filter(|g| g.is_clients()).count();
+        assert_eq!(clients, usize::from(!scaled), "scaled: {scaled}");
+
+        let latest = paint.latest_pieces(window, fixture.output_id());
+        let lies = latest.expect("its latest").glasses();
+        // Its image: the decorated box, whose corner lay at (100, 100).
+        let taken = lies.map(|lie| GhostGlass::of(lie, (-100, -100), Scale120::ONE));
+        let taken: Vec<_> = taken.map(|g| g.expect("in the image")).collect();
+        let to = Affine2::translation(600.0, 100.0);
+        let mapped = |map: Affine2<_>| {
+            GlassDrawn::Mapped(GlassMap {
+                map: map.then(&to).homography(),
+                alpha: 1.0,
+            })
+        };
+        let cases = [
+            ("moved", mapped(Affine2::identity()), 0),
+            ("scaled", mapped(Affine2::scaling(0.5, 0.5)), 0),
+            ("turned", mapped(Affine2::rotation(0.3)), 1),
+            (
+                "through its mask",
+                GlassDrawn::Masked(MaskReach::Anywhere(px(0, 0, 400, 300))),
+                1,
+            ),
+        ];
+        let frame = frame_of(&fixture);
+        for (what, drawn, expected) in cases {
+            let made = taken.iter();
+            let made = made.filter_map(|g| g.glass(SnapshotKey(1), &drawn, Scale120::ONE, &frame));
+            let (clients, decorations): (Vec<_>, Vec<_>) = made.partition(|g| g.is_clients());
+            let numbers = (clients.len(), decorations.len());
+            assert_eq!(numbers, (expected, 1), "{what}, closed scaled: {scaled}");
+        }
+        // The client's corner is (3, 28) from its frame's.
+        let clients = taken.iter().filter(|g| g.lie().is_clients());
+        let regions: Vec<_> = clients.map(|g| g.lie().whole()).collect();
+        assert_eq!(regions, [Some(px(3, 28, 64, 48))]);
+    }
 }
 
 /// In a crossfade the blur lies behind the one plane that draws both contents.

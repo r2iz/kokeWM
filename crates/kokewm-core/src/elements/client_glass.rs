@@ -10,7 +10,7 @@
 //! |---|---|
 //! | what lies outside the surface, and outside its window's rounded corners | the blur never shows where the client does not |
 //! | what the surface, or one of its tree in front of it, covers opaquely | nothing shows through there |
-//! | where the window's decoration has a glass or an opaque fill, if no other surface of the tree lies between | the decoration's blur is there already, or nothing shows through |
+//! | where the window's decoration has a glass or an opaque fill, if no other surface of the tree lies between | the decoration's blur is there already, or nothing shows through. A glass that leaves the client out is there only while the window is drawn scaled and moved: the client's gives way to it just then ([`GlassLie::gives_way`]) |
 //!
 //! A surface with nothing left has no glass, nor one that the opaque content of the windows and
 //! panels in front hides whole, so that a frame that shows no blur reads nothing of the scene.
@@ -53,7 +53,7 @@ use super::scene::{OutputElement, PlacedSurface, SceneLayer, SceneSnapshot, Scen
 use super::ui::UiPiece;
 use super::ui::aero::{
     AeroElement, AeroFrame, ClientBlur, ClientGlass, GlassDrawn, GlassElement, GlassHolder,
-    GlassLie, GlassRegion, MAX_CLIENT_GLASSES, MAX_HOLES, cut, largest,
+    GlassLie, GlassRegion, MAX_CLIENT_GLASSES, MAX_HOLES, cut, cut_all, largest,
 };
 use crate::geom_bridge::{point_to_smithay, rect_from_smithay, render_scale_to_smithay};
 use crate::protocols::background_effect::{BlurRegion, asks_for_blur, blur_region};
@@ -103,15 +103,27 @@ pub(crate) struct HeldGlasses {
 pub(crate) struct DecorationDrawn {
     /// Where it leaves nothing to blur while its window rests ([`UiPiece::hides`]).
     pub(crate) hides: Vec<Rectangle<i32, Physical>>,
+    /// Where it leaves nothing besides while its window is drawn scaled and moved
+    /// ([`UiPiece::hides_drawn_whole`]).
+    pub(crate) hides_drawn_whole: Vec<Rectangle<i32, Physical>>,
     /// How its glasses are drawn.
     pub(crate) glasses: GlassDrawn,
+}
+
+/// The lowest glass of a decorated window's client, which its decoration's pieces take.
+#[derive(Clone, Debug)]
+pub(crate) enum LowestGlass {
+    Made(GlassElement),
+    /// None in this frame: it gives way to the decoration's ([`GlassLie::gives_way`]). Where it
+    /// lies, for the ghost of its window, should that close now.
+    GivesWay(GlassLie),
 }
 
 /// What clients asked of a frame, before the frame admitted it ([`client_glasses`]).
 #[derive(Debug, Default)]
 pub(crate) struct ClientGlasses {
     /// The lowest glass of each decorated window that has one, by its place in the scene.
-    pub(crate) lowest: Vec<(usize, GlassElement)>,
+    pub(crate) lowest: Vec<(usize, LowestGlass)>,
     /// The others, front to back.
     pub(crate) held: Vec<HeldGlasses>,
 }
@@ -416,9 +428,8 @@ struct Tree<'a> {
     /// How its glasses are drawn; `None`: none is.
     drawn: Option<GlassDrawn>,
     window: Option<usize>,
-    /// The window whose decoration's pieces take the lowest surface's glass, and where that
-    /// decoration leaves nothing to blur.
-    decoration: Option<(WindowId, Vec<Rectangle<i32, Physical>>)>,
+    /// The window whose decoration's pieces take the lowest surface's glass, and that decoration.
+    decoration: Option<(WindowId, DecorationDrawn)>,
 }
 
 impl<'a> Tree<'a> {
@@ -457,7 +468,7 @@ struct WindowGlasses {
     decorated: bool,
     others: Vec<SurfaceGlass>,
     /// The one its decoration's pieces take.
-    lowest: Option<GlassElement>,
+    lowest: Option<LowestGlass>,
 }
 
 /// The walk over a frame's surfaces, front to back.
@@ -502,7 +513,7 @@ impl Walk<'_> {
     ) -> WindowGlasses {
         let of = w.decoration.as_ref().map(|d| d.ui.window);
         let with_the_decorations = decoration.as_ref().map(|d| d.glasses.clone());
-        let decoration = of.zip(decoration.map(|d| d.hides));
+        let decoration = of.zip(decoration);
         let mut made = WindowGlasses {
             decorated: decoration.is_some(),
             others: Vec::new(),
@@ -535,13 +546,12 @@ impl Walk<'_> {
         };
         let mut share = Share::default();
         let lowest = placed.len().saturating_sub(1);
-        let mut own = match placed.is_empty() {
-            true => Vec::new(),
-            false => self.surface(&tree, &placed, lowest, &mut share),
-        };
+        let mut own = Vec::new();
         if decorated {
             // Admitted with the decoration's, apart from the others.
-            share = Share::default();
+            made.lowest = self.lowest_glass(&tree, &placed, &mut Share::default());
+        } else if !placed.is_empty() {
+            own = self.surface(&tree, &placed, lowest, &mut share);
         }
         // On a mesh the popups bend with the window, in its picture, but where its corners are
         // rounded: there they stay as they are.
@@ -559,10 +569,7 @@ impl Walk<'_> {
             let others = self.of_placed(&tree, &placed, 0..lowest, &mut share);
             made.others.extend(others);
         }
-        match decorated {
-            true => made.lowest = own.pop().map(|glass| glass.glass),
-            false => made.others.extend(own),
-        }
+        made.others.extend(own);
         made
     }
 
@@ -625,10 +632,57 @@ impl Walk<'_> {
         at: usize,
         share: &mut Share,
     ) -> Vec<SurfaceGlass> {
-        let shown = &placed[at];
         let Some(drawn) = &tree.drawn else {
             return Vec::new();
         };
+        let glasses = self.lies(tree, placed, at, share).into_iter();
+        let glasses = glasses.filter_map(|(lie, id)| {
+            Some(SurfaceGlass {
+                surface: Id::from_wayland_resource(&placed[at].surface),
+                window: tree.window,
+                lowest: at + 1 == placed.len(),
+                glass: self.glass(&lie, id, drawn)?,
+            })
+        });
+        let glasses: Vec<_> = glasses.collect();
+        share.glasses -= glasses.len();
+        glasses
+    }
+
+    /// The glass of the lowest surface of `tree`, a decorated window's.
+    fn lowest_glass(
+        &self,
+        tree: &Tree<'_>,
+        placed: &[PlacedSurface],
+        share: &mut Share,
+    ) -> Option<LowestGlass> {
+        let drawn = tree.drawn.as_ref()?;
+        let lowest = placed.len().checked_sub(1)?;
+        let (lie, id) = self.lies(tree, placed, lowest, share).pop()?;
+        match lie.gives_way(drawn) {
+            true => Some(LowestGlass::GivesWay(lie)),
+            false => self.glass(&lie, id, drawn).map(LowestGlass::Made),
+        }
+    }
+
+    /// The glass that lies at `lie`, drawn as `drawn` says; `None` where nothing of it would show.
+    fn glass(&self, lie: &GlassLie, id: Id, drawn: &GlassDrawn) -> Option<GlassElement> {
+        let glass = lie.glass(drawn, &[], self.frame, || id)?;
+        let masked = matches!(drawn, GlassDrawn::Masked(_));
+        let seen = || !cut(glass.shown().collect(), self.cover.iter().copied()).is_empty();
+        (masked || seen()).then_some(glass)
+    }
+
+    /// Where the glasses of the `at`th surface of `tree` lie, whose surfaces are `placed` front to
+    /// back, and their elements' ids: one for each part of its region.
+    fn lies(
+        &self,
+        tree: &Tree<'_>,
+        placed: &[PlacedSurface],
+        at: usize,
+        share: &mut Share,
+    ) -> Vec<(GlassLie, Id)> {
+        let shown = &placed[at];
         let alpha = tree.alpha * shown.alpha;
         if alpha <= 0.0 || !with_states(&shown.surface, asks_for_blur) {
             return Vec::new();
@@ -663,21 +717,7 @@ impl Walk<'_> {
             Some(_) => 1,
             None => share.glasses.min(MAX_PARTS),
         };
-        let parts = whole.parts(most).into_iter().zip(name.ids);
-        let glasses = parts.filter_map(|(lie, id)| {
-            let glass = lie.glass(drawn, &[], self.frame, || id)?;
-            let masked = matches!(drawn, GlassDrawn::Masked(_));
-            let seen = || !cut(glass.shown().collect(), self.cover.iter().copied()).is_empty();
-            (masked || seen()).then(|| SurfaceGlass {
-                surface: Id::from_wayland_resource(&shown.surface),
-                window: tree.window,
-                lowest,
-                glass,
-            })
-        });
-        let glasses: Vec<_> = glasses.collect();
-        share.glasses -= glasses.len();
-        glasses
+        whole.parts(most).into_iter().zip(name.ids).collect()
     }
 
     /// What is left of the region the `at`th surface of `tree` asks for, whose surfaces are
@@ -703,24 +743,22 @@ impl Walk<'_> {
         let opaque = placed[..=at].iter().flat_map(|p| self.opaque(p));
         let mut over = largest(opaque, MAX_HOLES);
         let mut region = cut(asked.collect(), over.iter().copied());
-        if let Some((_, hidden)) = &tree.decoration {
-            let below = placed[at + 1..].iter().map(|p| p.geometry);
-            let hidden = hidden.iter().copied().filter(|r| r.overlaps(bounds));
-            let next_below = cut(hidden.collect(), largest(below, MAX_HOLES));
-            if next_below.len() > MAX_HOLES {
-                return None;
-            }
-            region = cut(region, next_below.iter().copied());
-            // Too many pieces to cut them all: better no blur than two.
-            if region
-                .iter()
-                .any(|r| next_below.iter().any(|g| g.overlaps(*r)))
-            {
-                return None;
-            }
-            over.extend(next_below);
+        let mut gives_way = Vec::new();
+        if let Some((_, decoration)) = &tree.decoration {
+            let below = largest(placed[at + 1..].iter().map(|p| p.geometry), MAX_HOLES);
+            // Where the decoration is right under the surface.
+            let next_below = |hidden: &[Rectangle<i32, Physical>]| {
+                let hidden = hidden.iter().copied().filter(|r| r.overlaps(bounds));
+                let next_below = cut(hidden.collect(), below.iter().copied());
+                (next_below.len() <= MAX_HOLES).then_some(next_below)
+            };
+            let hidden = next_below(&decoration.hides)?;
+            region = cut_all(region, &hidden)?;
+            over.extend(hidden);
+            gives_way = next_below(&decoration.hides_drawn_whole).unwrap_or(vec![bounds]);
         }
-        Some(GlassRegion::new(region)?.beside(over))
+        let region = GlassRegion::new(region)?;
+        Some(region.beside(over).giving_way(gives_way))
     }
 
     /// What `placed` says of itself that it is opaque, on the pixels a blur region of the same
