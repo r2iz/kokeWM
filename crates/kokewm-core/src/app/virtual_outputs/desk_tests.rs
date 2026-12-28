@@ -246,6 +246,11 @@ fn the_mouse_goes_on_from_where_the_users_own_key_took_it() {
     assert_eq!(fixture.state().pointer_output(), Some(made));
     fixture.pointer_by(10.0, 0.0);
     assert_eq!(fixture.state().pointer_output(), Some(made), "it goes on");
+
+    fixture.state_mut().warp_cursor(Point::new(600.0, 400.0));
+    assert_ne!(fixture.state().pointer_output(), Some(made), "the policy's");
+    fixture.pointer_by(1.0, 0.0);
+    assert_eq!(fixture.state().pointer_output(), Some(made), "the user's");
 }
 
 /// Fingers mapped to one stay with the clients: neither the cube nor the expo opens there.

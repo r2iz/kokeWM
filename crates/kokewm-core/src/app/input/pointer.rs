@@ -28,7 +28,7 @@ use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::SERIAL_COUNTER;
 
-use super::{Origin, Pressed, State, micros, tablet, touch};
+use super::{Origin, Pressed, State, micros, tablet, touch, users_own};
 use crate::app::activation::PressKind;
 use crate::app::client::{self, UserAction};
 use crate::app::decoration::part_cursor;
@@ -140,14 +140,24 @@ pub(super) fn track_motion(
         state.input.control.synthetic_motion();
     } else if let Some(to) = gated.to {
         let control = &state.input.control;
+        let hand = control.physical_desk.unwrap_or(Desk::Monitors);
         // A physical delta resumes at the physical cursor, never at a remote warp.
+        let resumes = matches!(motion, Motion::By(_))
+            && (control.synthetic || control.physical.is_some_and(|p| p != at));
+        // What the pointer may have hold of goes to no other desk with that: it was taken hold
+        // of on this one.
+        let crosses = resumes && hand != state.pointer_desk() && state.pointer_may_hold_a_window();
+        let mut sources = state.input.button_sources.iter();
+        let own = sources.len() == 0 || sources.any(|&(source, _)| users_own(source));
+        if crosses && !own && hand != Desk::Monitors {
+            // Where a program has it pressed is not where the user has the hand.
+            return desk;
+        }
         let (physical, on) = match motion {
-            Motion::By(relative)
-                if control.synthetic || control.physical.is_some_and(|p| p != at) =>
-            {
+            // A program's hold does not keep the user off the monitors.
+            Motion::By(relative) if resumes && !(crosses && own) => {
                 let base = control.physical.unwrap_or(Point::new(0., 0.));
-                let on = control.physical_desk.unwrap_or(Desk::Monitors);
-                let on = state.desk_for((base, on), motion);
+                let on = state.desk_for((base, hand), motion);
                 let to = onto_desktop(
                     Point::new(base.x() + relative.delta.x(), base.y() + relative.delta.y()),
                     &state.areas_of(on),

@@ -3,6 +3,7 @@
 //! took it to, to no later one in its place, and no other window of the client's to any.
 
 use super::*;
+use crate::app::agent::Scope;
 use crate::app::virtual_outputs::{VirtualId, mode};
 use crate::input::OutputId;
 use crate::output::configure::HeadId;
@@ -285,6 +286,40 @@ fn a_drag_over_a_virtual_output_brings_no_other_window_there() {
     tabs.fixture.pointer_by(10.0, 10.0);
     tabs.release();
     assert_eq!(tabs.output_of(other_id), Some(monitor));
+}
+
+/// While an agent works, a tab that the user drags out of a window where a program had put the
+/// pointer stays on the monitor, though the user had the pointer on a virtual output before.
+#[test]
+fn a_tab_taken_out_where_a_program_put_the_pointer_stays_on_the_monitor() {
+    let mut tabs = Tabs::new();
+    let monitor = tabs.fixture.output_id();
+    let (_, made) = tabs.come();
+    let agents = Scope::Window(tabs.target_id);
+    let state = tabs.fixture.state_mut();
+    let peer = state.agent_connect(200).expect("an agent");
+    state.agent_propose(peer, agents).expect("asked");
+    let drag = tabs.browser.prepare_toplevel_drag(MIME).expect("a drag");
+    tabs.move_onto(made, (300.0, 200.0));
+    let state = tabs.fixture.state_mut();
+    state.warp_cursor(Point::new(PRESS.0, PRESS.1));
+    assert_eq!(state.pointer_output(), Some(monitor), "put there");
+    tabs.fixture.button(BTN_LEFT, true);
+    tabs.both();
+    tabs.start();
+    let (tab, id) = tabs.new_tab();
+    tabs.attach(&drag, tab);
+    tabs.map(tab);
+    assert!(tabs.is_carried(id));
+    for by in [1.0, 40.0] {
+        tabs.fixture.pointer_by(by, 0.0);
+        tabs.both();
+        let on = tabs.fixture.state().pointer_output();
+        assert_eq!((on, tabs.output_of(id)), (Some(monitor), Some(monitor)));
+    }
+    tabs.release();
+    assert_eq!(tabs.output_of(id), Some(monitor), "let go");
+    assert_eq!(tabs.browser.entered_output_names(tab), ["fixture-1"]);
 }
 
 /// The client asks for the move of a shared window as the user has pushed the pointer off its

@@ -12,7 +12,9 @@ use tracing::Level;
 use wayland_client::backend::WaylandError;
 use wayland_client::protocol::wl_seat;
 
+use crate::app::agent::Scope;
 use crate::app::policy::bridge::Effect;
+use crate::app::virtual_outputs;
 use crate::assert_census_eq;
 use crate::config::{CONFIG_FILE, KeyboardConfig, ModContext};
 use crate::input::binding::{Action, ModKey};
@@ -2566,6 +2568,58 @@ fn a_deferred_motion_never_clicks_the_old_deny_button() {
             .iter()
             .any(|ev| matches!(ev, SeatEvent::Button { .. }))
     );
+}
+
+/// While an agent works, a program that holds a button keeps the user's mouse neither off the
+/// monitors nor off its controls. What the program holds goes to no virtual output with the mouse;
+/// that is not where the program put the pointer either, which would press the controls there.
+#[test]
+fn a_programs_button_takes_nothing_along_with_the_users_mouse() {
+    use wayland_client::protocol::wl_pointer::ButtonState::{Pressed, Released};
+    for shared in [true, false] {
+        let mut f = Fixture::new().unwrap();
+        let mut app = f.connect().unwrap();
+        f.map_toplevel(&mut app).unwrap();
+        let id = f.state().windows().focus().unwrap();
+        let mut remote = f.connect().unwrap();
+        let p = remote.virtual_pointer(None).unwrap();
+        let mode = virtual_outputs::mode(1280, 720, 60).unwrap();
+        f.state_mut().want_virtual_output(mode).unwrap();
+        let made = *f.follow_virtual_outputs().last().unwrap();
+        let peer = f.state_mut().agent_connect(200).unwrap();
+        (f.state_mut().agent_propose(peer, Scope::Window(id))).unwrap();
+        let monitor = f.output_id();
+        // Where the program has the pointer, and where the user had it.
+        let [programs, users] = if shared {
+            [made, monitor]
+        } else {
+            [monitor, made]
+        };
+        f.inject(InputEvent::PointerMotionAbsolute {
+            output: users,
+            at: Point::new(600., 400.),
+            time_us: 1,
+        });
+        let hand = f.state().pointer_location();
+        let corner = f.state().output_frame(programs).unwrap().origin();
+        let there = Point::new(f64::from(corner.x()) + 900., f64::from(corner.y()) + 300.);
+        f.state_mut().warp_cursor(there);
+        assert_eq!(f.state().pointer_output(), Some(programs));
+        p.button(0, BTN_LEFT, Pressed);
+        f.roundtrip(&mut remote).unwrap();
+        assert_eq!(f.state().input.buttons(), &[BTN_LEFT]);
+
+        f.pointer_by(1., 0.);
+        assert_eq!(f.state().pointer_output(), Some(monitor), "{shared}");
+        assert_eq!(f.state().physical_pointer_here(), shared);
+        p.button(0, BTN_LEFT, Released);
+        f.roundtrip(&mut remote).unwrap();
+        f.pointer_by(1., 0.);
+        assert_eq!(f.state().pointer_output(), Some(users), "{shared}, let go");
+        let went = if shared { 2. } else { 1. };
+        let there = Point::new(hand.x() + went, hand.y());
+        assert_eq!(f.state().pointer_location(), there);
+    }
 }
 
 #[test]
