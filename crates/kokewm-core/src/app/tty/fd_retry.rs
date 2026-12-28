@@ -21,7 +21,8 @@
 //! configuration is tried whole and may start a run of its own. A run is told once (a WARN),
 //! each refusal after its first at DEBUG; it ends at INFO when a try leaves no head off so, and
 //! unannounced at its next try when the app no longer wants its heads on, or they are shown as
-//! wanted (W10#2). Output-management clients are answered the refusal as before; a head lit by a
+//! wanted (W10#2). Meanwhile no other way to light a head is tried (`app::always_lit`); that goes on
+//! as the run ends. Output-management clients are answered the refusal as before; a head lit by a
 //! retry comes to them as the heads change.
 
 use std::time::Duration;
@@ -227,14 +228,18 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         if refused.is_empty() {
             if self.fd_retry.ended() {
                 tracing::info!("{FD_RETRY_ENDED}");
+                self.retry.waited();
             }
-        } else {
+        } else if self.retry.may_wait() {
             let connectors: Vec<String> = refused.iter().map(|&head| self.name_of(head)).collect();
             let now = self.runtime.now();
             match self.fd_retry.refused(&self.desired, refused, now) {
                 Retry::Starts { .. } => tracing::warn!(?connectors, "{FD_REFUSED}"),
                 Retry::Again { .. } => tracing::debug!(?connectors, "{FD_REFUSED_AGAIN}"),
-                Retry::GivenUp => tracing::warn!(?connectors, "{FD_GIVEN_UP}"),
+                Retry::GivenUp => {
+                    tracing::warn!(?connectors, "{FD_GIVEN_UP}");
+                    self.retry.waited_in_vain(now);
+                }
             }
         }
         self.arm_fd_retry();

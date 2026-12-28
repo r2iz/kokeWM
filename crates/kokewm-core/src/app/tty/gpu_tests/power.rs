@@ -471,8 +471,8 @@ fn a_wake_kms_refused_is_asked_again_by_the_next_input() {
     s.end();
 }
 
-/// KMS refuses the explicit on and what is tried for it, up to the third time. A mouse that moves on
-/// has the head on, though it moves again before a second passed.
+/// KMS refuses the explicit on, and more after it. A mouse that moves on has the head on, though it
+/// moves again before a second passed.
 #[test]
 fn a_mouse_that_moves_on_wakes_a_head_kms_refused() {
     let _slot = GpuSlot::acquire();
@@ -498,7 +498,7 @@ fn a_mouse_that_moves_on_wakes_a_head_kms_refused() {
 }
 
 /// One movement of the mouse just after KMS refused the wake is enough: nobody has to move it again
-/// once KMS may be asked.
+/// once KMS may be asked. It is asked once then.
 #[test]
 fn an_input_just_after_a_refusal_counts_a_second_later() {
     let _slot = GpuSlot::acquire();
@@ -507,12 +507,16 @@ fn an_input_just_after_a_refusal_counts_a_second_later() {
     s.app.runtime.state_mut().dpms_idle();
     s.until_app("the head is off", |s| s.lit_and_powered() == (false, false));
     s.chain().fail_next_resumes(2);
+    s.journal.take();
     s.app.runtime.state_mut().user_activity();
     s.run_for(Duration::from_millis(100));
     s.app.runtime.state_mut().user_activity();
     s.run_for(Duration::from_millis(100));
     assert!(!s.app.head_on(DP2));
     s.until_app("the head is on", |s| s.app.head_on(DP2));
+    let entries = s.journal.take();
+    let resumes = entries.iter().filter(|e| **e == TtyEntry::ChainResume);
+    assert_eq!(resumes.count(), 2, "{entries:?}");
     s.end();
 }
 

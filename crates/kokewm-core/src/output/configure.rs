@@ -163,6 +163,13 @@ impl DesiredOutputs {
         self.heads.remove(&head)
     }
 
+    /// `head` is enabled no more, if it is listed.
+    pub(crate) fn disable(&mut self, head: HeadId) {
+        if let Some(output) = self.heads.get_mut(&head) {
+            output.enabled = false;
+        }
+    }
+
     /// What is wanted of `head`, if it is listed.
     pub(crate) fn get(&self, head: HeadId) -> Option<&DesiredOutput> {
         self.heads.get(&head)

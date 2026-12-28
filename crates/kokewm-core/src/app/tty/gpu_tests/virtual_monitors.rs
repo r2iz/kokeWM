@@ -160,9 +160,9 @@ fn a_virtual_monitor_goes_on_while_another_vt_has_the_screens() {
     s.end();
 }
 
-/// The one screen is off, for the idleness or a sleep, and KMS refuses to light it again at first.
-/// The virtual monitor goes on all the while, and is no screen the user sees: the other is asked
-/// again beside it.
+/// The one screen is off, for the idleness or a sleep, and KMS never powers its output on again. The
+/// virtual monitor goes on all the while, and is no screen the user sees: beside it, the other is
+/// asked again and then made anew.
 #[test]
 fn a_virtual_monitor_goes_on_while_the_screen_is_off() {
     let _slot = GpuSlot::acquire();
@@ -202,7 +202,6 @@ fn a_virtual_monitor_goes_on_while_the_screen_is_off() {
         s.iterate(None);
         assert_eq!(s.heads_on(), [], "refused, sleeps: {sleeps}");
         goes_on(&mut s, "as KMS refuses");
-        s.chain_of(screen).fail_next_resumes(0);
         s.until_app("the screen is lit", |s| s.heads_on() == [screen]);
         goes_on(&mut s, "beside the screen");
         let windows = s.app.runtime.state().windows();

@@ -152,6 +152,50 @@ fn the_panel_lights_through_its_lut_without_the_ramp_of_before_as_the_lid_opens(
     s.end();
 }
 
+/// KMS powers the panel, the only head, on no more, and its output is made anew: so are its colors,
+/// as those of any other that comes.
+#[test]
+fn a_panel_made_anew_as_it_stays_off_lights_through_its_lut_without_the_ramp_of_before() {
+    let env = GpuTestEnv::new(
+        "a_panel_made_anew_as_it_stays_off_lights_through_its_lut_without_the_ramp_of_before",
+    );
+    let second = env.second_device();
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut s = Session::start_laptop(&dir, "");
+    s.unplug(MONITOR);
+    s.until_app("the panel is alone", |s| s.heads_on() == [PANEL]);
+    let mut client = s.connect();
+    s.show_through(PANEL, Some(strong()));
+    let crtc = s.driven()[&PANEL].1;
+    let control = s.gamma_control(&mut client, "eDP-1");
+    s.set_and_show(&mut client, control, 30_000, crtc);
+    s.app.runtime.state_mut().dpms_idle();
+    s.until(&mut client, "the panel is off", |s, _| {
+        s.heads_on().is_empty()
+    });
+    s.chain_of(PANEL).fail_next_resumes(u32::MAX);
+
+    s.app.runtime.state_mut().user_activity();
+    let blacks = s.blacks_until(&mut client, PANEL, &second, |s| {
+        let shows = |s: &Session| {
+            let panel = s.app.heads.get(PANEL).expect("the panel");
+            !panel.output.presenter().flip_pending()
+        };
+        s.heads_on() == [PANEL] && shows(s)
+    });
+
+    assert!(!blacks.is_empty());
+    assert!(blacks.iter().all(|&black| black == BLACK), "{blacks:?}");
+    assert_eq!(client.gamma_events(control), [SIZE, GammaEvent::Failed]);
+    let crtc = s.driven()[&PANEL].1;
+    assert_eq!(s.blue_on(crtc), None);
+    s.learn_of_outputs(&mut client);
+    let control = s.gamma_control(&mut client, "eDP-1");
+    s.set_and_show(&mut client, control, 40_000, crtc);
+    s.until_no_flip_pending("the panel is idle");
+    s.end();
+}
+
 /// A laptop with `more` beside, whose panel left its gamma ramp on its CRTC:
 /// KMS did not take it off as the lid closed.
 fn with_a_ramp_left(

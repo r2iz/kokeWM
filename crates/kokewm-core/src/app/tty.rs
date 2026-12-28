@@ -625,10 +625,10 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// was.
     fn configure_wanted(&mut self, desired: DesiredOutputs) -> Option<String> {
         let mut left_off = self.configure_what_lights(desired);
+        left_off.not_yet.extend(self.light_the_last_head(&left_off));
         if !left_off.refused.is_empty() {
             self.retry.refused(self.runtime.now());
         }
-        left_off.not_yet.extend(self.light_the_last_head(&left_off));
         self.follow_fd_refusals(&left_off.not_yet);
         left_off.last_refusal
     }

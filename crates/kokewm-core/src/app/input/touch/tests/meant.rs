@@ -188,11 +188,7 @@ fn a_second_tap_that_waits_is_for_what_it_came_down_on() {
         answered(&mut f, awaited);
         assert_eq!(f.state().windows.focus(), Some(id), "wl_touch: {takes}");
         assert_eq!(told(&mut f, &mut above), (vec![], vec![]));
-        let (touched, pointer) = told(&mut f, &mut below);
-        let downs = touched.iter().filter(|said| matches!(said, Down(..)));
-        let pressed = |event: &&SeatEvent| matches!(event, SeatEvent::Button { .. });
-        let presses = pointer.iter().filter(pressed).count() / 2;
-        assert_eq!(downs.count() + presses, 1, "wl_touch: {takes}");
+        assert_eq!(presses(&mut f, &mut below), 1, "wl_touch: {takes}");
         assert_at_rest(&f);
     }
 }
@@ -210,36 +206,111 @@ fn one_over_another(f: &mut Fixture) -> ((TestClient, WindowId), TestClient) {
 const BARE: f64 = 80.0;
 const COVERED: f64 = 40.0;
 
-/// How often `client` was told of a press since.
+/// How often `client` was told of a press since, each of which ended before the next one.
 fn presses(f: &mut Fixture, client: &mut TestClient) -> usize {
     let (touched, pointer) = told(f, client);
-    let downs = touched.iter().filter(|said| matches!(said, Down(..)));
-    let buttons = pointer.iter();
-    let buttons = buttons.filter(|event| matches!(event, SeatEvent::Button { .. }));
-    downs.count() + buttons.count() / 2
+    let fingers = touched.iter().filter_map(|said| match said {
+        Down(..) => Some(true),
+        Up(_) => Some(false),
+        _ => None,
+    });
+    let buttons = pointer.iter().filter_map(|event| match event {
+        SeatEvent::Button { pressed, .. } => Some(*pressed),
+        _ => None,
+    });
+    let told: [Vec<bool>; 2] = [fingers.collect(), buttons.collect()];
+    let presses = told.map(|told| {
+        let presses = told.iter().filter(|pressed| **pressed).count();
+        assert_eq!(told, [true, false].repeat(presses), "a press, and its end");
+        presses
+    });
+    presses.iter().sum()
+}
+
+/// Whether the policy is awaited as two fingers take turns, and whether the screen tells of the one
+/// that comes before it does of the one that goes.
+const TURNS: [(bool, bool); 4] = [(true, false), (false, false), (true, true), (false, true)];
+
+/// Finger 1 comes down at `x` as finger 0 goes up, both told at once: that it comes first if it
+/// `comes_first`.
+fn takes_a_turn(f: &mut Fixture, hand: &mut Hand, x: f64, comes_first: bool) {
+    let mut turn = [(0, FingerAction::Up), (1, FingerAction::Down(at(x, 10.0)))];
+    if comes_first {
+        turn.reverse();
+    }
+    hand.does(f, &turn);
 }
 
 /// A screen may tell of the end of a tap and of the next finger at once.
 #[test]
 fn a_finger_told_with_the_end_of_a_tap_is_for_what_it_came_down_on() {
-    for waits in [true, false] {
+    for (waits, comes_first) in TURNS {
+        let what = format!("waits: {waits}, told first: {comes_first}");
         let mut f = Fixture::new().expect("a fixture");
         plug(&mut f, touch_screen(PANEL, "a panel"));
         let ((mut below, id), mut above) = one_over_another(&mut f);
         let awaited = waits.then(|| f.state_mut().policy.pretend_awaiting());
         let mut hand = Hand::new(PANEL);
         hand.down(&mut f, 0, BARE, 10.0);
-        let next = FingerAction::Down(at(COVERED, 10.0));
-        hand.does(&mut f, &[(0, FingerAction::Up), (1, next)]);
+        takes_a_turn(&mut f, &mut hand, COVERED, comes_first);
         hand.up(&mut f, 1);
         if let Some(awaited) = awaited {
             answered(&mut f, awaited);
         }
-        assert_eq!(f.state().windows.focus(), Some(id), "waits: {waits}");
-        assert_eq!(presses(&mut f, &mut below), 1, "waits: {waits}");
-        assert_eq!(presses(&mut f, &mut above), 0, "waits: {waits}");
+        assert_eq!(f.state().windows.focus(), Some(id), "{what}");
+        assert_eq!(presses(&mut f, &mut below), 1, "{what}");
+        assert_eq!(presses(&mut f, &mut above), 0, "{what}");
         assert_at_rest(&f);
     }
+}
+
+/// The tap that ends gives a window the focus that is on the other output for the most part, and
+/// the screen lies there by then: the next finger is not where it came down.
+#[test]
+fn a_finger_told_with_the_end_of_a_tap_is_for_the_output_it_came_down_on() {
+    for (waits, comes_first) in TURNS {
+        let what = format!("waits: {waits}, told first: {comes_first}");
+        let mut f = Fixture::two_outputs().expect("two outputs");
+        f.use_config(config("[input.touch]\noutput = 'focused'"));
+        plug(&mut f, touch_screen(PANEL, "a panel"));
+        let (mut across, id) = with_window(&mut f, false);
+        place_window(&mut f, id, 1260.0, 0.0);
+        let (mut left, _) = with_window(&mut f, false);
+        told(&mut f, &mut across);
+        let awaited = waits.then(|| f.state_mut().policy.pretend_awaiting());
+        let mut hand = Hand::new(PANEL);
+        hand.down(&mut f, 0, 1270.0, 10.0);
+        takes_a_turn(&mut f, &mut hand, 10.0, comes_first);
+        hand.up(&mut f, 1);
+        if let Some(awaited) = awaited {
+            answered(&mut f, awaited);
+        }
+        assert_eq!(f.state().windows.focus(), Some(id), "{what}");
+        assert_eq!(presses(&mut f, &mut across), 1, "{what}");
+        assert_eq!(presses(&mut f, &mut left), 0, "{what}");
+        assert_at_rest(&f);
+    }
+}
+
+/// The next finger is told before the end of a tap that raised a window as it came down.
+#[test]
+fn a_finger_that_takes_over_as_the_policy_is_awaited_is_of_no_hand() {
+    let mut f = Fixture::new().expect("a fixture");
+    plug(&mut f, touch_screen(PANEL, "a panel"));
+    let (mut below, id) = with_window(&mut f, true);
+    place_window(&mut f, id, 30.0, 0.0);
+    let (mut above, _) = with_window(&mut f, true);
+    told(&mut f, &mut below);
+    let awaited = f.state_mut().policy.pretend_awaiting();
+    let mut hand = Hand::new(PANEL);
+    hand.down(&mut f, 0, BARE, 10.0);
+    takes_a_turn(&mut f, &mut hand, COVERED, true);
+    hand.up(&mut f, 1);
+    answered(&mut f, awaited);
+    assert_eq!(f.state().windows.focus(), Some(id));
+    assert_eq!(presses(&mut f, &mut below), 1);
+    assert_eq!(presses(&mut f, &mut above), 0);
+    assert_at_rest(&f);
 }
 
 /// No more input can wait, and all of it goes on at once: the press that came last as well.
@@ -481,6 +552,50 @@ fn a_press_that_waits_is_for_no_later_virtual_output() {
 
             let own = if output == "focused" { later } else { 0 };
             assert_eq!(presses(&mut f, &mut client), own, "{case}");
+            assert_at_rest(&f);
+        }
+    }
+}
+
+/// The screen tells of the end of a tap and of the next finger at once, and both wait as the virtual
+/// output they are on goes: neither is of the next one, which lies in its place with the same window.
+#[test]
+fn a_finger_told_with_the_end_of_a_tap_is_for_no_later_virtual_output() {
+    for output in ["VIRTUAL-1", "focused"] {
+        for comes_first in [false, true] {
+            let case = format!("{output}, told first: {comes_first}");
+            let mut f = Fixture::new().expect("a fixture");
+            f.use_config(config(&format!("[input.touch]\noutput = '{output}'")));
+            plug(&mut f, touch_screen(PANEL, "a panel"));
+            let (mut client, window) = with_window(&mut f, false);
+            let come = |f: &mut Fixture| {
+                let wanted = mode(1280, 720, 60).expect("a mode");
+                let of = f.state_mut().want_virtual_output(wanted).expect("room");
+                let made = *f.follow_virtual_outputs().last().expect("an output");
+                put_on(f, window, made);
+                focus(f, window);
+                of
+            };
+            let first = come(&mut f);
+            told(&mut f, &mut client);
+            let place = |x: f64| FingerAction::Down([x / 1280.0, 10.0 / 720.0]);
+            let mut hand = Hand::new(PANEL);
+            hand.does(&mut f, &[(0, place(10.0))]);
+            assert!(f.state().is_touched(PANEL), "{case}");
+
+            let awaited = f.state_mut().policy.pretend_awaiting();
+            let mut turn = [(0, FingerAction::Up), (1, place(20.0))];
+            if comes_first {
+                turn.reverse();
+            }
+            hand.does(&mut f, &turn);
+            f.state_mut().drop_virtual_output(first);
+            f.follow_virtual_outputs();
+            come(&mut f);
+            answered(&mut f, awaited);
+            hand.up(&mut f, 1);
+
+            assert_eq!(presses(&mut f, &mut client), 0, "{case}");
             assert_at_rest(&f);
         }
     }

@@ -42,7 +42,7 @@ use crate::app::client::{UserAction, note_user_action};
 use crate::config::gestures::ScreenGestures;
 use crate::config::touch::TouchConfig;
 use crate::input::tablet::mapping::Fit;
-use crate::input::touch::{FingerAction, FingerChange, TouchFrame};
+use crate::input::touch::{FingerAction, FingerChange, TouchFrame, goes_up};
 use crate::input::{DeviceId, DeviceInfo, InputEvent};
 use crate::wm::Desk;
 
@@ -255,13 +255,15 @@ pub(super) fn handle(state: &mut State, frame: &TouchFrame, mut aims: Aims, stag
             FingerAction::Down(at) => {
                 // The screen lost what became of the one before it.
                 taken_back(state, name, stage, time_us);
-                // What the frame told before it may have changed what is there.
-                let of_a_hand = state.input.touches.down().any(|(on, _)| on == screen);
+                let rest = &frame.changes[nth..];
+                let leads = may_lead(state, screen, rest, stage, time_us);
+                // What the fingers before it did may have changed what is there.
+                let stays = |(on, slot)| on == screen && !goes_up(rest, slot);
+                let of_a_hand = state.input.touches.down().any(stays);
                 if !aims.holds(nth, aim(state, screen, at), of_a_hand) {
                     tell_taken_back();
                     continue;
                 }
-                let leads = may_lead(state, screen, &frame.changes[nth..], stage, time_us);
                 down(state, name, at, leads, stage, time_us);
             }
             FingerAction::Motion(at) => moved(state, name, at, time_us),
@@ -295,13 +297,7 @@ fn may_lead(
 ) -> bool {
     follow_lead(state, stage, time_us);
     let touches = &state.input.touches;
-    // One taken back has all of them taken back.
-    let mut before = rest.split(|change| change.action == FingerAction::Cancel);
-    let sure = before.next().unwrap_or_default();
-    let goes = |finger: &Finger| {
-        let mut its = sure.iter().filter(|c| c.slot == finger.name.slot);
-        finger.name.screen == screen && its.next().is_some_and(|c| c.action == FingerAction::Up)
-    };
+    let goes = |finger: &Finger| finger.name.screen == screen && goes_up(rest, finger.name.slot);
     if !touches.fingers.iter().all(goes) {
         return false;
     }

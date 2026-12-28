@@ -9,6 +9,8 @@
 //! What is asked of a panel nobody sees is TESTed as if the lid were open, for KMS would say
 //! nothing of it.
 
+use koke_time::MonoTime;
+
 use super::TtyApp;
 use super::changes::DrivenColors;
 use super::vrr::VrrAsks;
@@ -37,9 +39,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             open: self.input.is_lid_open(),
             covers: (self.runtime.state().config().outputs).panel_off_when_lid_closed,
         };
-        let now = self.runtime.now();
         let mut light = std::mem::take(&mut self.light);
-        if light.follow(self, lid, now) {
+        if light.follow(self, lid) {
             self.runtime.state_mut().user_activity();
         }
         self.light = light;
@@ -84,6 +85,10 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
 impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: VtSwitch + 'static>
     Desk for TtyApp<C, K, V>
 {
+    fn now(&self) -> MonoTime {
+        self.runtime.now()
+    }
+
     fn heads(&self) -> &[Head] {
         self.configured.heads()
     }
@@ -131,6 +136,11 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
 
     fn want_alone(&mut self, wishes: OutputWishes, lit: HeadId) {
         let last_lit = self.last_lit.clone();
+        let monitor = self.identity_of(lit);
+        if monitor.is_some_and(|monitor| self.wishes.is_refused(&monitor)) {
+            // Its output does not come on: a modeset makes another, in the same mode too.
+            self.shown.disable(lit);
+        }
         if let Err(e) = self.want_asked(wishes, &[], &[lit]) {
             tracing::debug!(connector = %self.name_of(lit), %e, "it cannot be lit alone so");
         }

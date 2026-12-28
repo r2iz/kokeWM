@@ -33,6 +33,15 @@ pub(crate) enum FingerAction {
     Cancel,
 }
 
+/// Whether the finger in `slot`, which is down, goes up in `rest`, what is left of a frame. The
+/// screen that takes one back takes all back.
+pub(crate) fn goes_up(rest: &[FingerChange], slot: i32) -> bool {
+    let its = rest
+        .iter()
+        .find(|change| change.action == FingerAction::Cancel || change.slot == slot);
+    its.is_some_and(|change| change.action == FingerAction::Up)
+}
+
 impl TouchFrame {
     /// Whether a finger comes down in it.
     pub(crate) fn presses(&self) -> bool {
