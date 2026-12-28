@@ -17,10 +17,11 @@ use koke_geom::{Homography, OutputPhysical, Point, Rect};
 use smithay::utils::{Physical, Rectangle};
 
 use super::cuts::Cuts;
+use super::over::Over;
 use super::pieces::{area, keeps_upright, reach, read_region};
 use crate::elements::commit::DrawnBits;
 use crate::elements::fold::{self, Piece};
-use crate::geom_bridge::{rect_from_smithay, rect_to_smithay};
+use crate::geom_bridge::rect_from_smithay;
 
 /// The most boxes one glass's blur is computed for.
 pub(crate) const MAX_BOXES: usize = 8;
@@ -135,8 +136,8 @@ impl GlassRegion {
 
     /// The same region, `over` lying over the glass beside its rectangles (what they were cut out
     /// of: opaque contents, a client, another glass). Turned or tilted they go a little under it,
-    /// so that nothing shows through between the two; beside anything else, which the region
-    /// leaves out, they end where they do.
+    /// no further than it reaches, so that nothing shows through between the two; beside anything
+    /// else, which the region leaves out, they end where they do.
     pub(crate) fn beside(self, over: impl IntoIterator<Item = Rectangle<i32, Physical>>) -> Self {
         Self {
             over: over.into_iter().collect(),
@@ -237,7 +238,7 @@ impl GlassRegion {
         };
         let cells = lines(|r| [r.left(), r.right()]) * lines(|r| [r.top(), r.bottom()]);
         let meeting = (cells <= MAX_MEETING)
-            .then(|| Cuts::beside(&rects, |strip| self.is_under(strip), shape, map))
+            .then(|| Cuts::beside(&rects, &self.lies_over(), shape, map))
             .flatten();
         let pieces: Rc<[Piece]> = match meeting {
             Some(Cuts::Pieces(pieces)) => pieces,
@@ -255,13 +256,10 @@ impl GlassRegion {
         })
     }
 
-    /// Whether all of `strip`, which none of the rectangles holds, lies under what is over the
-    /// region ([`Self::beside`]).
-    fn is_under(&self, strip: &Rect<f64, OutputPhysical>) -> bool {
-        let over = || self.over.iter().copied();
-        (strip.round_out().map(rect_to_smithay)).is_ok_and(|strip| {
-            over().any(|r| r.overlaps(strip)) && strip.subtract_rects(over()).is_empty()
-        })
+    /// What is over the region beside its rectangles ([`Self::beside`]).
+    fn lies_over(&self) -> Over {
+        let over = self.over.iter();
+        Over::of(over.filter_map(|r| Some(rect_from_smithay(*r).ok()?.to_f64())))
     }
 
     /// What holds all of the region where it lies.
@@ -688,7 +686,16 @@ mod tests {
             .then(&Affine2::rotation(turn))
             .then(&Affine2::translation(300.0, 300.0))
             .homography();
-        let made = region.boxes_on(&shape(whole), Some(&map), 20, output());
+        drawn_at(region, whole, &map)
+    }
+
+    /// The same under `map`, which does not keep the window upright.
+    fn drawn_at(
+        region: &GlassRegion,
+        whole: Rectangle<i32, Physical>,
+        map: &Map,
+    ) -> impl Fn(f64, f64) -> usize + use<> {
+        let made = region.boxes_on(&shape(whole), Some(map), 20, output());
         let pieces = made[0].shows.pieces().expect("pieces").to_vec();
         move |x, y| {
             let holds = |piece: &&Piece| {
@@ -783,6 +790,73 @@ mod tests {
         let parts = region.parts(4.0, 4);
         assert_eq!(parts.len(), 2);
         assert!(parts.iter().all(|part| part.over == region.over));
+    }
+
+    /// A shrunk window's half px of the output is several of the region's: it goes under what lies
+    /// over it only as far as that reaches without a break, also past a corner, and fills nothing
+    /// the client left out beyond.
+    #[test]
+    fn a_shrunk_turned_region_goes_no_further_than_what_lies_over_it() {
+        use std::f64::consts::FRAC_PI_2;
+        let bars = vec![rect(20, 10, 20, 80), rect(43, 10, 17, 80)];
+        let cases = [
+            (
+                "a gap between two covers",
+                bars.clone(),
+                vec![rect(40, 10, 1, 80), rect(42, 10, 1, 80)],
+                vec![(40.5, 50.0), (42.5, 50.0)],
+                vec![(41.25, 50.0), (41.75, 50.0)],
+            ),
+            (
+                "covers that meet, one shorter",
+                bars.clone(),
+                vec![rect(40, 10, 1, 80), rect(41, 10, 2, 40)],
+                vec![(40.5, 30.0), (40.5, 70.0)],
+                vec![(41.25, 70.0), (42.5, 70.0)],
+            ),
+            (
+                "covers that meet all along",
+                bars,
+                vec![
+                    rect(40, 10, 1, 80),
+                    rect(41, 10, 2, 40),
+                    rect(41, 50, 2, 40),
+                ],
+                vec![(40.5, 30.0), (41.25, 30.0), (41.75, 70.0), (42.5, 70.0)],
+                vec![],
+            ),
+            (
+                "covers beside a corner but not past it",
+                vec![rect(20, 30, 40, 40)],
+                vec![rect(60, 30, 10, 40), rect(20, 70, 40, 10)],
+                vec![(60.5, 50.0)],
+                vec![(60.5, 70.5), (61.5, 71.5)],
+            ),
+            (
+                "a cover past the corner too",
+                vec![rect(20, 30, 40, 40)],
+                vec![rect(60, 30, 10, 50), rect(20, 70, 40, 10)],
+                vec![(60.5, 50.0), (40.0, 70.5), (60.5, 70.5)],
+                vec![(40.0, 72.5), (62.5, 50.0)],
+            ),
+        ];
+        for (what, rects, over, drawn, left) in cases {
+            let region = GlassRegion::new(rects).unwrap().beside(over);
+            for turn in [FRAC_PI_2, -FRAC_PI_2, 2.0 * FRAC_PI_2 - 1e-3] {
+                let map = Affine2::translation(-50.0, -50.0)
+                    .then(&Affine2::rotation(turn))
+                    .then(&Affine2::scaling(0.25, 0.25))
+                    .then(&Affine2::translation(300.0, 300.0))
+                    .homography();
+                let times = drawn_at(&region, rect(0, 0, 100, 100), &map);
+                for &(x, y) in &drawn {
+                    assert_eq!(times(x, y), 1, "{what}: ({x}, {y}) turned by {turn}");
+                }
+                for &(x, y) in &left {
+                    assert_eq!(times(x, y), 0, "{what}: ({x}, {y}) turned by {turn}");
+                }
+            }
+        }
     }
 
     #[test]

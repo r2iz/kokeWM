@@ -85,6 +85,7 @@ mod drawn;
 mod fill;
 mod frame;
 mod glass;
+mod over;
 mod pieces;
 mod region;
 
