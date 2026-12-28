@@ -5,8 +5,10 @@
 use super::TouchSaid::{Cancel, Down, Up};
 use super::*;
 use crate::app::overview::Phase;
+use crate::app::virtual_outputs::mode;
 use crate::config::parse;
 use crate::input::GestureEvent::{SwipeBegin, SwipeEnd, SwipeUpdate};
+use crate::input::binding::Crossing;
 use crate::testkit::input_codes::BTN_LEFT;
 
 const SPAWN: &str = "spawn = ['a-program', 'an argument']";
@@ -487,4 +489,22 @@ fn a_finger_in_the_slot_of_one_that_lifted_is_none_of_the_gestures() {
         assert_eq!(started(&f), starts);
         assert_at_rest(&f);
     }
+}
+
+/// The pointer goes over though a finger left it on nothing, and is shown there.
+#[test]
+fn the_pointer_a_finger_left_goes_to_the_virtual_output() {
+    let mut f = Fixture::new().expect("a fixture");
+    connect_monitors(&mut f);
+    plug(&mut f, touch_screen(PANEL, "a panel"));
+    let state = f.state_mut();
+    let wanted = mode(1280, 720, 60).expect("a mode");
+    state.want_virtual_output(wanted).expect("room");
+    let made = f.follow_virtual_outputs()[0];
+    let mut three = Three::down(&mut f, 5.0, 400.0);
+    three.lift(&mut f);
+    assert!(f.state().input.touches.pointer_rests());
+    f.state_mut().cross_on_a_binding(Crossing::Pointer);
+    assert_eq!(f.state().pointer_output(), Some(made));
+    assert!(!f.state().input.touches.pointer_rests(), "it is shown");
 }

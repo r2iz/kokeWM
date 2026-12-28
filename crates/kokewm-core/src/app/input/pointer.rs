@@ -766,6 +766,21 @@ impl State {
         })
     }
 
+    /// The user takes the pointer to `target` by their own key, from where a finger left it too:
+    /// it is shown there, and their mouse goes on from there. One that cannot go is shown where it
+    /// is, over what is there.
+    pub(in crate::app) fn take_cursor(&mut self, target: Point<f64, GlobalLogical>) {
+        let rested = touch::gives_lead(self);
+        let from = self.pointer_location();
+        self.warp_cursor(target);
+        let at = self.pointer_location();
+        if at != from {
+            self.input.control.taken_to(at);
+        } else if rested {
+            self.refresh_pointer();
+        }
+    }
+
     /// Warp the seat without device activity or relative motion. The batch's final
     /// refresh reports a scene change, so focus-follows-mouse can wait for real motion.
     pub(in crate::app) fn warp_cursor(&mut self, target: Point<f64, GlobalLogical>) {

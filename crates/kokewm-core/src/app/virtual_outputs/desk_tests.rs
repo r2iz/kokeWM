@@ -12,16 +12,20 @@ use smithay::desktop::layer_map_for_output;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 
 use super::{VirtualId, mode};
+use crate::app::State;
+use crate::app::agent::Scope;
 use crate::app::census_keys::OUTPUT_GLOBALS;
 use crate::app::outputs::OutputEntry;
 use crate::app::policy::bridge::Effect;
 use crate::app::shell::heads::served::outputs_snapshot;
 use crate::assert_census_eq;
+use crate::config::parse;
 use crate::input::binding::Crossing;
 use crate::input::{InputEvent, OutputId};
 use crate::output::configure::HeadId;
 use crate::testkit::client::{LayerSpec, TestClient};
 use crate::testkit::fixture::Fixture;
+use crate::testkit::input_codes::{KEY_A, KEY_LEFTMETA};
 use crate::wm::WindowId;
 use crate::wm::groups::GroupId;
 use crate::wm::ops::WmOp;
@@ -217,6 +221,69 @@ fn the_pointer_enters_only_on_purpose_and_leaves_at_the_left() {
     fixture.pointer_by(1.0, 0.0);
     assert_eq!(fixture.state().pointer_output(), Some(monitor), "it went");
     assert_eq!(cross(&mut fixture), Some(monitor), "nowhere to go");
+}
+
+/// While an agent works the user's mouse goes on from where the user had it, and not from
+/// where something else took the pointer: their own key takes it along.
+#[test]
+fn the_mouse_goes_on_from_where_the_users_own_key_took_it() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let (_app, window) = window_at(&mut fixture, 100.0, 100.0);
+    let (_, made) = come(&mut fixture);
+    let config = "[bindings]\n'Super+A' = 'pointer-to-virtual-output'";
+    fixture.use_config(parse(config).expect("valid"));
+    let state = fixture.state_mut();
+    let peer = state.agent_connect(200).expect("an agent");
+    (state.agent_propose(peer, Scope::Window(window))).expect("asked");
+    assert!(state.agent_controls());
+
+    fixture.pointer_at(600.0, 400.0);
+    fixture.pointer_by(1.0, 0.0);
+    fixture.key(KEY_LEFTMETA, true);
+    fixture.key(KEY_A, true);
+    fixture.key(KEY_A, false);
+    fixture.key(KEY_LEFTMETA, false);
+    assert_eq!(fixture.state().pointer_output(), Some(made));
+    fixture.pointer_by(10.0, 0.0);
+    assert_eq!(fixture.state().pointer_output(), Some(made), "it goes on");
+}
+
+/// Fingers mapped to one stay with the clients: neither the cube nor the expo opens there.
+#[test]
+fn no_gesture_of_a_screen_opens_an_overview_on_it() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    fixture.bypass_trial_markers();
+    let monitor = fixture.output_id();
+    let (_, made) = come(&mut fixture);
+    let groups = [(1, "fixture-1"), (2, "fixture-1"), (3, NAME), (4, NAME)];
+    let groups = groups.map(|(id, connector)| GroupDecl {
+        id: contract::GroupId(id),
+        name: String::new(),
+        output: Some(HeadIdentity {
+            make: String::new(),
+            model: String::new(),
+            serial: String::new(),
+            connector: connector.into(),
+        }),
+        cell: Some(contract::GridCell {
+            column: (id - 1) % 2,
+            row: 0,
+        }),
+    });
+    let state = fixture.state_mut();
+    state.apply_commands(
+        vec![Command::DeclareGroups(groups.into())],
+        PROTOCOL_VERSION,
+    );
+    for (output, shown) in [(monitor, 1), (made, 3)] {
+        state.apply_effect(Effect::Wm(WmOp::ShowGroup(output, Some(GroupId(shown)))));
+        let row = state.windows().group_row(output).expect("a row");
+        assert_eq!(row.0.len(), 2, "{output:?}");
+    }
+    let could =
+        |state: &mut State, on| (state.pad_cube_could_open(on), state.pad_expo_could_open(on));
+    assert_eq!(could(state, monitor), (true, true));
+    assert_eq!(could(state, made), (false, false));
 }
 
 /// What names a point of it (a device mapped to it, a remote desktop) puts the pointer there.

@@ -272,11 +272,12 @@ impl State {
         Ok(())
     }
 
-    /// The output an overlay shows on: the one the policy names, or the one the pointer is on,
-    /// else the first; none that is not lit.
+    /// The monitor an overlay shows on: the one the policy names, or the one the pointer is on,
+    /// else the first; none that is not lit, and no virtual output, which no one here sees.
     fn overlay_output(&self, named: Option<PolicyOutputId>) -> Option<OutputId> {
         let lit = |id: &OutputId| {
-            !self.outputs.is_staged(*id) && self.outputs.get(*id).is_some_and(|o| o.lit)
+            let output = self.outputs.get(*id);
+            !self.outputs.is_staged(*id) && output.is_some_and(|o| o.lit && !o.is_virtual)
         };
         if let Some(PolicyOutputId(id)) = named {
             return Some(OutputId(id)).filter(lit);

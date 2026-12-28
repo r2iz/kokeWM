@@ -8,6 +8,7 @@ use super::*;
 use crate::app::outputs::MirrorView;
 use crate::app::shell::heads::served::outputs_snapshot;
 use crate::app::shell::heads::{HeadView, Snapshot};
+use crate::app::virtual_outputs::mode;
 use crate::config::{Config, parse};
 use crate::input::{Integration, OutputId};
 use crate::output::configure::HeadId;
@@ -160,6 +161,26 @@ fn a_touch_screen_is_where_its_entry_puts_it() {
     configure(&mut f, "[input.touch]\noutput = 'DP-99'");
     assert_eq!(spans(&f), (None, "away"));
     assert_eq!(touched(&f, [0.5, 0.5]), None);
+}
+
+/// A virtual output is apart from the monitors (ADR-051), but a screen may be put on one: its
+/// fingers are there, and not at the monitors' edge.
+#[test]
+fn a_touch_screen_may_be_on_a_virtual_output() {
+    let mut f = two(touch_screen(PANEL, "a panel"));
+    let mode = mode(1280, 720, 60).expect("a mode");
+    f.state_mut().want_virtual_output(mode).expect("room");
+    let made = f.follow_virtual_outputs()[0];
+    configure(&mut f, "[input.touch]\noutput = 'VIRTUAL-1'");
+    assert_eq!(spans(&f), (Some("VIRTUAL-1".into()), "configured"));
+    let area = f.state().output_frame(made).expect("an output");
+    let area = area.logical_rect().to_f64();
+    let quarter = (
+        area.left() + area.width() / 4.0,
+        area.top() + area.height() / 4.0,
+    );
+    let at = touched(&f, [0.25, 0.25]);
+    assert!(near(at, quarter), "{at:?} is not {quarter:?}");
 }
 
 /// Touches the middle of the screen, where a window of `client`'s is on every output: whether

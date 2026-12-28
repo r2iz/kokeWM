@@ -27,6 +27,7 @@ use crate::app::power::PowerAsk;
 use crate::app::profiles::{ModeSpec, OutputSettings};
 use crate::app::tty::devices::SetsDevices;
 use crate::app::tty::outputs::HeadFacts;
+use crate::app::virtual_outputs;
 use crate::backend::tty::input::configure::Outcome;
 use crate::backend::tty::output_choice::{ConnectorFacts, ModeFacts};
 use crate::config::InputConfig;
@@ -445,6 +446,34 @@ fn the_last_head_is_lit_as_it_was_if_it_cannot_be_as_wanted() {
     s.turn_lid(false);
     assert_eq!(s.heads_on(), [PANEL]);
     assert_eq!(s.panel_refresh(), Some(60_000));
+}
+
+/// A virtual monitor shows nothing here: beside it alone the panel is lit, as it was if it cannot
+/// be as wanted.
+#[test]
+fn the_last_head_is_lit_beside_a_virtual_monitor() {
+    let _slot = GpuSlot::acquire();
+    for refused in [false, true] {
+        let dir = tempfile::tempdir().expect("a directory");
+        let mut s = Session::start_laptop(&dir, "panel_off_when_lid_closed = true");
+        let size = virtual_outputs::mode(640, 480, 60).expect("a mode");
+        let state = s.app.runtime.state_mut();
+        state.want_virtual_output(size).expect("room");
+        s.until_app("the virtual monitor comes", |s| {
+            let mut outputs = s.app.runtime.state().outputs.iter();
+            outputs.any(|(_, entry)| entry.is_virtual)
+        });
+        s.turn_lid(true);
+        assert_eq!(s.heads_on(), [MONITOR]);
+        if refused {
+            s.change_heads(&[(PANEL, in_fast())]);
+            s.refuse_fast(false);
+        }
+
+        s.unplug(MONITOR);
+        s.until_app("the panel is back", |s| s.heads_on() == [PANEL]);
+        assert_eq!(s.panel_refresh(), Some(60_000));
+    }
 }
 
 /// The same without a lid: the monitor goes, and the head left is refused as it is wanted.

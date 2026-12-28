@@ -20,6 +20,8 @@ use crate::app::census_keys::{OSD_OVERLAYS, POLICY_IMAGES_PINNED};
 use crate::app::clock::pinned::Pin;
 use crate::app::policy::images::ImageKey;
 use crate::app::presentation::Redraw;
+use crate::app::virtual_outputs::mode;
+use crate::input::binding::Crossing;
 use crate::input::touch::FingerAction;
 use crate::input::{DeviceId, OutputId};
 use crate::output::FrameId;
@@ -519,6 +521,30 @@ fn an_overlay_for_an_output_that_is_off_is_not_refused() {
         assert_eq!(desk.show(OverlayId(9), on(right, tree)), None);
     }
     assert_eq!(desk.live(), MAX_OVERLAYS as u64);
+}
+
+/// The user does not see a virtual output (ADR-051): with the pointer on one an overlay shows
+/// on a monitor, and one for it shows nowhere, which is no mistake of the policy's.
+#[test]
+fn no_overlay_shows_on_a_virtual_output() {
+    let mut desk = Desk::new();
+    let [left, _] = desk.outputs();
+    let mode = mode(1280, 720, 60).expect("a mode");
+    let state = desk.fixture.state_mut();
+    state.want_virtual_output(mode).expect("room");
+    let made = desk.fixture.follow_virtual_outputs()[0];
+    desk.fixture
+        .state_mut()
+        .cross_on_a_binding(Crossing::Pointer);
+    assert_eq!(desk.fixture.state().pointer_output(), Some(made));
+
+    assert_eq!(desk.show(VOLUME, below(bar(50.0))), None);
+    assert_eq!(desk.shown(made, 1500), []);
+    assert_eq!(desk.shown(left, 1500), [(AT, 1.0)]);
+    for tree in [bar(50.0), with_unknown_image()] {
+        assert_eq!(desk.show(LIGHT, on(made, tree)), None);
+    }
+    assert_eq!(desk.live(), 1);
 }
 
 /// One that was to go to another output goes with that output, though it is still drawn on the

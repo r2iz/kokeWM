@@ -286,7 +286,8 @@ pub(super) fn aim(state: &State, event: &ToolEvent) -> Option<Aim> {
     }
     let laid = laid(state, event.tablet)?;
     let tablet = state.input.tablets.plugged.get(&event.tablet)?;
-    let at = (laid.space.place(event.at)).and_then(|at| onto_desktop(at, &state.desktop()));
+    let at = (laid.space.place(event.at))
+        .and_then(|at| onto_desktop(at, &state.desktop_for(at, Motion::To(at))));
     Some(match at.filter(|_| tablet.is_display()) {
         Some(at) => Aim::at(state, laid, at),
         None => Aim::unseen(laid),

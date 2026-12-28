@@ -272,6 +272,36 @@ fn commands_match_the_editor_schema() {
     }
 }
 
+/// The actions of shares and virtual outputs are keys' alone: a gesture that names one is told
+/// where it is and what a gesture takes.
+#[test]
+fn a_gesture_with_an_action_of_shares_is_told_what_it_takes() {
+    for action in [
+        "share-focused-window",
+        "share-focused-output",
+        "share-nothing",
+        "send-to-virtual-output",
+        "pointer-to-virtual-output",
+    ] {
+        let key = format!("[bindings]\n'Super+A' = '{action}'");
+        assert!(parse(&key).is_ok(), "{key}");
+        for section in ["input.gestures", "input.touch.gestures"] {
+            let text = format!(
+                "[[{section}.bindings]]\ngesture = 'swipe-up'\nfingers = 3\naction = '{action}'"
+            );
+            let Err(ConfigError::Invalid(problems)) = parse(&text) else {
+                panic!("{text}: it was taken");
+            };
+            let [problem] = &problems[..] else {
+                panic!("{text}: {problems:?}");
+            };
+            assert_eq!(problem.path, format!("{section}.bindings[0].action"));
+            let told = format!("\"{action}\" is not one of \"previous-group\", ");
+            assert!(problem.message.starts_with(&told), "{problem}");
+        }
+    }
+}
+
 /// A document that cannot be read is looked through with the schema: what a kind of device does
 /// not take is told in words.
 #[test]

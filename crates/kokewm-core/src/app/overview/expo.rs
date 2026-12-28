@@ -456,6 +456,9 @@ impl State {
     /// Whether [`Self::begin_pad_expo`] would open an expo on `output`, were the pointer free
     /// there.
     pub(crate) fn pad_expo_could_open(&mut self, output: OutputId) -> bool {
+        if !self.is_monitor(output) {
+            return false;
+        }
         self.follow_declared_overviews();
         match self.declared_for_action("expo") {
             Some(id) => self.declared_mode_could_open(id, output),

@@ -5,6 +5,7 @@
 use super::TouchSaid::{Down, Frame, Motion, Up};
 use super::pinned::{answered, config, focus, pen, pen_and_fingers};
 use super::*;
+use crate::app::virtual_outputs::mode;
 use crate::input::tablet::ToolAction;
 
 /// A client that takes the fingers if it `takes` them, with one window (64x48) at the origin.
@@ -229,6 +230,44 @@ fn a_pen_that_waits_presses_what_it_came_down_on() {
             assert_eq!(pointer.iter().filter(|e| pressed(e)).count(), 2);
         }
     }
+}
+
+/// What a pen display on a virtual output came down on is what is on that output.
+#[test]
+fn a_pen_that_waits_on_a_virtual_output_presses_what_it_came_down_on() {
+    let on_it = |_: &str, _: &str| "[input.tablet]\noutput = 'VIRTUAL-1'".to_owned();
+    let (mut f, _, _) = pen_and_fingers(on_it);
+    let wanted = mode(1280, 720, 60).expect("a mode");
+    f.state_mut().want_virtual_output(wanted).expect("room");
+    let made = f.follow_virtual_outputs()[0];
+    let frame = f.state().output_frame(made).expect("an output");
+    let corner = frame.logical_rect().to_f64().origin();
+    let mut client = f.connect().expect("a client");
+    let [_below, above] = [0, 1].map(|_| {
+        f.map_toplevel(&mut client).expect("a window");
+        let id = f.state().windows.focus().expect("the new window");
+        let state = f.state_mut();
+        (state.send_window(id, None, Some("VIRTUAL-1"))).expect("it goes there");
+        place_window(&mut f, id, corner.x(), corner.y());
+        id
+    });
+    focus(&mut f, above);
+    told(&mut f, &mut client);
+    let place = [10.0 / 1280.0, 10.0 / 720.0];
+    pen(&mut f, ToolAction::ProximityIn, place);
+    let awaited = f.state_mut().policy.pretend_awaiting();
+    pen(&mut f, ToolAction::Tip(true), place);
+    place_window(&mut f, above, corner.x() + 700.0, corner.y() + 400.0);
+    answered(&mut f, awaited);
+    pen(&mut f, ToolAction::Tip(false), place);
+    let pressed = |event: &&SeatEvent| matches!(event, SeatEvent::Button { .. });
+    let (_, pointer) = told(&mut f, &mut client);
+    assert_eq!(pointer.iter().filter(pressed).count(), 0, "{pointer:?}");
+    // It presses what is there now.
+    pen(&mut f, ToolAction::Tip(true), place);
+    pen(&mut f, ToolAction::Tip(false), place);
+    let (_, pointer) = told(&mut f, &mut client);
+    assert_eq!(pointer.iter().filter(pressed).count(), 2, "{pointer:?}");
 }
 
 /// A stroke that waits goes on whole: a button is pressed within it where the window its tip raised

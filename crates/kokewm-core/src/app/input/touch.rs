@@ -41,7 +41,7 @@ use crate::app::activation::PressKind;
 use crate::app::client::{UserAction, note_user_action};
 use crate::config::gestures::ScreenGestures;
 use crate::config::touch::TouchConfig;
-use crate::input::constraint::onto_desktop;
+use crate::input::constraint::{Motion, onto_desktop};
 use crate::input::tablet::mapping::Fit;
 use crate::input::touch::{FingerAction, FingerChange, TouchFrame};
 use crate::input::{DeviceId, DeviceInfo, InputEvent};
@@ -598,5 +598,6 @@ pub(super) fn report(state: &State, id: DeviceId) -> Option<PlaceReport> {
 
 /// Where a finger at `at` of a screen that lies at `laid` is, on what the outputs show.
 fn place(state: &State, laid: &Laid, at: [f64; 2]) -> Option<Point<f64, GlobalLogical>> {
-    onto_desktop(laid.space.place(at)?, &state.desktop())
+    let to = laid.space.place(at)?;
+    onto_desktop(to, &state.desktop_for(to, Motion::To(to)))
 }

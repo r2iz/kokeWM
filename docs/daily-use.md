@@ -5,7 +5,7 @@ AUR 版のインストールと基本のキー操作は [README](../README.md) �
 
 - [ログインと終了](#ログインと終了)・[応答がないとき](#応答がないとき)・[更新とロールバック](#更新とロールバック)
 - [設定ファイル](#設定ファイル)・[ロックとスリープ](#ロックとスリープ)・[ワークスペースとモニター](#ワークスペースとモニター)・[ふたを閉じたとき](#ノート-pc-のふたを閉じたとき)・[ミラーリング](#別のモニターと同じ画面を映す)・[VR ヘッドセット](#vr-ヘッドセットを使う)・[タッチパネル](#タッチパネル)・[ペンタブレット](#ペンタブレット)・[入力機器ごとの設定](#入力機器ごとの設定)・[VRR と HDR](#vrr-と-hdr-の設定)・[色の補正](#モニターの色を-icc-プロファイルや-3d-lut-で補正する)・[夜間モード](#夜間に画面の色を暖かくする)・[ほかの機械で使う](#ほかの機械で使う)
-- [画面共有](#画面共有)・[共有に映さない](#特定のウィンドウや通知を共有に映さない)・[ポリシーのカーソル](#ポリシーのカーソルをハードウェアカーソルで表示する)・[ウィンドウのスクリーンショット](#ウィンドウのスクリーンショット)
+- [画面共有](#画面共有)・[共有に映さない](#特定のウィンドウや通知を共有に映さない)・[見せるものを切り替える](#共有したまま見せるものを切り替える)・[共有専用の仮想モニター](#共有専用の仮想モニターを足す)・[ポリシーのカーソル](#ポリシーのカーソルをハードウェアカーソルで表示する)・[ウィンドウのスクリーンショット](#ウィンドウのスクリーンショット)
 - [ポリシーと装飾](#ポリシーと装飾)・[装飾のフォント](#装飾のフォントを選ぶ)・[ウィンドウを回す](#ウィンドウを回す)・[曲がる Cube](#cube-の面を曲げる)・[Cube の空](#cube-の後ろに空の画像を表示する)・[wayvnc](#wayvnc-から操作する)・[リモート操作](#ポータル経由のリモート操作)・[別のマシンの操作](#別のマシンに入力を送る)・[操作権](#エージェントに操作を任せる)・[グローバルショートカット](#アプリのグローバルショートカット)・[フォーカス](#フォーカス)・[ベル](#ベルが鳴ったときの表示)・[音量や明るさの表示](#音量や明るさを画面に出す段-8)
 - [VRAM の使用量](#vram-の使用量)・[動画再生のトラブル](#動画再生のトラブル)・[描画の負荷](#描画の負荷)・[GPU が停止したとき](#gpu-が停止したとき)・[ログ](#ログ)
 
@@ -1868,7 +1868,8 @@ scripts/install-session.sh --rollback --dry-run
 - ロールバック前に、戻す先で未対応の設定キーや C# API を使っていないか確認します。設定やポリシーのソースは自動では戻りません。
 - 戻す先の版が対応していない設定は先に削除します。古い版は未対応の項目をエラーとして扱い、起動時にエラーがあるとそのファイル全体を無視してデフォルトの設定で動きます。次の項目は 2026-12 に加わりました。
   - `config.toml`: `[agent]` `[bell]` `[lease]` `[lock]` `[global_shortcuts]` `[input.tablet]` `[input.touch]` `[[input.device]]` `[[capture.hide]]` `[effects.client_blur]` の各セクションと、次の項目が対象です。`[global_shortcuts."アプリの ID"]` と `[input.touch.gestures]` も削除します。
-    - `[session]` の `restore`、`[outputs]` の `panel_off_when_lid_closed`
+    - `[session]` の `restore`、`[outputs]` の `panel_off_when_lid_closed`、`[capture]` の `switchable_share`
+    - `[bindings]` の `share-focused-window`、`share-focused-output`、`share-nothing`、`send-to-virtual-output`、`pointer-to-virtual-output`
     - `[effects.cube]` の `deform`、`skydome_texture`、`skydome_mirror`
     - `[input.pointer]` の `left_handed`、`middle_emulation`、`scroll_method`、`scroll_button`、`scroll_button_lock`、`rotation`
     - `[input.touchpad]` の `finger_drag`、`clickfinger_button_map`、`left_handed`、`middle_emulation`、`disable_while_trackpointing` と、`drag_lock` の `"sticky"`

@@ -262,6 +262,26 @@ fn a_menu_opened_by_a_long_touch_works_by_taps_and_closes_by_one_elsewhere() {
     assert_at_rest(&f);
 }
 
+/// A key that is to take the pointer elsewhere cannot while a menu has it: the pointer is shown
+/// where the finger left it, over what is there.
+#[test]
+fn a_pointer_that_a_key_cannot_take_is_over_what_the_finger_left_it_on() {
+    let (mut f, mut client, window) = unaware();
+    let mut hand = Hand::new(PANEL);
+    hand.down(&mut f, 0, 12.0, 12.0);
+    stay(&mut f, hand.time_us);
+    f.roundtrip(&mut client).expect("a roundtrip");
+    open_menu(&mut f, &mut client, PopupParent::Toplevel(window));
+    hand.up(&mut f, 0);
+    let from = f.state().pointer_location();
+    assert!(f.state().input.touches.pointer_rests());
+    assert!(f.state().seat.pointer.current_focus().is_none());
+    f.state_mut().take_cursor(Point::new(800.0, 600.0));
+    assert_eq!(f.state().pointer_location(), from, "the menu has it");
+    assert!(!f.state().input.touches.pointer_rests(), "it is shown");
+    assert!(f.state().seat.pointer.current_focus().is_some());
+}
+
 /// The motions of a mouse go on while the policy is awaited; a finger's may be a press.
 #[test]
 fn a_finger_that_starts_to_drag_waits_for_the_policy() {

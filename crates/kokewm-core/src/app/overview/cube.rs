@@ -208,6 +208,9 @@ impl State {
     /// Whether [`Self::begin_pad_cube`] would open a cube on `output`, were the pointer free
     /// there.
     pub(crate) fn pad_cube_could_open(&mut self, output: OutputId) -> bool {
+        if !self.is_monitor(output) {
+            return false;
+        }
         let row = self.windows.group_row(output);
         if row.is_none_or(|(groups, _)| groups.len() < 2) {
             return false;

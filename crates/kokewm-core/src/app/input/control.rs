@@ -79,6 +79,12 @@ impl Control {
         self.buttons.contains(&(source, button))
     }
 
+    /// The user's own key took the pointer to `at`: their mouse goes on from there.
+    pub(super) fn taken_to(&mut self, at: Point<f64, GlobalLogical>) {
+        self.physical = Some(at);
+        self.synthetic = false;
+    }
+
     pub(super) fn synthetic_motion(&mut self) {
         self.synthetic = true;
         self.confirm = None;

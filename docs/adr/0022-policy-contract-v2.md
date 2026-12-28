@@ -676,7 +676,7 @@ kokeWM とホストが対応するバージョンは [2, 8]、SDK API は 8。�
 | `Command.show_overlay = 27` `ShowOverlay` | オーバーレイを出す、出し直す、消す |
 | `ShowOverlay.id = 1` `OverlayId` | ポリシーが付ける番号。同じ番号は同じ場所を差し替える |
 | `ShowOverlay.tree = 2` | `UiNode`。省略すると消し、残りのフィールドは読まない |
-| `ShowOverlay.output = 3` | 省略するとポインターのある出力。知らない出力と消灯中の出力では何も出さない |
+| `ShowOverlay.output = 3` | 省略するとポインターのあるモニター。知らない出力、消灯中の出力、共有専用の仮想の出力では何も出さない |
 | `ShowOverlay.anchor = 4` `OverlayAnchor` | 中央、4 辺、4 隅の 9 値。`tree` があれば必須 |
 | `ShowOverlay.margin = 5` | `UiVec2`。寄せた辺から内側への論理ピクセル |
 | `ShowOverlay.duration_ms = 6` | 0 は 1500。10000 に切り詰める |

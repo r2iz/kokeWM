@@ -705,7 +705,6 @@ mod tests {
         assert_eq!(at(&manage(&mut policy, &world, hints())), (0.0, 0.0));
     }
 
-    /// Version 2 sends no pointer with the world: the request carries it.
     /// Neither the pointer nor the focus on a virtual output takes a new window there.
     #[test]
     fn a_new_window_goes_on_no_virtual_output_unasked() {
@@ -727,6 +726,7 @@ mod tests {
         }
     }
 
+    /// Version 2 sends no pointer with the world: the request carries it.
     #[test]
     fn a_new_window_goes_on_the_output_under_the_request_s_pointer() {
         let mut policy = FloatingPolicy::new();

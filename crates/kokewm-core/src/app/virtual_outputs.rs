@@ -240,7 +240,7 @@ impl State {
             (Crossing::Pointer, _) => {
                 let area = to.frame.logical_rect().to_f64();
                 let (x, y) = (area.width() / 2.0, area.height() / 2.0);
-                self.warp_cursor(Point::new(area.left() + x, area.top() + y));
+                self.take_cursor(Point::new(area.left() + x, area.top() + y));
             }
         }
     }
