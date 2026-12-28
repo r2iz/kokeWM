@@ -10,11 +10,10 @@ use std::time::Duration;
 
 use koke_time::MonoTime;
 
+use super::Retry;
 use super::desk::{Event, FakeDesk, Monitor, Takes, modes};
 use super::walk::{Happens, Random};
-use super::{Followed, Lid, LidAndLight};
-use crate::app::profiles::KeptOff;
-use crate::output::configure::{DesiredOutputs, HeadId, Power};
+use crate::output::configure::{HeadId, Power};
 
 /// Whether someone put all off that could show the desktop, and nothing calls for light since.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -30,19 +29,25 @@ enum AllOff {
     AtOnce,
 }
 
+/// The session rests: all monitors are off but those that were asked on since.
+type Rest = Option<BTreeSet<usize>>;
+
 /// What was asked of the monitors, by their places, as whoever asked it means it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 struct Asked {
     /// Those someone put off, and that are not on since.
     off: BTreeSet<usize>,
     all_off: AllOff,
-    /// Panels someone put off that were to take over under the lid, and KMS did not let on:
-    /// whether they are off for that someone still is open.
-    passed_over: BTreeSet<usize>,
-    /// Off until the next input.
-    idle: BTreeSet<usize>,
-    /// Off until the machine is awake.
-    asleep: BTreeSet<usize>,
+    /// Those that showed the desktop, on or off, as all were put off at once.
+    showed: BTreeSet<usize>,
+    /// Whether these are off for someone is open: panels that were put off, were to take over under
+    /// the lid, and KMS did not let on; monitors that went as they were off; and all others there
+    /// were as one came or was disabled after all were put off at once.
+    maybe_off: BTreeSet<usize>,
+    /// Until the next input.
+    idle: Rest,
+    /// Until the machine is awake.
+    asleep: Rest,
     /// KMS would light these again by now, but nothing has happened to try it.
     mended: BTreeSet<usize>,
 }
@@ -79,9 +84,9 @@ impl Asked {
                 let mut others = could_show;
                 others.retain(|other| !self.off.contains(other));
                 let stays_off = |other: &usize| {
-                    let stays_off = before.monitors[*other].stays_off;
-                    let is_open = self.mended.contains(other) || self.passed_over.contains(other);
-                    (stays_off || is_open) && !before.is_lit(*other)
+                    let is_open = self.mended.contains(other) || self.maybe_off.contains(other);
+                    let is_open = is_open || !after.is_lit(*other);
+                    (before.monitors[*other].stays_off || is_open) && !before.is_lit(*other)
                 };
                 self.all_off = if covered.is_some() {
                     AllOff::No
@@ -96,17 +101,35 @@ impl Asked {
                 };
                 let is_refused = |other: &usize| stays_off(other) || !before.is_driven(*other);
                 let is_last = others.iter().all(is_refused);
-                self.passed_over.remove(&nth);
+                self.maybe_off.remove(&nth);
                 let panel = covered.filter(|panel| is_last && self.off.remove(panel));
-                // It is lit as the sleep ends at the latest.
-                self.passed_over
-                    .extend(panel.filter(|panel| !self.asleep.contains(panel)));
+                self.maybe_off.extend(panel);
+            }
+            Event::Client(nth, Power::Off) => {
+                self.off.insert(nth);
+                let has_an_output = |other: &&usize| before.has_an_output(**other);
+                let mut others = driven.iter().filter(has_an_output);
+                let is_off = |other: &usize| {
+                    self.off.contains(other) || before.monitors[*other].was_refused.get()
+                };
+                let may_be_off = |other: &usize| is_off(other) || self.maybe_off.contains(other);
+                if others.clone().all(is_off) {
+                    self.put_all_off(before);
+                } else if self.all_off != AllOff::AtOnce {
+                    self.all_off = if others.all(may_be_off) {
+                        AllOff::ButOneThatStaysOff
+                    } else {
+                        AllOff::No
+                    };
+                }
             }
             Event::All(Power::Off) if !driven.is_empty() => {
-                // Nobody asks a mirror anything.
-                let asked = driven.iter().filter(|&&nth| !follows_another(before, nth));
+                // Nobody asks a mirror anything, but it is one of all that are off already.
+                let were_off = self.all_off == AllOff::AtOnce;
+                let is_asked = |nth: &&usize| were_off || !follows_another(before, **nth);
+                let asked = driven.iter().filter(is_asked);
                 self.off.extend(asked);
-                self.all_off = AllOff::AtOnce;
+                self.put_all_off(before);
             }
             Event::Named(nth, Power::On) => {
                 if self.all_off == AllOff::AtOnce {
@@ -114,48 +137,127 @@ impl Asked {
                 }
                 self.on(&[nth], before);
             }
-            Event::All(Power::On) if !driven.is_empty() => self.on(&driven, before),
-            Event::All(_) => {}
-            Event::Idle => self.idle.extend(driven),
+            Event::Client(nth, Power::On) => {
+                if self.all_off == AllOff::AtOnce {
+                    self.off.extend(&driven);
+                }
+                self.asleep = None;
+                self.on(&[nth], before);
+            }
+            Event::All(Power::On) => {
+                let is_asked = |&nth: &usize| before.is_wanted(nth) || before.is_driven(nth);
+                self.on(&places.clone().filter(is_asked).collect::<Vec<_>>(), before);
+            }
+            Event::All(_) | Event::Later | Event::NoLid | Event::Covers(_) => {}
+            Event::Idle => self.idle = Some(BTreeSet::new()),
             Event::Input => {
-                self.idle.clear();
-                self.asleep.clear();
+                (self.idle, self.asleep) = (None, None);
                 self.mended.clear();
             }
-            Event::Sleep => {
-                let lit = places.clone().filter(|&nth| before.is_lit(nth));
-                self.asleep.extend(lit);
+            Event::Sleep => self.asleep = Some(BTreeSet::new()),
+            Event::Woken | Event::RoundTrip => {
+                self.asleep = None;
+                self.mended.clear();
             }
-            Event::Woken | Event::RoundTrip => self.asleep.clear(),
-            Event::Plug(nth) => {
+            Event::Plug(nth) | Event::Enable(nth, true) => {
                 let monitor = &after.monitors[nth];
                 // One that could not be lit as it was put off by its name stays off still.
-                let is_new = !before.knows(nth) && !self.off.contains(&nth);
-                let comes = is_new && after.knows(nth);
+                let was_there = before.knows(nth) && before.monitors[nth].enabled;
+                let comes = !was_there && !self.off.contains(&nth) && after.knows(nth);
                 let can_be_lit = monitor.enabled && monitor.takes != Takes::Nothing;
                 // Under the lid it shows the desktop instead of the panel.
                 let source = monitor.mirrors.map(|source| &after.monitors[source]);
                 let is_panels = source.is_some_and(|source| source.head.identity.is_built_in());
                 let stands_in = is_panels && after.is_lid_closed() && after.covers();
-                if comes && can_be_lit && (stands_in || !follows_another(before, nth)) {
-                    self.all_off = AllOff::No;
+                let follows = follows_another(before, nth) && follows_another(after, nth);
+                if comes && can_be_lit && (stands_in || !follows) {
+                    // It may take KMS a while to light it, and those that are off stay so.
+                    let is_dark = !places.clone().any(|nth| after.is_lit(nth));
+                    if is_dark && self.all_off != AllOff::No {
+                        let was_there = |other: &usize| before.is_wanted(*other) && *other != nth;
+                        if self.all_off == AllOff::AtOnce {
+                            self.maybe_off.extend(places.clone().filter(was_there));
+                            // Nobody saw a panel under the lid go, or come back.
+                            let is_panel = monitor.head.identity.is_built_in();
+                            let is_covered = is_panel && after.is_lid_closed() && after.covers();
+                            let is_dark = is_covered && !after.is_driven(nth);
+                            self.maybe_off.extend(is_dark.then_some(nth));
+                        }
+                        self.all_off = AllOff::ButOneThatStaysOff;
+                    } else {
+                        self.all_off = AllOff::No;
+                    }
                 }
             }
-            Event::Lid { closed: false } if before.covers() => self.all_off = AllOff::No,
-            Event::Lid { .. } | Event::Unplug(_) => {}
+            Event::Enable(nth, false) | Event::Unplug(nth) => {
+                let is_disabled = before.monitors[nth].enabled && !after.monitors[nth].enabled;
+                let is_gone = !before.is_driven(nth) && before.knows(nth) && !after.knows(nth);
+                // It may have been one of those that showed the desktop as all were put off.
+                let may_have = self.off.contains(&nth);
+                if (is_disabled || is_gone) && may_have && self.all_off != AllOff::No {
+                    // One that KMS refused may as well have been off before the others.
+                    let was_refused = before.monitors[nth].was_refused.get();
+                    let showed_it = self.showed.contains(&nth);
+                    let is_open = was_refused || !before.is_driven(nth) || !showed_it;
+                    if self.all_off == AllOff::AtOnce && is_open {
+                        let is_one =
+                            |&nth: &usize| before.knows(nth) && before.monitors[nth].enabled;
+                        self.maybe_off.extend(places.clone().filter(is_one));
+                    }
+                    self.all_off = AllOff::ButOneThatStaysOff;
+                }
+            }
+            Event::Lid { closed: false } if is_opened(event, before) => {
+                self.all_off = AllOff::No;
+                if before.hides_a_panel() {
+                    (self.idle, self.asleep) = (None, None);
+                    self.mended.clear();
+                }
+            }
+            Event::Lid { .. } => {}
             Event::StaysOff(nth, true) => drop(self.mended.remove(&nth)),
             Event::StaysOff(nth, false) => drop(self.mended.insert(nth)),
             Event::StaysOn(..) => {}
         }
-        // One that is driven and off is not known to be gone before it is lit.
-        self.off
-            .retain(|&nth| !before.is_driven(nth) || after.knows(nth));
-        // One that was off is known to be gone once it was lit.
-        if places
-            .clone()
-            .any(|nth| before.is_powered_off(nth) && !after.knows(nth))
-        {
+        // One that could not be lit beside the one that was put off is tried again.
+        let was_alone = before
+            .last_resort()
+            .filter(|was| after.last_resort().as_ref() != Some(was));
+        if was_alone.is_some() && self.all_off == AllOff::ByName {
+            self.all_off = AllOff::ButOneThatStaysOff;
+        }
+        // One that is driven and off is not known to be gone before it is lit, or wanted no more.
+        let is_disabled = |nth| event == Event::Enable(nth, false) && !after.monitors[nth].enabled;
+        let is_gone = |&nth: &usize| before.is_driven(nth) && !after.knows(nth);
+        let gone = self.off.iter().copied().filter(is_gone);
+        // It may be off still once it is back.
+        self.maybe_off.extend(gone);
+        self.off.retain(|nth| !is_gone(nth) || is_disabled(*nth));
+        // One that was off is known to be gone once it was lit, or KMS refused to have it show
+        // something else.
+        let went =
+            |&nth: &usize| before.is_powered_off(nth) && !after.knows(nth) && !is_disabled(nth);
+        let went: Vec<usize> = places.clone().filter(went).collect();
+        if went.iter().any(|&nth| !after.is_lost(nth)) {
             self.all_off = AllOff::No;
+        } else if !went.is_empty() && self.all_off != AllOff::No {
+            let is_one = |&nth: &usize| after.knows(nth) && after.monitors[nth].enabled;
+            self.maybe_off.extend(places.clone().filter(is_one));
+            self.all_off = AllOff::ButOneThatStaysOff;
+        }
+        // The panel may have been let on before another one was lit: as the lid opened over the
+        // dark, or under it for a monitor that KMS refused until it lit that.
+        let is_lit_again = |nth: usize| before.monitors[nth].was_refused.get() && after.is_lit(nth);
+        let was_let_on = if after.is_lid_closed() && after.covers() {
+            places.clone().any(is_lit_again)
+        } else {
+            is_opened(event, before) && !places.clone().any(|nth| before.is_lit(nth))
+        };
+        if was_let_on {
+            let is_panel = |&nth: &usize| after.monitors[nth].head.identity.is_built_in();
+            let panels = places.clone().filter(is_panel);
+            let let_on: Vec<_> = panels.filter(|nth| self.off.remove(nth)).collect();
+            self.maybe_off.extend(let_on);
         }
         // KMS did not put it off.
         let stayed = |nth: &usize| after.monitors[*nth].stays_on && after.is_lit(*nth);
@@ -165,29 +267,42 @@ impl Asked {
         }
     }
 
-    /// Forgets what was asked of monitors of `desk` that are lit now, or went. One that was off for
-    /// the idleness and comes back before that ends is off still.
+    /// Forgets what was asked of monitors of `desk` that are lit now, or went.
     fn settle(&mut self, desk: &FakeDesk) {
         let places = 0..desk.monitors.len();
         for nth in places.filter(|&nth| desk.is_lit(nth) || !desk.knows(nth)) {
             self.mended.remove(&nth);
-            self.passed_over.remove(&nth);
             if desk.is_lit(nth) {
-                self.idle.remove(&nth);
-                self.asleep.remove(&nth);
+                self.maybe_off.remove(&nth);
                 self.all_off = AllOff::No;
             }
+        }
+        if self.all_off != AllOff::AtOnce {
+            self.showed.clear();
+        }
+        for let_on in [&mut self.idle, &mut self.asleep].into_iter().flatten() {
+            let_on.retain(|&nth| desk.knows(nth));
+            let_on.extend((0..desk.monitors.len()).filter(|&nth| desk.is_alight(nth)));
         }
         // A mirror is on with its source, if it can be, though under the lid that may be for its
         // own off.
         let covers = desk.is_lid_closed() && desk.covers();
         let is_with_its_source = |nth: usize| {
             let source = desk.monitors[nth].mirrors;
-            let is_there = desk.knows(nth) && follows_another(desk, nth);
-            is_there && source.is_some_and(|source| desk.is_lit(source))
+            let is_mirror = desk.is_driven(nth) && follows_another(desk, nth);
+            is_mirror && source.is_some_and(|source| desk.is_lit(source))
         };
         self.off
             .retain(|&nth| !(desk.is_lit(nth) || is_with_its_source(nth) && !covers));
+    }
+
+    /// Someone puts all of `desk` off, or asks for that again.
+    fn put_all_off(&mut self, desk: &FakeDesk) {
+        if self.all_off != AllOff::AtOnce {
+            let shows_it = |&nth: &usize| desk.is_driven(nth) && !follows_another(desk, nth);
+            self.showed = (0..desk.monitors.len()).filter(shows_it).collect();
+        }
+        self.all_off = AllOff::AtOnce;
     }
 
     /// Someone asks `monitors` of `desk` on, and with them those that mirror one.
@@ -195,63 +310,100 @@ impl Asked {
         self.all_off = AllOff::No;
         let is_asked = |nth: &usize| {
             let source = desk.monitors[*nth].mirrors;
-            let source = source.filter(|_| desk.knows(*nth) && follows_another(desk, *nth));
+            let source = source.filter(|_| desk.is_driven(*nth) && follows_another(desk, *nth));
             monitors.contains(nth) || source.is_some_and(|source| monitors.contains(&source))
         };
         for nth in (0..desk.monitors.len()).filter(is_asked) {
-            let of_monitors = [
-                &mut self.off,
-                &mut self.passed_over,
-                &mut self.idle,
-                &mut self.asleep,
-            ];
-            for asked in of_monitors {
-                asked.remove(&nth);
+            self.off.remove(&nth);
+            self.maybe_off.remove(&nth);
+            self.mended.remove(&nth);
+            for let_on in [&mut self.idle, &mut self.asleep].into_iter().flatten() {
+                let_on.insert(nth);
             }
         }
     }
 
     /// Whether the rule holds at `desk` after `event` at what was `before`; what is wrong if not.
     fn check(&self, event: Event, before: &FakeDesk, desk: &FakeDesk) -> Result<(), &'static str> {
-        let places = || 0..desk.monitors.len();
-        let mut lit = places().filter(|&nth| desk.is_lit(nth)).peekable();
-        let is_lit = lit.peek().is_some();
-        let stays_off = |nth: &usize| match self.all_off {
-            AllOff::No => false,
-            AllOff::ButOneThatStaysOff | AllOff::ByName => self.off.contains(nth),
-            AllOff::AtOnce => true,
-        };
-        if self.all_off != AllOff::ButOneThatStaysOff && lit.any(|nth| stays_off(&nth)) {
-            return Err("lit though it was put off with all the others");
-        }
+        self.check_the_dark(desk)?;
         if !desk.wants_what_is_wished() {
             return Err("something else is wished than is wanted of the heads");
         }
-        if is_lit {
+        self.check_the_light(event, before, desk)
+    }
+
+    /// Whether the monitor of `desk` is to stay off with all others: a mirror goes with the one it
+    /// shows, and stands in for a panel under the lid.
+    fn stays_off(&self, nth: usize, desk: &FakeDesk) -> bool {
+        let covers = desk.is_lid_closed() && desk.covers();
+        let source = desk.monitors[nth].mirrors.filter(|&source| {
+            let monitor = &desk.monitors[source];
+            let is_covered = covers && monitor.head.identity.is_built_in();
+            monitor.enabled && desk.knows(source) && !is_covered
+        });
+        let is_off = |nth| self.off.contains(&nth);
+        match self.all_off {
+            AllOff::No => false,
+            AllOff::ButOneThatStaysOff | AllOff::ByName => {
+                is_off(nth) || source.is_some_and(is_off)
+            }
+            AllOff::AtOnce => true,
+        }
+    }
+
+    /// Whether no monitor is on that is not to be.
+    fn check_the_dark(&self, desk: &FakeDesk) -> Result<(), &'static str> {
+        let mut lit = (0..desk.monitors.len()).filter(|&nth| desk.is_lit(nth));
+        if self.all_off != AllOff::ButOneThatStaysOff && lit.any(|nth| self.stays_off(nth, desk)) {
+            return Err("lit though it was put off with all the others");
+        }
+        Ok(())
+    }
+
+    /// Whether a monitor shows the desktop, or will before long, if one is to.
+    fn check_the_light(
+        &self,
+        event: Event,
+        before: &FakeDesk,
+        desk: &FakeDesk,
+    ) -> Result<(), &'static str> {
+        let places = || 0..desk.monitors.len();
+        if places().any(|nth| desk.is_lit(nth)) || desk.will_ask_again() {
             return Ok(());
         }
         // One that is lit as the lid opens may turn out to be gone: the next input lights another.
         let is_found_gone = |nth| before.knows(nth) && !desk.knows(nth);
-        let lights_at_once = desk.covers() && !places().any(is_found_gone);
-        let opened = event == Event::Lid { closed: false } && lights_at_once;
-        let ends_by_itself = |nth: usize| {
-            let idle = self.idle.contains(&nth) && !opened;
-            let waits = idle || self.asleep.contains(&nth);
-            waits && !self.off.contains(&nth) && desk.is_driven(nth)
+        let opened = is_opened(event, before) && !places().any(is_found_gone);
+        let rests = self.idle.is_some() || self.asleep.is_some();
+        // What ends a last resort has all tried as they are wanted: those rest.
+        let is_light_asked = match event {
+            Event::Named(nth, Power::On) | Event::Client(nth, Power::On) => {
+                let was_alone = before.last_resort().is_some();
+                let takes_it = desk.knows(nth) && !desk.monitors[nth].stays_off;
+                before.is_driven(nth) && takes_it && !was_alone
+            }
+            _ => opened && self.asleep.is_none(),
         };
+        if rests && !is_light_asked {
+            return Ok(());
+        }
         let can_light = |nth: usize| {
             let monitor = &desk.monitors[nth];
             let takes = monitor.takes != Takes::Nothing && !monitor.stays_off;
             let there = monitor.plugged && monitor.enabled && desk.knows(nth);
-            let is_tried = !self.mended.contains(&nth) && !self.asleep.contains(&nth);
-            let may = !stays_off(&nth) && !self.passed_over.contains(&nth);
-            takes && there && is_tried && may && !follows_another(desk, nth)
+            let may = !self.stays_off(nth, desk) && !self.maybe_off.contains(&nth);
+            takes && there && !self.mended.contains(&nth) && may && !follows_another(desk, nth)
         };
-        if places().any(ends_by_itself) || !places().any(can_light) {
-            return Ok(());
+        if places().any(can_light) {
+            return Err("dark though one can be lit");
         }
-        Err("dark though one can be lit")
+        Ok(())
     }
+}
+
+/// Whether the lid is opened over what it covered at the desk that was `before`.
+fn is_opened(event: Event, before: &FakeDesk) -> bool {
+    event == Event::Lid { closed: false } && before.covers() && before.is_lid_closed()
 }
 
 /// Whether the monitor mirrors another one, and is on and off with it: one that is driven, and that
@@ -261,49 +413,40 @@ fn follows_another(desk: &FakeDesk, nth: usize) -> bool {
     source.is_some_and(|source| desk.is_driven(source) && !desk.monitors[source].was_refused.get())
 }
 
-/// A mouse moves a thousand times a second, and each look may have KMS refuse the heads again.
-#[test]
-fn inputs_look_again_once_a_second() {
-    let at = |millis: u64| MonoTime::from_since_origin(Duration::from_millis(1_000_000 + millis));
-    let mut light = LidAndLight::default();
-    let mut looks = |millis, by_input| {
-        light.followed = Some(Followed {
-            desired: DesiredOutputs::default(),
-            shown: DesiredOutputs::default(),
-            kept_off: KeptOff::default(),
-        });
-        if by_input {
-            light.look_again_at_input(at(millis));
-        } else {
-            light.look_again();
-        }
-        light.followed.is_none()
-    };
-    assert!(looks(0, true));
-    assert!(!looks(999, true));
-    assert!(looks(999, false), "whatever else may let KMS light a head");
-    assert!(looks(1_000, true));
-    assert!(!looks(1_500, true));
+fn at(millis: u64) -> MonoTime {
+    MonoTime::from_since_origin(Duration::from_millis(1_000_000 + millis))
+}
 
-    // The desktop is there again: should it go once more, the next input counts.
-    let lid = Lid {
-        closed: false,
-        open: true,
-        covers: false,
-    };
-    light.follow(&mut desk(None, &[ANY], false), lid);
-    assert!(light.followed.is_some());
-    light.look_again_at_input(at(1_600));
-    assert!(light.followed.is_none());
+/// Inputs come by the thousand: the heads KMS refused are asked once a second, and what was asked
+/// before that is owed.
+#[test]
+fn refused_heads_are_asked_again_a_second_later() {
+    let mut retry = Retry::default();
+    assert!(retry.may_ask(at(0)));
+    assert_eq!(retry.deadline(), None);
+
+    retry.refused(at(0));
+    assert_eq!(retry.deadline(), None, "nobody asked for it");
+    retry.is_owed = true;
+    assert_eq!(retry.deadline(), Some(at(1_000)));
+    assert!(!retry.may_ask(at(999)) && retry.may_ask(at(1_000)));
+
+    retry.anew();
+    assert!(
+        retry.may_ask(at(1)),
+        "whatever else may let KMS light a head"
+    );
+    assert_eq!(retry.deadline(), None);
 }
 
 /// A monitor and whether it is enabled, and plugged in at first.
 type Kind = (Takes, bool, bool);
 
 const ANY: Kind = (Takes::Any, true, true);
-const KINDS: [Kind; 4] = [
+const KINDS: [Kind; 5] = [
     ANY,
     (Takes::Preferred, true, true),
+    (Takes::Slow, true, true),
     (Takes::Nothing, true, true),
     (Takes::Any, false, true),
 ];
@@ -311,6 +454,9 @@ const KINDS: [Kind; 4] = [
 fn unplugged((takes, enabled, _): Kind) -> Kind {
     (takes, enabled, false)
 }
+
+/// As many as there are monitors.
+const CRTCS: usize = 3;
 
 /// The monitors of a desk: the `panel` of a laptop, if it is one, and the `others`.
 fn monitors(panel: Option<Kind>, others: &[Kind]) -> Vec<Monitor> {
@@ -329,13 +475,13 @@ fn monitors(panel: Option<Kind>, others: &[Kind]) -> Vec<Monitor> {
 /// A desk with the `panel` of a laptop, if it is one, which goes off with the lid if that
 /// `covers`, and the `others`.
 fn desk(panel: Option<Kind>, others: &[Kind], covers: bool) -> FakeDesk {
-    FakeDesk::new(monitors(panel, others), covers)
+    FakeDesk::new(monitors(panel, others), CRTCS, covers)
 }
 
 /// The desk of `monitors`, of which `mirror` mirrors `source`.
 fn mirrored(mut monitors: Vec<Monitor>, [mirror, source]: [usize; 2], covers: bool) -> FakeDesk {
     monitors[mirror].mirrors = Some(source);
-    FakeDesk::new(monitors, covers)
+    FakeDesk::new(monitors, CRTCS, covers)
 }
 
 fn setup(desk: &FakeDesk) -> String {
@@ -421,11 +567,15 @@ fn explore_all(desks: Vec<FakeDesk>) {
         sleeps: false,
         may_stay_off: &[],
         may_stay_on: &[],
+        clients: false,
+        reloads: false,
     };
     let all = Happens {
         sleeps: true,
         may_stay_off: &[0, 1],
         may_stay_on: &[0, 1],
+        clients: true,
+        reloads: true,
         ..idles
     };
     let sleeps = Happens {
@@ -447,9 +597,8 @@ fn explore_all(desks: Vec<FakeDesk>) {
     }
 }
 
-/// Each test is to take less than a minute unoptimized. The rule held in every state there is, too
-/// (`usize::MAX`), with 4 together and on 100000 walks, which takes minutes: run it so when the rule
-/// changes.
+/// Each test is to take less than a minute unoptimized. The rule held in orders of 8, too, and on
+/// 100000 walks, which takes minutes: run it so when the rule changes.
 const LONGEST: usize = 6;
 const TOGETHER: usize = 3;
 
@@ -477,7 +626,7 @@ fn one_of_two_monitors_shows_the_desktop_in_every_order() {
 /// Laptops with one monitor, which `mirror` each other as it says.
 fn mirroring_laptops(mirror: [usize; 2], covers: &[bool]) -> Vec<FakeDesk> {
     let mut desks = Vec::new();
-    for panel in [ANY, KINDS[2]] {
+    for panel in [ANY, KINDS[3]] {
         for (other, covers) in KINDS
             .iter()
             .flat_map(|other| covers.iter().map(move |c| (other, c)))
@@ -516,6 +665,8 @@ fn a_laptop_with_two_monitors_shows_the_desktop_on_long_walks() {
         sleeps: true,
         may_stay_off: &[0, 1, 2],
         may_stay_on: &[0, 1, 2],
+        clients: true,
+        reloads: true,
     };
     let mut random = Random::new();
     for walk in 0..WALKS {
@@ -525,7 +676,7 @@ fn a_laptop_with_two_monitors_shows_the_desktop_on_long_walks() {
         if let Some([mirror, source]) = random.one_of(&MIRRORS) {
             monitors[mirror].mirrors = Some(source);
         }
-        let start = FakeDesk::new(monitors, walk % 4 != 0);
+        let start = FakeDesk::new(monitors, 1 + walk % CRTCS, walk % 4 != 0);
         let (mut at, mut asked, mut path) = (start.clone(), Asked::default(), Vec::new());
         for _ in 0..40 {
             let events = happens.next(&at);

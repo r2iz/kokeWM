@@ -6,6 +6,7 @@
 //! wanted.
 
 mod colors;
+mod dark;
 mod walk;
 
 use std::cell::Cell;
@@ -132,16 +133,19 @@ impl Session {
             Ok(chain)
         });
         let mut s = Self::from_parts(&cfg, parts, journal, validation);
+        s.add_lid();
+        s.until_no_flip_pending("the first frames are flipped");
+        s
+    }
+
+    fn add_lid(&mut self) {
         let lid = DeviceInfo {
             lid: true,
             ..DeviceInfo::new(LID, "Lid Switch")
         };
-        s.app
-            .input
-            .devices
-            .added(&lid, &InputConfig::default(), &mut NoSettings);
-        s.until_no_flip_pending("the first frames are flipped");
-        s
+        let settings = InputConfig::default();
+        let devices = &mut self.app.input.devices;
+        devices.added(&lid, &settings, &mut NoSettings);
     }
 
     fn turn_lid(&mut self, closed: bool) {
@@ -675,6 +679,28 @@ fn a_panel_put_off_before_is_on_as_the_last_head_left_under_the_lid() {
     assert_eq!(s.heads_on(), [MONITOR]);
     s.unplug(MONITOR);
     s.until_app("the panel is on", |s| s.heads_on() == [PANEL]);
+}
+
+/// Nothing but the panel under the lid shows the desktop. It is put off with all outputs, and has
+/// its output still, by which a client lets it on again.
+#[test]
+fn the_last_panel_under_the_lid_is_put_off_and_on_again() {
+    let _slot = GpuSlot::acquire();
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut s = Session::start_laptop(&dir, "panel_off_when_lid_closed = true");
+    s.unplugged(MONITOR);
+    s.turn_lid(true);
+    assert_eq!(s.heads_on(), [PANEL]);
+
+    s.power(None, false);
+    assert_eq!(s.heads_on(), [], "kokectl output all power off");
+    s.power(None, true);
+    assert_eq!(s.heads_on(), [PANEL]);
+
+    s.clients_ask(&[PANEL], PowerAsk::ExternalOff);
+    assert_eq!(s.heads_on(), [], "a client's");
+    s.clients_ask(&[PANEL], PowerAsk::ExplicitOn);
+    assert_eq!(s.heads_on(), [PANEL]);
 }
 
 /// The panel is off by name as the monitor that shows the desktop goes, and the other one there

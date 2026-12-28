@@ -20,6 +20,15 @@ pub(crate) struct PowerHold {
     refused: bool,
 }
 
+/// What the session itself has every monitor off for as long as it lasts.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Resting {
+    /// The DPMS timeout passed, and the user was not active since.
+    pub(crate) idle: bool,
+    /// The machine goes to sleep, sleeps, or is not known to be awake.
+    pub(crate) asleep: bool,
+}
+
 /// Who asks a monitor's power, and which way.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PowerAsk {
@@ -116,6 +125,15 @@ enum Reason {
 }
 
 impl PowerHold {
+    /// A hold for `resting` alone.
+    pub(crate) fn resting(resting: Resting) -> Self {
+        Self {
+            idle: resting.idle,
+            sleep: resting.asleep,
+            ..Self::default()
+        }
+    }
+
     /// This hold after `ask`: an off adds its reason, an on takes away the reasons it may.
     #[must_use]
     pub(crate) fn asked(self, ask: PowerAsk) -> Self {

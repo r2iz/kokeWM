@@ -12,10 +12,9 @@
 use super::TtyApp;
 use super::changes::DrivenColors;
 use super::vrr::VrrAsks;
-use crate::app::always_lit::{Desk, Lid, panels_are_to_change};
+use crate::app::always_lit::{Desk, Lid, Retry};
 use crate::app::output_change::OutputChangeError;
-use crate::app::output_config::Step;
-use crate::app::power::{PowerAnswer, PowerAsk};
+use crate::app::power::PowerAsk;
 use crate::app::profiles::OutputWishes;
 use crate::backend::tty::color::ConnectorColors;
 use crate::backend::tty::kms::KmsSession;
@@ -38,11 +37,19 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             open: self.input.is_lid_open(),
             covers: (self.runtime.state().config().outputs).panel_off_when_lid_closed,
         };
+        let now = self.runtime.now();
         let mut light = std::mem::take(&mut self.light);
-        if light.follow(self, lid) {
+        if light.follow(self, lid, now) {
             self.runtime.state_mut().user_activity();
         }
         self.light = light;
+        let deadline = self.retry.deadline();
+        self.arm(|app| &mut app.light_timer, deadline);
+    }
+
+    /// The heads KMS refused are due: the iteration asks them again ([`Self::follow_lid`]).
+    pub(super) fn on_light_timer(&mut self) {
+        self.light_timer.fired();
     }
 
     /// TESTs what `wishes` ask of the panels the lid covers that `driven` does not ask yet, as
@@ -101,51 +108,44 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         &self.shown
     }
 
-    fn configure_what_is_wanted_now(&mut self, they_may_be_on: bool) -> bool {
-        let heads = self.configured.heads();
-        let unlit = (self.wishes).unlit(heads, &self.desired, &self.shown);
-        let unlit_changed = self.wishes.cannot_light(unlit);
+    fn retry(&mut self) -> &mut Retry {
+        &mut self.retry
+    }
+
+    fn wanted_now(&mut self) -> DesiredOutputs {
         for panel in self.wishes.covered(self.configured.heads()) {
             if let Some(identity) = self.identity_of(panel) {
                 self.wishes.forget_auto_hdr(&identity);
             }
         }
-        let wanted = self.wanted(&self.wishes, &self.shown);
-        let heads = self.configured.heads();
-        if panels_are_to_change(heads, &wanted, &self.desired, &self.shown) {
-            self.want_connected_heads();
-            return true;
-        }
-        if (unlit_changed || they_may_be_on) && wanted != self.desired {
-            self.want_what_else_is_lit();
-        }
-        unlit_changed
+        self.wanted(&self.wishes, &self.shown)
     }
 
-    fn light_refused(&mut self) {
-        // The retry does so as well.
-        if !self.fd_retry.will_try(&self.desired, &self.shown) {
-            self.configure_wanted(self.desired.clone());
-            self.lay_out_heads();
-        }
+    fn want_connected(&mut self) {
+        self.want_connected_heads();
     }
 
-    fn let_on(&mut self, monitor: &HeadIdentity) {
-        let connector = &monitor.connector;
-        tracing::info!(%connector, "no other output shows the desktop: this one is let on");
-        let refused = match self.power_monitors(&[(monitor.clone(), PowerAsk::AlwaysLit)], true) {
-            Ok(steps) => (steps.iter()).any(|step| matches!(step.step, Step::Power(_))),
-            Err(e) => {
-                tracing::warn!(%connector, %e, "the output cannot be powered on");
-                true
-            }
-        };
-        let mut heads = self.configured.heads().iter();
-        let head: Option<HeadId> = heads.find(|h| h.identity == *monitor).map(|h| h.id);
-        // The next input asks it again.
-        if let Some(head) = head.filter(|_| refused) {
-            let state = self.runtime.state_mut();
-            state.power_answered(head, PowerAnswer::Refused);
+    fn want_what_else_is_lit(&mut self) {
+        Self::want_what_else_is_lit(self);
+    }
+
+    fn want_alone(&mut self, wishes: OutputWishes, lit: HeadId) {
+        let last_lit = self.last_lit.clone();
+        if let Err(e) = self.want_asked(wishes, &[], &[lit]) {
+            tracing::debug!(connector = %self.name_of(lit), %e, "it cannot be lit alone so");
         }
+        self.last_lit = last_lit;
+    }
+
+    fn ask_on(&mut self, asks: &[(HeadIdentity, PowerAsk)]) {
+        for (monitor, ask) in asks {
+            let (connector, reason) = (&monitor.connector, ask.reason());
+            tracing::info!(%connector, reason, "the output is let on");
+        }
+        self.power_and_answer(asks);
+    }
+
+    fn tries_by_itself(&self) -> bool {
+        self.fd_retry.will_try(&self.desired, &self.shown)
     }
 }

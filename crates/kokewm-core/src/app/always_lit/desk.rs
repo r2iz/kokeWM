@@ -7,15 +7,17 @@
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::time::Duration;
 
 use koke_geom::{Framebuffer, Size};
+use koke_time::MonoTime;
 
-use super::{Desk, Lid, LidAndLight, panels_are_to_change};
+use super::{Desk, Lid, LidAndLight, Retry};
 use crate::app::control::{BackendControl, ConfigureMode, ControlError};
 use crate::app::output_config::{ConfigureOutputsError, Step, configure};
-use crate::app::power::PowerAsk;
-use crate::app::profiles::{KeptOff, ModeSpec, OutputSettings, OutputWishes, Sight};
-use crate::app::tty::refused_kept_off;
+use crate::app::power::{PowerAsk, Resting};
+use crate::app::profiles::{KeptOff, ModeSpec, OutputSettings, OutputWishes, Resort, Sight};
+use crate::app::tty::{all_outputs, refused_but_needed, refused_kept_off};
 use crate::output::configure::{
     ConfigureError, DesiredColor, DesiredOutput, DesiredOutputs, Head, HeadId, HeadIdentity,
     KmsStep, Mode, Power, Rules, Shows,
@@ -25,8 +27,10 @@ use crate::output::configure::{
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Takes {
     Any,
-    /// Its preferred mode, not the fast one.
+    /// Its preferred mode only.
     Preferred,
+    /// Neither that nor the fast one, but another it offers.
+    Slow,
     Nothing,
 }
 
@@ -48,7 +52,7 @@ pub(crate) struct Monitor {
 
 impl Monitor {
     /// The one on `connector`, plugged in.
-    pub(crate) fn on(connector: &str, id: HeadId, modes: [Mode; 2], takes: Takes) -> Self {
+    pub(crate) fn on(connector: &str, id: HeadId, modes: [Mode; 3], takes: Takes) -> Self {
         let identity = HeadIdentity {
             make: String::new(),
             model: String::new(),
@@ -77,8 +81,10 @@ impl Monitor {
 
     fn drives(&self, mode: Mode) -> bool {
         match self.takes {
+            _ if !self.plugged => false,
             Takes::Any => true,
-            Takes::Preferred => mode != self.fast(),
+            Takes::Preferred => mode == self.head.modes[0],
+            Takes::Slow => mode == self.head.modes[2],
             Takes::Nothing => false,
         }
     }
@@ -96,6 +102,8 @@ pub(crate) enum Event {
     Named(usize, Power),
     /// `kokectl output all power off|on`.
     All(Power),
+    /// An output-power client asks the monitor's output off or on.
+    Client(usize, Power),
     /// The DPMS timeout.
     Idle,
     Input,
@@ -103,6 +111,14 @@ pub(crate) enum Event {
     Woken,
     /// To another VT and back.
     RoundTrip,
+    /// Time passes: longer than the refused heads are left alone.
+    Later,
+    /// The configuration is read again: the monitor is enabled from now on, or not.
+    Enable(usize, bool),
+    /// So is whether the lid turns the panel off.
+    Covers(bool),
+    /// The switch of the lid goes: it is not known any more where the lid is.
+    NoLid,
     /// KMS refuses from now on to power the monitor on, or no longer.
     StaysOff(usize, bool),
     /// KMS refuses from now on to power the monitor off, or no longer.
@@ -118,16 +134,20 @@ pub(crate) struct FakeDesk {
     desired: DesiredOutputs,
     shown: DesiredOutputs,
     light: LidAndLight,
+    retry: Retry,
     lid: Lid,
-    /// What the next input asks on.
-    wakeable: BTreeSet<HeadId>,
-    /// What the end of the sleep asks on.
-    asleep: BTreeSet<HeadId>,
+    resting: Resting,
+    now: MonoTime,
+    /// How many monitors KMS drives at once.
+    crtcs: usize,
+    /// The monitors found gone by the last event, without having been lit.
+    lost: BTreeSet<HeadId>,
 }
 
 impl FakeDesk {
-    /// The app starts with `monitors`; its panel goes off with the lid if that `covers`.
-    pub(crate) fn new(monitors: Vec<Monitor>, covers: bool) -> Self {
+    /// The app starts with `monitors`, of which KMS drives as many at once as it has `crtcs`; its
+    /// panel goes off with the lid if that `covers`.
+    pub(crate) fn new(monitors: Vec<Monitor>, crtcs: usize, covers: bool) -> Self {
         let mut wishes = OutputWishes::default();
         for monitor in &monitors {
             let settings = OutputSettings {
@@ -152,13 +172,16 @@ impl FakeDesk {
             desired: DesiredOutputs::default(),
             shown: DesiredOutputs::default(),
             light: LidAndLight::default(),
+            retry: Retry::default(),
             lid: Lid {
                 closed: false,
                 open: true,
                 covers,
             },
-            wakeable: BTreeSet::new(),
-            asleep: BTreeSet::new(),
+            resting: Resting::default(),
+            now: MonoTime::from_since_origin(Duration::from_secs(1_000)),
+            crtcs,
+            lost: BTreeSet::new(),
         };
         desk.want_connected();
         desk.settle();
@@ -168,6 +191,37 @@ impl FakeDesk {
     /// Whether the monitor shows the desktop.
     pub(crate) fn is_lit(&self, nth: usize) -> bool {
         self.knows(nth) && self.is_on(self.monitors[nth].head.id)
+    }
+
+    /// Whether the monitor is on, whatever it shows.
+    pub(crate) fn is_alight(&self, nth: usize) -> bool {
+        self.is_driven(nth) && !self.is_powered_off(nth)
+    }
+
+    /// The monitor that is lit alone, if that is the last resort.
+    pub(crate) fn last_resort(&self) -> Option<Resort> {
+        self.wishes.clone().forget_resort()
+    }
+
+    /// Whether the session is idle, and asleep.
+    pub(crate) fn resting(&self) -> Resting {
+        self.resting
+    }
+
+    /// Whether the lid has a panel off that is on otherwise.
+    pub(crate) fn hides_a_panel(&self) -> bool {
+        !self.wishes.covered(&self.connected).is_empty()
+    }
+
+    /// Whether the app wants the monitor driven, but for a last resort.
+    pub(crate) fn is_wanted(&self, nth: usize) -> bool {
+        let id = self.monitors[nth].head.id;
+        self.knows(nth) && self.wanted_of_all().enabled(id).is_some()
+    }
+
+    /// What is wanted but for a last resort.
+    fn wanted_of_all(&self) -> DesiredOutputs {
+        self.wishes.without_resort().desired(&self.connected)
     }
 
     /// Whether the monitor is driven, on or off.
@@ -192,15 +246,33 @@ impl FakeDesk {
         shown.is_none_or(|output| !matches!(output.shows, Shows::Mirror(_)))
     }
 
+    /// Whether an output-power client may ask something of the monitor: it has an output.
+    pub(crate) fn has_an_output(&self, nth: usize) -> bool {
+        let id = self.monitors[nth].head.id;
+        self.outputs().iter().any(|head| head.id == id)
+    }
+
+    /// Whether the heads KMS refused are asked again before long, whatever happens.
+    pub(crate) fn will_ask_again(&self) -> bool {
+        self.retry.deadline().is_some()
+    }
+
     /// Whether what the app has the heads do is what the wishes ask by now.
     pub(crate) fn wants_what_is_wished(&self) -> bool {
-        self.wishes.desired(&self.connected) == self.desired
+        let wished = self.wishes.desired(&self.connected);
+        let mut heads = self.connected.iter().map(|head| head.id);
+        heads.all(|head| wished.enabled(head) == self.desired.enabled(head))
     }
 
     /// Whether the app took the monitor in.
     pub(crate) fn knows(&self, nth: usize) -> bool {
         let id = self.monitors[nth].head.id;
         self.connected.iter().any(|head| head.id == id)
+    }
+
+    /// Whether the last event had the monitor found gone, without it having been lit.
+    pub(crate) fn is_lost(&self, nth: usize) -> bool {
+        self.lost.contains(&self.monitors[nth].head.id)
     }
 
     pub(crate) fn is_lid_closed(&self) -> bool {
@@ -239,12 +311,17 @@ impl FakeDesk {
                 output.hash(&mut hasher);
             }
         }
-        (self.lid.closed, self.light.closed, self.light.hid_panels).hash(&mut hasher);
-        (self.wishes.kept_off(), &self.wakeable, &self.asleep).hash(&mut hasher);
+        (self.lid.closed, self.lid.open, self.lid.covers).hash(&mut hasher);
+        self.light.closed.hash(&mut hasher);
+        (self.wishes.kept_off(), self.resting).hash(&mut hasher);
+        let was_refused = self.retry.refused_at.is_some();
+        (was_refused, self.retry.may_ask(self.now)).hash(&mut hasher);
+        (self.retry.is_owed, &self.retry.tried).hash(&mut hasher);
         hasher.finish()
     }
 
     pub(crate) fn happens(&mut self, event: Event) {
+        self.lost.clear();
         match event {
             Event::Lid { closed } => {
                 self.lid.closed = closed;
@@ -252,50 +329,76 @@ impl FakeDesk {
             }
             Event::Plug(nth) => self.monitors[nth].plugged = true,
             Event::Unplug(nth) => self.monitors[nth].plugged = false,
+            Event::NoLid => (self.lid.closed, self.lid.open) = (false, false),
+            Event::Covers(covers) => self.lid.covers = covers,
             Event::Named(nth, power) => {
                 let monitor = self.monitors[nth].head.identity.clone();
-                self.ask_power(vec![monitor], &explicit(power), false);
+                self.power_outputs(vec![monitor], power, false);
             }
             Event::All(power) => {
-                let outputs = self.outputs().into_iter().map(|head| head.identity);
-                self.ask_power(outputs.collect(), &explicit(power), true);
+                let wanted = self.wanted_of_all();
+                let all = [&self.shown, &wanted];
+                let all = all_outputs(&self.connected, all, power);
+                self.power_outputs(all, power, true);
+            }
+            Event::Client(nth, power) => {
+                if power == Power::On {
+                    self.resting.asleep = false;
+                }
+                let monitor = self.monitors[nth].head.identity.clone();
+                self.session_asks(
+                    vec![(monitor, PowerAsk::explicit(power))],
+                    power == Power::On,
+                );
             }
             Event::Idle => {
-                let outputs = self.outputs();
-                self.wakeable.extend(outputs.iter().map(|head| head.id));
-                let outputs = outputs.into_iter().map(|head| head.identity);
-                self.state_asks(outputs.collect(), &[PowerAsk::IdleOff]);
+                self.resting.idle = true;
+                self.session_asks(self.outputs_asked(PowerAsk::IdleOff), false);
             }
             Event::Input => {
-                self.sleep_ends();
-                self.wake();
+                self.resting = Resting::default();
+                self.session_asks(Vec::new(), true);
             }
             Event::Sleep => {
-                let is_on = |head: &Head| {
-                    let shown = self.shown.get(head.id);
-                    shown.is_some_and(|output| output.power == Power::On)
-                };
-                let on: Vec<Head> = self.outputs().into_iter().filter(is_on).collect();
-                self.asleep.extend(on.iter().map(|head| head.id));
-                let on = on.into_iter().map(|head| head.identity);
-                self.state_asks(on.collect(), &[PowerAsk::SleepOff]);
+                self.resting.asleep = true;
+                let mut asks = self.outputs_asked(PowerAsk::SleepOff);
+                asks.retain(|(monitor, _)| {
+                    let mut heads = self.connected.iter();
+                    heads.any(|head| head.identity == *monitor && self.is_on(head.id))
+                });
+                self.session_asks(asks, false);
             }
-            Event::Woken => self.sleep_ends(),
+            Event::Woken => {
+                self.resting.asleep = false;
+                self.session_asks(Vec::new(), true);
+            }
             Event::RoundTrip => {
-                // `TtyApp::reapply_desired`.
+                // `TtyApp::resumed`.
+                self.retry.anew();
                 if self.shown != self.desired {
                     let _ = self.configure(&self.desired.clone());
                 }
-                self.light.look_again();
-                self.sleep_ends();
+                self.resting.asleep = false;
+                self.session_asks(Vec::new(), true);
+            }
+            Event::Later => self.retry.wait(),
+            Event::Enable(nth, enabled) => {
+                let settings = OutputSettings {
+                    enabled: Some(enabled),
+                    ..OutputSettings::default()
+                };
+                let monitor = &self.monitors[nth].head.identity;
+                if self.want_changed(self.wishes.changed(monitor, settings)) {
+                    self.monitors[nth].enabled = enabled;
+                }
             }
             Event::StaysOff(nth, stays_off) => self.monitors[nth].stays_off = stays_off,
             Event::StaysOn(nth, stays_on) => self.monitors[nth].stays_on = stays_on,
         }
         self.settle();
         for (nth, monitor) in self.monitors.iter().enumerate() {
-            // A modeset may light it too.
-            if self.is_driven(nth) && !self.is_powered_off(nth) {
+            // A modeset may light it too, and one that comes back is another one.
+            if self.is_driven(nth) && !self.is_powered_off(nth) || !self.knows(nth) {
                 monitor.was_refused.set(false);
             }
         }
@@ -311,40 +414,10 @@ impl FakeDesk {
         heads.filter(laid_out).cloned().collect()
     }
 
-    fn wake(&mut self) {
-        let woken = std::mem::take(&mut self.wakeable);
-        if woken.is_empty() {
-            return;
-        }
-        let asked = self
-            .connected
-            .iter()
-            .filter(|head| woken.contains(&head.id));
-        let asked = asked.map(|head| head.identity.clone()).collect();
-        self.state_asks(asked, &[PowerAsk::Wake]);
-    }
-
-    fn sleep_ends(&mut self) {
-        if std::mem::take(&mut self.asleep).is_empty() {
-            return;
-        }
-        self.state_asks(Vec::new(), &[PowerAsk::Resume]);
-    }
-
-    /// `TtyApp::carry_out_power`: the state asks, and asks on again later what was refused.
-    fn state_asks(&mut self, asked: Vec<HeadIdentity>, asks: &[PowerAsk]) {
-        let way_back = asks.iter().find(|ask| ask.is_way_back());
-        let waiting = way_back
-            .into_iter()
-            .flat_map(|ask| self.wishes.waiting_for(*ask));
-        let mut monitors: BTreeSet<_> = waiting.cloned().collect();
-        monitors.extend(asked);
-        let mut off = self.ask_power(monitors.into_iter().collect(), asks, true);
-        off.retain(|&head| !self.is_on(head));
-        if asks.contains(&PowerAsk::Resume) {
-            self.asleep.extend(&off);
-        }
-        self.wakeable.extend(off);
+    /// `ask` of each of them.
+    fn outputs_asked(&self, ask: PowerAsk) -> Vec<(HeadIdentity, PowerAsk)> {
+        let outputs = self.outputs().into_iter();
+        outputs.map(|head| (head.identity, ask)).collect()
     }
 
     fn is_on(&self, head: HeadId) -> bool {
@@ -352,38 +425,56 @@ impl FakeDesk {
         shown.is_some_and(|output| output.is_laid_out() && output.power == Power::On)
     }
 
-    /// `TtyApp::power_monitors`: `asks` of each of `monitors`. The heads whose power is refused.
-    fn ask_power(
-        &mut self,
-        monitors: Vec<HeadIdentity>,
-        asks: &[PowerAsk],
-        may_be_of_all: bool,
-    ) -> Vec<HeadId> {
-        let asks: Vec<_> = (monitors.into_iter())
-            .flat_map(|monitor| asks.iter().map(move |&ask| (monitor.clone(), ask)))
-            .collect();
-        if asks.is_empty() {
-            return Vec::new();
+    /// `TtyApp::power_outputs`.
+    fn power_outputs(&mut self, monitors: Vec<HeadIdentity>, power: Power, are_all: bool) {
+        let asks = match power {
+            Power::On => {
+                self.retry.anew();
+                if monitors.is_empty() {
+                    self.wishes.forget_put_off();
+                }
+                vec![PowerAsk::Resume, PowerAsk::ExplicitOn]
+            }
+            Power::Off => vec![PowerAsk::ExternalOff],
+        };
+        let asks = (monitors.iter()).flat_map(|m| asks.iter().map(|&ask| (m.clone(), ask)));
+        self.ask_power(&asks.collect::<Vec<_>>(), are_all);
+    }
+
+    /// `TtyApp::carry_out_power`: the state asks, and says whether the user `is_there`.
+    fn session_asks(&mut self, asked: Vec<(HeadIdentity, PowerAsk)>, is_there: bool) {
+        let resting = self.resting;
+        let changed = (self.wishes).follow_rest(resting, &self.connected, &self.shown);
+        let ended = changed.unwrap_or_default();
+        if is_there {
+            self.retry.called();
         }
-        if asks.iter().any(|(_, ask)| ask.is_way_back()) {
-            self.light.look_again();
+        if ended.contains(&PowerAsk::Resume)
+            || asked.iter().any(|(_, ask)| *ask == PowerAsk::ExplicitOn)
+        {
+            self.retry.anew();
+        }
+        let asks = self.wishes.asks_of_the_session(asked, &ended);
+        self.desired = self.wishes.desired(&self.connected);
+        self.ask_power(&asks, true);
+    }
+
+    /// `TtyApp::power_monitors`.
+    fn ask_power(&mut self, asks: &[(HeadIdentity, PowerAsk)], may_be_of_all: bool) {
+        if asks.is_empty() {
+            return;
         }
         let heads = &self.connected;
-        let wishes = (self.wishes).asked(&asks, heads, &self.shown, may_be_of_all);
+        let wishes = (self.wishes).asked(asks, heads, &self.shown, may_be_of_all);
         let desired = wishes.desired(heads);
         let desired = wishes.wanted_powered(&self.wishes, heads, desired, &self.desired);
         let desired = desired.power_alone(&self.desired);
         let kept_off = refused_kept_off(heads, &desired, &self.desired, &self.shown, &[]);
-        let Ok(refused) = self.configure(&kept_off.power_alone(&self.shown)) else {
-            let asked = |head: &&Head| asks.iter().any(|(monitor, _)| *monitor == head.identity);
-            return (self.connected.iter().filter(asked))
-                .map(|head| head.id)
-                .collect();
-        };
+        let refused = self.configure(&kept_off.power_alone(&self.shown));
+        let refused = refused.expect("a power takes no modeset");
         let before = std::mem::replace(&mut self.wishes, wishes);
         self.desired = desired;
-        self.power_refused(&refused, Some((&before, &asks)));
-        refused
+        self.power_refused(&refused, Some((&before, asks)));
     }
 
     /// The power of `refused` is no longer wanted (`TtyApp::unwish_refused_asks`).
@@ -392,30 +483,58 @@ impl FakeDesk {
         refused: &[HeadId],
         asked: Option<(&OutputWishes, &[(HeadIdentity, PowerAsk)])>,
     ) {
+        let wished = self.wishes.clone();
         for &id in refused {
-            let Some(head) = self.connected.iter().find(|head| head.id == id) else {
-                continue;
-            };
-            let last_on = asked.and_then(|(before, asks)| {
-                let mut asks = asks.iter().rev();
-                asks.find(|(monitor, ask)| *monitor == head.identity && ask.power() == Power::On)
-                    .map(|&(_, ask)| (ask, before))
-            });
-            let shown = self.shown.get(id).map_or(Power::Off, |output| output.power);
-            self.wishes = self.wishes.kept_power(&head.identity, shown, last_on);
+            let head = self.connected.iter().find(|head| head.id == id);
+            if let (Some(head), Some(shown)) = (head, self.shown.get(id)) {
+                self.wishes = (self.wishes).power_refused(&head.identity, shown, asked);
+            }
         }
         if !refused.is_empty() {
-            self.desired = self.wishes.desired(&self.connected);
+            self.retry.refused(self.now);
+            let wanted = self.wishes.desired(&self.connected);
+            let before = asked.map_or(&wished, |(before, _)| before);
+            let heads = &self.connected;
+            self.desired = (self.wishes).wanted_powered(before, heads, wanted, &self.desired);
         }
+    }
+
+    /// `TtyApp::want_changed`, but for the TEST of what the lid covers. Whether KMS takes it.
+    fn want_changed(&mut self, wishes: OutputWishes) -> bool {
+        let desired = wishes.desired(&self.connected);
+        let retried = refused_but_needed(&self.connected, &desired, &self.desired, &self.shown);
+        let before = self.desired.clone();
+        let is_taken = self.want(wishes, &retried).is_ok();
+        if is_taken && self.desired != before {
+            self.retry.anew();
+        }
+        is_taken
+    }
+
+    /// `TtyApp::want`, those of `retried` tried again that KMS refused before.
+    fn want(&mut self, wishes: OutputWishes, retried: &[HeadId]) -> Result<(), ConfigureError> {
+        let heads = &self.connected;
+        let desired = wishes.desired(heads);
+        let target = refused_kept_off(heads, &desired, &self.desired, &self.shown, retried);
+        let refused = self.configure(&target)?;
+        self.wishes = wishes;
+        self.desired = desired;
+        self.power_refused(&refused, None);
+        Ok(())
     }
 
     /// Shows `target`, and returns the heads whose power is refused; none is changed if one is
     /// refused its mode.
-    fn configure(&mut self, target: &DesiredOutputs) -> Result<Vec<HeadId>, HeadId> {
+    fn configure(&mut self, target: &DesiredOutputs) -> Result<Vec<HeadId>, ConfigureError> {
         let rules = Rules {
             hdr_max_refresh_mhz: u32::MAX,
         };
-        let mut kms = FakeKms(&self.monitors);
+        let driven = self.monitors.iter().map(|monitor| monitor.head.id);
+        let mut kms = FakeKms {
+            monitors: &self.monitors,
+            driven: (driven.filter(|id| self.shown.enabled(*id).is_some())).collect(),
+            crtcs: self.crtcs,
+        };
         match configure(&self.shown, target, &rules, &mut kms) {
             Ok(configured) => {
                 self.shown = configured.shown;
@@ -423,22 +542,34 @@ impl FakeDesk {
                 let refused = configured.refused.iter().filter(|r| powers(&r.step));
                 Ok(refused.map(|refused| refused.head).collect())
             }
-            Err(ConfigureOutputsError::Modes(ControlError::Configure(
-                ConfigureError::Refused { head, .. },
-            ))) => Err(head),
+            Err(ConfigureOutputsError::Modes(ControlError::Configure(e))) => {
+                self.is_rolled_back(target);
+                Err(e)
+            }
             Err(e) => panic!("{e}"),
         }
     }
 
-    /// `TtyApp::want_connected_heads`.
-    fn want_connected(&mut self) {
-        self.desired = self.wishes.desired(&self.connected);
-        self.configure_wanted();
+    /// The configuration that `target` would take was refused. KMS drives no monitor again that went
+    /// while it was off.
+    fn is_rolled_back(&mut self, target: &DesiredOutputs) {
+        for monitor in self.monitors.iter().filter(|monitor| !monitor.plugged) {
+            let id = monitor.head.id;
+            if let Some(&was) = self.shown.enabled(id)
+                && !(target.enabled(id)).is_some_and(|output| output.is_driven_as(&was))
+            {
+                self.shown.set(id, off(was));
+                self.lost.insert(id);
+            }
+        }
     }
 
     /// `TtyApp::configure_wanted`: all that KMS takes, then one it refused as far as it goes.
     fn configure_wanted(&mut self) {
         let refused = self.configure_what_lights(self.desired.clone());
+        if !refused.is_empty() {
+            self.retry.refused(self.now);
+        }
         for (id, output) in refused
             .into_iter()
             .filter(|(_, output)| output.is_laid_out())
@@ -489,10 +620,16 @@ impl FakeDesk {
                     self.power_refused(&refused, None);
                     return left_off;
                 }
-                Err(head) => {
+                Err(e) => {
+                    let (ConfigureError::Refused { head, .. } | ConfigureError::NoCrtc(head)) = e
+                    else {
+                        panic!("{e}");
+                    };
                     let output = *target.get(head).expect("it was asked");
                     target.set(head, off(output));
-                    left_off.push((head, output));
+                    if !matches!(e, ConfigureError::NoCrtc(_)) {
+                        left_off.push((head, output));
+                    }
                 }
             }
         }
@@ -502,11 +639,11 @@ impl FakeDesk {
     fn settle(&mut self) {
         for _ in 0..=3 * self.monitors.len() {
             let mut light = std::mem::take(&mut self.light);
-            let is_user_there = light.follow(self, self.lid);
+            let is_user_there = light.follow(self, self.lid, self.now);
             self.light = light;
             if is_user_there {
-                self.sleep_ends();
-                self.wake();
+                self.resting = Resting::default();
+                self.session_asks(Vec::new(), true);
             } else if !self.take_in_monitors() {
                 return;
             }
@@ -534,18 +671,11 @@ impl FakeDesk {
                 self.desired.remove(head.id);
             }
         }
+        self.retry.anew();
         self.connected = connected;
         self.wishes = self.wishes.followed(&self.connected);
         self.want_connected();
-        self.light.look_again();
         true
-    }
-}
-
-fn explicit(power: Power) -> Vec<PowerAsk> {
-    match power {
-        Power::On => vec![PowerAsk::Resume, PowerAsk::ExplicitOn],
-        Power::Off => vec![PowerAsk::ExternalOff],
     }
 }
 
@@ -581,31 +711,46 @@ impl Desk for FakeDesk {
         &self.shown
     }
 
-    fn configure_what_is_wanted_now(&mut self, they_may_be_on: bool) -> bool {
-        let unlit = (self.wishes).unlit(&self.connected, &self.desired, &self.shown);
-        let changed = self.wishes.cannot_light(unlit);
-        let wanted = self.wishes.desired(&self.connected);
-        if panels_are_to_change(&self.connected, &wanted, &self.desired, &self.shown) {
-            self.want_connected();
-            return true;
-        }
-        if (changed || they_may_be_on) && wanted != self.desired {
-            self.want_connected();
-        }
-        changed
+    fn retry(&mut self) -> &mut Retry {
+        &mut self.retry
     }
 
-    fn light_refused(&mut self) {
+    fn wanted_now(&mut self) -> DesiredOutputs {
+        self.wishes.desired(&self.connected)
+    }
+
+    /// `TtyApp::want_connected_heads`.
+    fn want_connected(&mut self) {
+        self.desired = self.wishes.desired(&self.connected);
         self.configure_wanted();
     }
 
-    fn let_on(&mut self, monitor: &HeadIdentity) {
-        self.state_asks(vec![monitor.clone()], &[PowerAsk::AlwaysLit]);
+    fn want_what_else_is_lit(&mut self) {
+        if self.want(self.wishes.clone(), &[]).is_err() {
+            self.retry.refused(self.now);
+            self.desired = self.wishes.desired(&self.connected);
+        }
+    }
+
+    fn want_alone(&mut self, wishes: OutputWishes, lit: HeadId) {
+        let _ = self.want(wishes, &[lit]);
+    }
+
+    fn ask_on(&mut self, asks: &[(HeadIdentity, PowerAsk)]) {
+        self.ask_power(asks, true);
+    }
+
+    fn tries_by_itself(&self) -> bool {
+        false
     }
 }
 
-/// Drives the monitors as each takes it.
-struct FakeKms<'a>(&'a [Monitor]);
+/// Drives the monitors as each takes it, as many as it has CRTCs for.
+struct FakeKms<'a> {
+    monitors: &'a [Monitor],
+    driven: BTreeSet<HeadId>,
+    crtcs: usize,
+}
 
 impl BackendControl for FakeKms<'_> {
     fn switch_vt(&mut self, _: u32) -> Result<(), ControlError> {
@@ -613,10 +758,20 @@ impl BackendControl for FakeKms<'_> {
     }
 
     fn configure_outputs(&mut self, _: ConfigureMode, kms: &[KmsStep]) -> Result<(), ControlError> {
+        let mut driven = self.driven.clone();
         for step in kms {
-            if let KmsStep::Enable { head, mode } = *step
-                && !(self.0.iter()).any(|m| m.head.id == head && m.drives(mode))
-            {
+            let (head, mode) = match *step {
+                KmsStep::Enable { head, mode } => (head, mode),
+                KmsStep::Disable(head) => {
+                    driven.remove(&head);
+                    continue;
+                }
+            };
+            driven.insert(head);
+            if driven.len() > self.crtcs {
+                return Err(ConfigureError::NoCrtc(head).into());
+            }
+            if !(self.monitors.iter()).any(|m| m.head.id == head && m.drives(mode)) {
                 let reason = "it cannot".into();
                 return Err(ConfigureError::Refused { head, reason }.into());
             }
@@ -625,7 +780,7 @@ impl BackendControl for FakeKms<'_> {
     }
 
     fn set_power(&mut self, head: HeadId, power: Power) -> Result<(), ControlError> {
-        let monitor = self.0.iter().find(|monitor| monitor.head.id == head);
+        let monitor = self.monitors.iter().find(|monitor| monitor.head.id == head);
         let is_refused = monitor.is_some_and(|monitor| match power {
             Power::On => {
                 monitor.was_refused.set(monitor.stays_off);
@@ -646,9 +801,9 @@ impl BackendControl for FakeKms<'_> {
     fn request_exit(&mut self) {}
 }
 
-/// Two modes of a monitor, the preferred one first.
-pub(crate) fn modes(width: i32, height: i32) -> [Mode; 2] {
-    [60_000, 120_000].map(|refresh_mhz| Mode {
+/// The modes of a monitor: the preferred one, the fast one and a slow one.
+pub(crate) fn modes(width: i32, height: i32) -> [Mode; 3] {
+    [60_000, 120_000, 50_000].map(|refresh_mhz| Mode {
         size: Size::<i32, Framebuffer>::new(width, height).expect("a size"),
         refresh_mhz,
     })

@@ -239,6 +239,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             return;
         }
         self.kms_order.hotplugged();
+        self.retry.anew();
         let mut gone = Vec::new();
         let mut came = Vec::new();
         for change in changes {
@@ -287,7 +288,6 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         self.wishes = self.wishes.followed(self.configured.heads());
         self.follow_corrections();
         self.want_connected_heads();
-        self.light.look_again();
     }
 
     /// Turns the heads of `gone` off (those driven), and wants them no more.

@@ -186,6 +186,11 @@ impl State {
             .is_some_and(|at| now.saturating_duration_since(at) < INPUT_HOLD)
     }
 
+    /// Whether the outputs are off for a sleep nothing told the end of.
+    pub(super) fn is_asleep(&self) -> bool {
+        self.sleep.announced_at.is_some() && !self.waits_for(Part::Lock)
+    }
+
     /// Whether the machine still waits for the session to be ready for its sleep.
     pub(super) fn sleep_is_pending(&self) -> bool {
         self.sleep.waiting.is_some()
@@ -281,12 +286,12 @@ impl State {
     /// told of the wake: unless the machine still waits to sleep, the user's input wakes the
     /// outputs again, and the heads powered off for the sleep are let on again, whatever became
     /// of their outputs (`PowerAsk::Resume`: one also held off for another reason stays off).
-    /// Nothing without a sleep, or once another sign ended it, but for the heads the backend
-    /// refused to power on then ([`Self::still_off_for_the_sleep`]).
+    /// Nothing but [`Self::call_for_light`] without a sleep, or once another sign ended it.
     pub(crate) fn sleep_is_over(&mut self, sign: &str) {
         if self.sleep_is_pending() {
             return;
         }
+        self.call_for_light();
         let announced = self.sleep.announced_at.take().is_some();
         let powered_off = std::mem::take(&mut self.sleep.powered_off);
         if !announced && powered_off.is_empty() {
@@ -300,11 +305,5 @@ impl State {
         for head in powered_off {
             self.request_head_power(head, PowerAsk::Resume);
         }
-    }
-
-    /// The backend refused to power `head` on after the sleep: the next sign that the sleep is
-    /// over asks it again.
-    pub(super) fn still_off_for_the_sleep(&mut self, head: HeadId) {
-        self.sleep.powered_off.insert(head);
     }
 }

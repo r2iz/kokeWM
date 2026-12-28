@@ -14,7 +14,7 @@ use koke_policy::contract::Event;
 use koke_time::MonoTime;
 use tempfile::TempDir;
 
-use super::{PowerAnswer, PowerAsk};
+use super::{PowerAnswer, PowerAsk, Resting};
 use crate::config::{CONFIG_FILE, ModContext};
 use crate::output::configure::HeadId;
 use crate::testkit::client::{ClientSurface, ClientToplevel, TestClient};
@@ -152,9 +152,10 @@ fn hold_input_leaves_an_output_asked_off_from_outside() {
     );
 }
 
-/// An output whose power on the backend refused stays the input's wake's to ask again.
+/// The input's wake is asked once. Whether the backend refused it is its own to know: each input
+/// calls it, and it asks again as it sees fit (`app::always_lit`).
 #[test]
-fn hold_a_refused_wake_is_asked_again_by_the_next_input() {
+fn a_refused_wake_is_the_backends_to_ask_again() {
     let (mut fixture, _dir) = two_outputs_with_dpms("");
     let due = dpms_deadline(&mut fixture);
     fixture.state_mut().follow_idle(due);
@@ -165,15 +166,36 @@ fn hold_a_refused_wake_is_asked_again_by_the_next_input() {
     fixture.key_combo(&[KEY_A]);
     fixture.state_mut().take_power_requests();
 
+    assert!(fixture.state_mut().take_call());
+    assert!(!fixture.state_mut().take_call(), "it was told");
+
     fixture
         .state_mut()
         .power_answered(HEADS[1], PowerAnswer::Refused);
     fixture.key_combo(&[KEY_A]);
 
-    assert_eq!(
-        fixture.state_mut().take_power_requests(),
-        [(HEADS[1], PowerAsk::Wake)]
-    );
+    assert_eq!(fixture.state_mut().take_power_requests(), []);
+    assert!(fixture.state_mut().take_call());
+}
+
+/// The idleness lasts until the user is active, whatever the outputs do meanwhile.
+#[test]
+fn the_session_rests_until_the_user_is_active() {
+    let (mut fixture, _dir) = two_outputs_with_dpms("wake_on_input = false\n");
+    assert_eq!(fixture.state_mut().resting(), Resting::default());
+    let due = dpms_deadline(&mut fixture);
+    fixture.state_mut().follow_idle(due);
+    fixture.state_mut().take_power_requests();
+    let first = fixture.output_ids()[0];
+    fixture.state_mut().set_output_powered(first, true);
+    let idle = Resting {
+        idle: true,
+        asleep: false,
+    };
+    assert_eq!(fixture.state_mut().resting(), idle);
+
+    fixture.key_combo(&[KEY_A]);
+    assert_eq!(fixture.state_mut().resting(), Resting::default());
 }
 
 /// An output the timeout put off whose head is let go (disabled, or a panel under the closed lid)
@@ -199,13 +221,6 @@ fn hold_the_input_wakes_a_head_whose_output_went() {
     );
     fixture.key_combo(&[KEY_A]);
     assert!(fixture.state_mut().take_power_requests().is_empty(), "once");
-
-    let refused = PowerAnswer::Refused;
-    fixture.state_mut().power_answered(HEADS[1], refused);
-    fixture.key_combo(&[KEY_A]);
-    let again = fixture.state_mut().take_power_requests();
-    let wake = (HEADS[1], PowerAsk::Wake);
-    assert!(again.contains(&wake), "it could not be let on: {again:?}");
 }
 
 /// An output's asks wait in the order they came, with those a later one supersedes left

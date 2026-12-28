@@ -320,6 +320,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     pub(super) fn want_what_else_is_lit(&mut self) {
         if let Err(e) = self.want(self.wishes.clone()) {
             tracing::warn!(%e, "the outputs beside one that cannot be lit stay as they are");
+            self.retry.refused(self.runtime.now());
             self.desired = self.wanted(&self.wishes, &self.shown);
             self.follow_heads_left_off(&e);
         }
