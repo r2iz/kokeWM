@@ -181,6 +181,13 @@ impl Held {
         let now = MonotonicClock.now();
         wakes_within(&mut self.fixture, &self.clock, now, time)
     }
+
+    /// The loop comes to its deadline a second from now, and to nothing before.
+    fn comes_late(&mut self) {
+        let late = MonotonicClock.now().checked_add(Duration::from_secs(1));
+        self.clock.set(late.expect("a time"));
+        self.fixture.state_mut().capture_deadline_passed();
+    }
 }
 
 /// A consumer that has every buffer, or one of several, costs no frame of an output: the buffers
@@ -257,6 +264,83 @@ fn a_consumer_that_gives_buffers_back_one_at_a_time_goes_on() {
         }
         assert_eq!(held.stream.remakes(), remakes, "{slow}");
         assert!(!held.stream.dropped());
+    }
+}
+
+/// What a consumer that had every buffer did just before they are made again, or the cast ends,
+/// and how much of it the cast heard.
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum InTime {
+    GaveOneBack,
+    /// PipeWire tells of it only after a cycle.
+    GaveOneBackUnseen,
+    Paused,
+}
+
+/// When it did it: before the last look for a buffer, or after, and whether the loop took what the
+/// stream told before it came to the deadline.
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum When {
+    Told,
+    Untold,
+    Looked,
+}
+
+/// A loop that comes late to its deadline finds out first what the consumer did in time: neither
+/// are the buffers made again nor does the cast end.
+#[test]
+fn a_consumer_that_acts_in_time_keeps_its_buffers_and_its_cast() {
+    let acts = [
+        InTime::GaveOneBack,
+        InTime::GaveOneBackUnseen,
+        InTime::Paused,
+    ];
+    let cases = acts.into_iter().flat_map(|did| {
+        let whens = [When::Told, When::Untold, When::Looked].into_iter();
+        // The last look is what tells of one that is unseen.
+        let whens =
+            whens.filter(move |&when| (did, when) != (InTime::GaveOneBackUnseen, When::Looked));
+        whens.flat_map(move |when| [(did, when, false), (did, when, true)])
+    });
+    for (did, when, ends) in cases {
+        let case = format!("{did:?}, {when:?}, ends: {ends}");
+        let mut held = Held::new();
+        assert_eq!(held.fill(), 4);
+        if ends {
+            held.wait(Duration::from_millis(2600));
+            held.stream.remove_buffers();
+            held.stream.negotiate(FORMAT, 4);
+            assert!(held.fixture.state_mut().dispatch_casts());
+            assert_eq!(held.fill(), 4);
+        }
+        let remade = held.stream.remakes();
+        let limit = if ends { 29_900 } else { 1_900 };
+        held.wait(Duration::from_millis(limit));
+        assert_eq!(held.stream.remakes(), remade, "{case}: not yet");
+        if when == When::Looked {
+            held.comes_late();
+        }
+        match did {
+            InTime::GaveOneBack => held.stream.consume_one(),
+            InTime::GaveOneBackUnseen => held.stream.consume_one_unseen(),
+            InTime::Paused => held.stream.pause(),
+        }
+        if when == When::Told {
+            assert!(held.fixture.state_mut().dispatch_casts());
+        }
+        held.comes_late();
+
+        assert_eq!(held.stream.remakes(), remade, "{case}");
+        assert!(!held.stream.dropped(), "{case}");
+        if did == InTime::Paused {
+            assert_eq!(held.wait(Duration::from_secs(100)), 0, "{case}");
+        } else {
+            assert_eq!(held.fill(), 1, "{case}: it goes on");
+            // The wait starts anew, though that frame took the one buffer at once.
+            held.wait(Duration::from_millis(1_900));
+        }
+        assert_eq!(held.stream.remakes(), remade, "{case}: later");
+        assert!(!held.stream.dropped(), "{case}: later");
     }
 }
 

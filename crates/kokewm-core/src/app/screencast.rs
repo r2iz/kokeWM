@@ -563,7 +563,7 @@ impl State {
 
     /// Each cast takes what its stream did: the node answers `Start`, the format sets the
     /// pacing (and the mode of the output made for the cast), a freed buffer lets a missed
-    /// frame be drawn, an end ends the cast.
+    /// frame be drawn, and ends the wait for one however soon that takes it, an end ends the cast.
     fn follow_cast_streams(&mut self) {
         let now = self.clock.now();
         let mut ended = Vec::new();
@@ -591,6 +591,7 @@ impl State {
                     CastNews::Ended(why) => ended.push((cast.id, why)),
                 }
             }
+            cast.sink.follow_stall(now);
         }
         for (id, why) in ended {
             self.end_cast(id, &why);
@@ -1012,8 +1013,13 @@ impl State {
     }
 
     /// Looks for the buffers that consumers have all of, as is due at `now`, which draws nothing;
-    /// ends the casts of those that give none back.
+    /// ends the casts of those that give none back. What the consumers did until now comes first:
+    /// it may have ended the wait.
     fn look_for_cast_buffers(&mut self, now: MonoTime) {
+        let due = |cast: &Cast| cast.sink.stall_deadline().is_some_and(|due| due <= now);
+        if self.screencast.casts.iter().any(due) {
+            self.dispatch_casts();
+        }
         let casts = self.screencast.casts.iter_mut();
         let stuck = casts.filter_map(|cast| (!cast.sink.look_for_buffers(now)).then_some(cast.id));
         for id in stuck.collect::<Vec<_>>() {

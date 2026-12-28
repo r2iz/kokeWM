@@ -47,6 +47,8 @@ struct Inner {
     claimed: Option<BufferId>,
     /// Those of `held` the consumer reads.
     read: Vec<BufferId>,
+    /// Those the consumer gave back that only a cycle tells of.
+    unseen: Vec<BufferId>,
     /// The consumer is paused: the frames queued wait in the stream.
     paused: bool,
     /// The frames that wait in the stream for the consumer.
@@ -168,6 +170,7 @@ impl FakeStream {
         inner.held.clear();
         inner.read.clear();
         inner.consumer.clear();
+        inner.unseen.clear();
         inner.waiting.clear();
         for id in buffers {
             inner.events.push(StreamEvent::Removed(id));
@@ -190,6 +193,13 @@ impl FakeStream {
         let id = inner.consumer.remove(0);
         inner.held.push(id);
         inner.events.push(StreamEvent::Free(id));
+    }
+
+    /// As [`Self::consume_one`], but the cast hears of it only after the next cycle it asks for.
+    pub(crate) fn consume_one_unseen(&self) {
+        let mut inner = self.inner();
+        let id = inner.consumer.remove(0);
+        inner.unseen.push(id);
     }
 
     /// The buffer the cast was last allowed to draw into.
@@ -396,7 +406,12 @@ impl CastStream for FakeCastStream {
     }
 
     fn recycle(&mut self) {
-        self.0.inner().recycles += 1;
+        let mut inner = self.0.inner();
+        inner.recycles += 1;
+        for id in std::mem::take(&mut inner.unseen) {
+            inner.held.push(id);
+            inner.events.push(StreamEvent::Free(id));
+        }
     }
 
     fn make_buffers_again(&mut self) {
