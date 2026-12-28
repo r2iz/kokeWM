@@ -44,7 +44,7 @@ use smithay::backend::allocator::{Fourcc, Modifier};
 
 use super::cursor::{CastCursor, FrameCursor, Showing};
 use super::stream::CastStream;
-use crate::app::capture::{CaptureColor, OffscreenCapture};
+use crate::app::capture::{CaptureColor, OffscreenCapture, ShownFrame};
 use crate::app::census_keys::SCREENCAST_BUFFERS;
 use crate::app::cursor::CursorCapture;
 use crate::capture::{
@@ -185,6 +185,8 @@ struct Riding {
     cursor: FrameCursor,
     /// The source's transform when the frame was asked for.
     transform: u32,
+    /// The frame it is, if it shows the window of a share.
+    shown: Option<ShownFrame>,
 }
 
 /// A frame drawn, completing.
@@ -200,6 +202,8 @@ struct Drawn {
     /// The source's transform when the frame was asked for (G2-2: a frame drawn before its
     /// output turned is told the transform it was drawn with).
     transform: u32,
+    /// The frame it is, if it shows the window of a share.
+    shown: Option<ShownFrame>,
 }
 
 /// A frame that is not to be queued, whose dmabuf the GPU may draw it into yet. Nothing orders
@@ -274,6 +278,9 @@ pub(super) struct Followed {
     pub(super) freed: bool,
     /// Frames queued to the consumer.
     pub(super) queued: usize,
+    /// The consumer has this frame of a share's window, the latest: it was queued, or shows nothing
+    /// the last one queued does not.
+    pub(super) shown: Option<ShownFrame>,
 }
 
 impl CastSink {
@@ -624,7 +631,8 @@ impl CastSink {
 
     /// Picks a free buffer for a frame `force`d or drawn only on a change, of the device
     /// generation `generation`, and hands out its encode, encoded with `color`; a sink that
-    /// tells the cursor draws it into this frame instead if `embeds`.
+    /// tells the cursor draws it into this frame instead if `embeds`. One that shows the window of
+    /// a share is `shown`.
     pub(super) fn ride(
         &mut self,
         now: MonoTime,
@@ -632,6 +640,7 @@ impl CastSink {
         generation: u64,
         color: CaptureColor,
         embeds: bool,
+        shown: Option<ShownFrame>,
     ) -> Ride {
         if self.riding.is_some() {
             return Ride::Waiting;
@@ -677,6 +686,7 @@ impl CastSink {
             receipt,
             cursor,
             transform: self.transform,
+            shown,
         });
         self.embedding = embedded;
         Ride::Encode(CaptureEncode {
@@ -720,6 +730,7 @@ impl CastSink {
                     let riding = self.riding.take().expect("a riding frame");
                     self.ring.unused(riding.lease, None);
                     followed.unchanged = true;
+                    followed.shown = riding.shown;
                 }
                 Receipt::Answered(CaptureOutcome::Refused) => {
                     followed.hdr_refused = self.hdr();
@@ -747,6 +758,7 @@ impl CastSink {
                         at: now,
                         cursor: riding.cursor,
                         transform: riding.transform,
+                        shown: riding.shown,
                     });
                     followed.drawn = Some(now);
                 }
@@ -770,8 +782,10 @@ impl CastSink {
                         damage: damage_rects(&first.drawn.damage, first.size),
                         presented: first.at,
                     };
+                    let shown = first.shown;
                     match self.deliver(captured) {
                         Ok(()) => {
+                            followed.shown = followed.shown.max(shown);
                             followed.queued += 1;
                             self.shown_since.get_or_insert(now);
                         }

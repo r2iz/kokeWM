@@ -147,7 +147,8 @@ pub(crate) use self::tone::CaptureColor;
 #[cfg(all(test, feature = "gpu-tests"))]
 pub(crate) use self::tone::TONE_HOLD;
 use self::tone::{CaptureTones, ToneSource};
-pub(super) use self::withheld::{HidesTexts, WindowView};
+use self::withheld::BlackShares;
+pub(super) use self::withheld::{HidesTexts, ShownFrame, WindowView};
 use super::State;
 use super::census_keys::{CAPTURE_FRAMES, CAPTURE_SESSIONS};
 use super::client::{ClientCaps, ClientProcess, ClientWarning, first_warning_of};
@@ -347,7 +348,7 @@ pub(crate) struct Capture {
     /// rule hid them from (`hidden`): one entry for each.
     pictured: Vec<(WindowId, HideFrom)>,
     /// The shares of windows alone, each a window at a scale, that are black (`withheld`).
-    black_shares: BTreeSet<(WindowId, Scale120)>,
+    black_shares: BlackShares,
     /// The captures that wait since their scene could not be drawn (`redacted`).
     redacted_waits: RedactedWaits,
     /// A test's stand-in for every frame's buffer's fences: frames wait until it is
@@ -392,13 +393,20 @@ impl Capture {
             shared: SharedWindows::default(),
             motion: FrameMotion::default(),
             pictured: Vec::new(),
-            black_shares: BTreeSet::new(),
+            black_shares: BlackShares::default(),
             redacted_waits: RedactedWaits::default(),
             #[cfg(test)]
             hold: None,
             #[cfg(test)]
             source_lookups: std::cell::Cell::new(0),
         }
+    }
+
+    /// A frame of a share that shows its window, if `frame` is one, was given to its client or
+    /// consumer: whether the share was black until now, whose cursor is told of and drawn again
+    /// (`withheld`).
+    pub(in crate::app) fn share_given(&mut self, frame: Option<ShownFrame>) -> bool {
+        frame.is_some_and(|frame| self.black_shares.given(frame))
     }
 
     /// Something shown changed: every offscreen may have something new to draw.
@@ -1019,21 +1027,24 @@ impl State {
             let transform = self.source_transform(held.key);
             held.sink.set_transform(transform);
             let size = self.source_size(held.key, held.scale);
-            again |= follow_sink(
+            let followed = follow_sink(
                 &mut self.capture.scheduler,
                 &mut held.sink,
                 (&mut held.seen, size),
                 now,
             );
+            again |= followed.again;
+            again |= self.capture.share_given(followed.shown);
         }
         self.capture.sessions = sessions;
         for held in &mut self.capture.cursor_sessions {
-            again |= follow_sink(
+            let followed = follow_sink(
                 &mut self.capture.scheduler,
                 &mut held.sink,
                 (&mut held.seen, None),
                 now,
             );
+            again |= followed.again;
         }
         again |= self.follow_casts(now);
         again |= self.capture.screencopy.follow(&self.outputs, now);
@@ -1139,11 +1150,11 @@ impl State {
                 .find(|h| h.sink.id == sink_id)
             else {
                 let cursor = self.cursor_position(SourceKey::Output(id), None);
-                shares.extend(self.ride_cast(sink_id, (due, now), color, cursor, embeds));
+                shares.extend(self.ride_cast(sink_id, (due, now), color, (cursor, embeds), None));
                 continue;
             };
             held.sink.set_transform(transform);
-            shares.extend(held.sink.ride(now, due == Due::Always, color));
+            shares.extend(held.sink.ride(now, due == Due::Always, color, None));
         }
         shares.extend(
             self.capture
@@ -1242,7 +1253,8 @@ impl State {
             ) else {
                 continue;
             };
-            let view = if is_to_draw(&due, held, changes).is_some() {
+            let to_draw = is_to_draw(&due, held, changes).is_some();
+            let view = if to_draw {
                 self.dressed_view(window, scale, now, hides)
             } else {
                 self.window_view(window, scale, now)
@@ -1250,18 +1262,14 @@ impl State {
             let Some(view) = view else {
                 continue;
             };
-            let black = view.is_black();
-            let job = offscreen_job(
+            let shown = to_draw.then(|| self.share_asked(window, scale, view.is_black()));
+            jobs.extend(offscreen_job(
                 &due,
                 held,
                 (size, scale, view.content, view.frame),
-                (changes, view.color),
+                (changes, view.color, shown.flatten()),
                 now,
-            );
-            if job.is_some() {
-                self.share_drawn(window, scale, black);
-            }
-            jobs.extend(job);
+            ));
         }
         self.capture.sessions = sessions;
         let mut sessions = std::mem::take(&mut self.capture.cursor_sessions);
@@ -1283,7 +1291,7 @@ impl State {
                 &due,
                 held,
                 (size, scale, cursor.content, None),
-                (changes, CaptureColor::default()),
+                (changes, CaptureColor::default(), None),
                 now,
             ));
         }
@@ -1655,7 +1663,7 @@ impl State {
 }
 
 /// Follows `sink`'s answers and completions: when a frame was drawn the scheduler counts
-/// it taken; a frame no frame drew is asked again (true), and its offscreen draws again; so
+/// it taken; a frame no frame drew is asked again, and its offscreen draws again; so
 /// does the next frame after one refused at another size than the source's now (`size`: a
 /// resize, a reload of what a window's share shows; judgment-log 144.7). A refusal at the
 /// source's size waits for a change, as before.
@@ -1664,7 +1672,7 @@ fn follow_sink(
     sink: &mut CopySink,
     (seen, size): (&mut Option<u64>, Option<Size<i32, Framebuffer>>),
     now: koke_time::MonoTime,
-) -> bool {
+) -> copy_sink::Followed {
     let followed = sink.follow(now);
     if let Some(at) = followed.drawn {
         scheduler.taken(sink.id, at);
@@ -1673,7 +1681,7 @@ fn follow_sink(
     if followed.again || resized {
         *seen = None;
     }
-    followed.again
+    followed
 }
 
 /// Why `held`'s offscreen is to draw a frame, if it is: its sink is `due` (the due sinks by id),
@@ -1694,12 +1702,12 @@ fn offscreen_job<S>(
         CaptureContent,
         Option<CaptureFrame>,
     ),
-    (changes, color): (u64, CaptureColor),
+    (changes, color, shown): (u64, CaptureColor, Option<ShownFrame>),
     now: koke_time::MonoTime,
 ) -> Option<OffscreenCapture> {
     let key = held.offscreen.clone()?;
     let due = is_to_draw(due, held, changes)?;
-    let capture = held.sink.ride(now, due == Due::Always, color)?;
+    let capture = held.sink.ride(now, due == Due::Always, color, shown)?;
     held.seen = Some(changes);
     Some(OffscreenCapture {
         key,

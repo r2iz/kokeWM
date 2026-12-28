@@ -83,8 +83,8 @@ pub(crate) use self::stream::{CastStreams, PipeWireStreams};
 use self::switchable::{SIZE, SWITCHABLE};
 use super::State;
 use super::capture::{
-    CaptureColor, CaptureMark, HidesTexts, OffscreenCapture, OffscreenKey, Paced, SourceKey,
-    WindowView,
+    CaptureColor, CaptureMark, HidesTexts, OffscreenCapture, OffscreenKey, Paced, ShownFrame,
+    SourceKey, WindowView,
 };
 use super::census_keys::SCREENCAST_CASTS;
 use super::env_import::SessionKind;
@@ -605,7 +605,8 @@ impl State {
     /// `color`, if the sink is a cast's and a buffer is free (a missed frame otherwise), with the
     /// cursor's hotspot at `cursor` in it (`None`: elsewhere); a cast
     /// that tells the cursor draws it into the frame instead if `embeds` (an output's frame
-    /// whose scene shows the policy's cursor, under `[capture] policy_cursor = "embed"`). The
+    /// whose scene shows the policy's cursor, under `[capture] policy_cursor = "embed"`). One that
+    /// shows the window of a share is `shown`. The
     /// frame is told its source's transform as it rides (W8-R1#1: an output turned in this
     /// iteration, before its end refreshed what is published).
     pub(super) fn ride_cast(
@@ -613,8 +614,8 @@ impl State {
         sink: SinkId,
         (due, now): (Due, MonoTime),
         color: CaptureColor,
-        cursor: Option<SmithayPoint<i32, BufferCoords>>,
-        embeds: bool,
+        (cursor, embeds): (Option<SmithayPoint<i32, BufferCoords>>, bool),
+        shown: Option<ShownFrame>,
     ) -> Option<CaptureEncode> {
         let generation = self.screencast.generation;
         let index = self
@@ -630,7 +631,7 @@ impl State {
         cast.sink.set_transform(transform);
         match cast
             .sink
-            .ride(now, due == Due::Always, generation, color, embeds)
+            .ride(now, due == Due::Always, generation, color, embeds, shown)
         {
             Ride::Encode(encode) => Some(encode),
             Ride::NoBuffer => {
@@ -643,7 +644,7 @@ impl State {
     }
 
     /// The casts take the renderer's answers and queue their completed frames; returns
-    /// whether a frame that was not drawn must ride again.
+    /// whether a frame that was not drawn must ride again, or the cursor over a share came back.
     pub(super) fn follow_casts(&mut self, now: MonoTime) -> bool {
         let mut again = false;
         let mut failed = Vec::new();
@@ -675,6 +676,7 @@ impl State {
                 cast.asked = None;
             }
             again |= followed.again;
+            again |= self.capture.share_given(followed.shown);
         }
         for id in failed {
             self.end_cast(id, "its SDR fallback was refused");
@@ -950,8 +952,8 @@ impl State {
         } = view;
         let cursor = (!black).then(|| self.cursor_on(key, fixed)).flatten();
         // A window's offscreen has no cursor tile: its metadata cast keeps the plain cursor.
-        let encode = self.ride_cast(sink, (due, now), color, cursor, false)?;
-        self.share_drawn(window, scale, black);
+        let shown = self.share_asked(window, scale, black);
+        let encode = self.ride_cast(sink, (due, now), color, (cursor, false), shown)?;
         self.screencast.casts[index].asked = Some(changes);
         Some(OffscreenCapture {
             key: offscreen,
@@ -975,7 +977,8 @@ impl State {
         let scheduler = self.capture.scheduler();
         let mut due = scheduler.due(Paced::Nothing, now).into_iter();
         let (_, due) = due.find(|(id, _)| *id == sink)?;
-        let encode = self.ride_cast(sink, (due, now), CaptureColor::default(), None, false)?;
+        let color = CaptureColor::default();
+        let encode = self.ride_cast(sink, (due, now), color, (None, false), None)?;
         Some(OffscreenCapture {
             key,
             size,

@@ -5,9 +5,12 @@
 //! draws, from the shares (ADR-045 decision 4). Only a screenshot already read back is still
 //! written after the lock: it was taken before it.
 //!
-//! They are told of no cursor over it while they are black. By a rule, a share is until a frame of
-//! it shows the window again ([`State::follow_black_shares`]): what the decoration in it draws is
-//! known as the frame is made, later than what the window is called.
+//! They are told of no cursor over it while they are black. By a rule, a share is until it was given
+//! a frame that shows the window again ([`BlackShares`]): what the decoration in it draws is known as
+//! the frame is made, later than what the window is called, and a frame that was asked for may
+//! never come.
+
+use std::collections::BTreeMap;
 
 use koke_geom::Scale120;
 use koke_time::MonoTime;
@@ -38,6 +41,64 @@ impl WindowView {
 
     pub(in crate::app) fn is_black(&self) -> bool {
         matches!(self.content, CaptureContent::Withheld)
+    }
+}
+
+/// The shares of windows alone, each a window at a scale: those of the same one count as one.
+type Share = (WindowId, Scale120);
+
+/// The shares that are black: from when one is to be until a frame that shows its window, asked for
+/// since, was given.
+#[derive(Debug, Default)]
+pub(super) struct BlackShares {
+    /// Each with the frames asked for ([`Self::asked`]) before it was last to be black.
+    since: BTreeMap<Share, u64>,
+    /// How many frames that show their window were asked for.
+    asked: u64,
+}
+
+/// A frame of a share that shows its window, asked for and not given yet.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::app) struct ShownFrame {
+    /// Its place among those asked for.
+    number: u64,
+    share: Share,
+}
+
+impl BlackShares {
+    fn is_empty(&self) -> bool {
+        self.since.is_empty()
+    }
+
+    fn contains(&self, share: &Share) -> bool {
+        self.since.contains_key(share)
+    }
+
+    /// `shares` are black from now on.
+    fn turn(&mut self, shares: impl IntoIterator<Item = Share>) {
+        let now = self.asked;
+        (self.since).extend(shares.into_iter().map(|share| (share, now)));
+    }
+
+    /// A frame of `share` is asked for, `black` or not: the one to tell of once it is given.
+    fn asked(&mut self, share: Share, black: bool) -> Option<ShownFrame> {
+        if black {
+            self.turn([share]);
+            return None;
+        }
+        self.asked += 1;
+        let number = self.asked;
+        Some(ShownFrame { number, share })
+    }
+
+    /// `frame` was given: whether its share was black until now.
+    pub(super) fn given(&mut self, frame: ShownFrame) -> bool {
+        let ShownFrame { number, share } = frame;
+        let over = (self.since.get(&share)).is_some_and(|&since| since < number);
+        if over {
+            self.since.remove(&share);
+        }
+        over
     }
 }
 
@@ -84,14 +145,15 @@ impl State {
         Some(if hidden { WindowView::black() } else { view })
     }
 
-    /// A frame of `window`'s shares at `scale` is drawn, `black` or not.
-    pub(in crate::app) fn share_drawn(&mut self, window: WindowId, scale: Scale120, black: bool) {
-        let share = (window, scale);
-        if black {
-            self.capture.black_shares.insert(share);
-        } else {
-            self.capture.black_shares.remove(&share);
-        }
+    /// A frame of `window`'s shares at `scale` is to be drawn, `black` or not: the one that ends
+    /// their being black once it is given ([`super::Capture::share_given`]).
+    pub(in crate::app) fn share_asked(
+        &mut self,
+        window: WindowId,
+        scale: Scale120,
+        black: bool,
+    ) -> Option<ShownFrame> {
+        self.capture.black_shares.asked((window, scale), black)
     }
 
     /// Once a loop, before the captures are told of their cursors: the shares of windows that are
@@ -101,15 +163,16 @@ impl State {
             return;
         }
         let shares = self.streamed_windows();
-        self.capture.black_shares.retain(|s| shares.contains(s));
+        (self.capture.black_shares.since).retain(|s, _| shares.contains(s));
         let black = shares.iter().filter(|(id, _)| self.window_withheld(*id));
         let black: Vec<_> = black.copied().collect();
-        self.capture.black_shares.extend(black);
+        self.capture.black_shares.turn(black);
     }
 
     /// The rules changed: no frame shows yet what they hide.
     pub(super) fn shares_wait_for_a_frame(&mut self) {
-        self.capture.black_shares = self.streamed_windows();
+        let shares = self.streamed_windows();
+        self.capture.black_shares.turn(shares);
     }
 
     /// Whether the captures of `source`, a window's at `scale` (its own if none), are kept from

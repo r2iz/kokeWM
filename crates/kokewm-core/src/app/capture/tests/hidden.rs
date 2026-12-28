@@ -32,6 +32,7 @@ use crate::elements::scene::{
 use crate::elements::withheld::Withheld;
 use crate::input::DeviceId;
 use crate::input::touch::FingerAction;
+use crate::output::capture::CaptureOutcome;
 use crate::testkit::client::{
     ClientToplevel, LayerSpec, PopupParent, PopupSpec, SourceEvent, TextInputRequest,
 };
@@ -726,12 +727,24 @@ impl OwnCapture {
         self.settle(h, app);
     }
 
-    /// What the frames asked for are drawn of.
-    fn drawn(&mut self, h: &mut Hiding, app: &mut TestClient) -> Vec<&'static str> {
+    /// What the frames asked for are drawn of; they are on their way.
+    fn draws(&mut self, h: &mut Hiding, app: &mut TestClient) -> Vec<&'static str> {
         let drawn = draw_offscreens(&mut h.fixture, &mut self.drawer, true);
-        self.drawer.complete();
         self.settle(h, app);
         drawn.into_iter().map(|(_, _, content)| content).collect()
+    }
+
+    /// The frames on their way come.
+    fn come(&mut self, h: &mut Hiding, app: &mut TestClient) {
+        self.drawer.complete();
+        self.settle(h, app);
+    }
+
+    /// [`Self::draws`], and they [`Self::come`].
+    fn drawn(&mut self, h: &mut Hiding, app: &mut TestClient) -> Vec<&'static str> {
+        let drawn = self.draws(h, app);
+        self.come(h, app);
+        drawn
     }
 
     fn settle(&mut self, h: &mut Hiding, app: &mut TestClient) {
@@ -760,8 +773,11 @@ fn a_hidden_windows_own_capture_is_black() {
     h.reload("");
     own.settle(&mut h, &mut app);
     assert!(!own.told(), "its last frame is black");
-    assert_eq!(own.drawn(&mut h, &mut app), ["window", "cursor image"]);
+    assert_eq!(own.draws(&mut h, &mut app), ["window"]);
+    assert!(!own.told(), "its next one is on its way");
+    own.come(&mut h, &mut app);
     assert!(own.told());
+    assert_eq!(own.drawn(&mut h, &mut app), ["cursor image"]);
 }
 
 /// A window in no decoration of kokeWM's, whose title no rule names any more.
@@ -780,8 +796,110 @@ fn the_cursor_comes_back_to_a_windows_own_capture_with_its_picture() {
     assert!(!h.hides());
     own.settle(&mut h, &mut app);
     assert!(!own.told(), "its last frame is black");
-    assert_eq!(own.drawn(&mut h, &mut app), ["window", "cursor image"]);
+    assert_eq!(own.draws(&mut h, &mut app), ["window"]);
+    assert!(!own.told(), "its next one is on its way");
+    own.come(&mut h, &mut app);
     assert!(own.told());
+    assert_eq!(own.drawn(&mut h, &mut app), ["cursor image"]);
+}
+
+/// A frame that shows the window again and never comes gives no cursor back: one that failed to
+/// be drawn, that the renderer refused, or that was withdrawn.
+#[test]
+fn no_cursor_comes_back_with_a_picture_that_does_not_come() {
+    for how in ["failed", "refused", "withdrawn"] {
+        let mut h = Hiding::new(HIDE_BANK);
+        let mut app = h.fixture.connect().expect("a client");
+        let toplevel = h.bank(&mut app);
+        let mut own = OwnCapture::new(&mut h, &mut app);
+        assert_eq!(own.drawn(&mut h, &mut app), ["withheld"]);
+        own.asks(&mut h, &mut app);
+        h.says(&mut app, toplevel, "News");
+        h.draws(&mut app, toplevel);
+        if how == "withdrawn" {
+            assert_eq!(own.draws(&mut h, &mut app), ["window"]);
+            h.fixture.state_mut().withdraw_captures();
+            own.come(&mut h, &mut app);
+        } else {
+            let state = h.fixture.state_mut();
+            for mut job in state.offscreen_captures(&mut |_, _, _| false) {
+                assert!(matches!(job.content, CaptureContent::Window(_)), "{how}");
+                let capture = job.captures.pop().expect("a frame");
+                if how == "refused" {
+                    capture.ticket.fulfil(CaptureOutcome::Refused);
+                }
+            }
+            own.settle(&mut h, &mut app);
+        }
+        assert!(!own.told(), "{how}");
+        if how == "refused" {
+            own.asks(&mut h, &mut app);
+        }
+        h.draws(&mut app, toplevel);
+        assert_eq!(own.drawn(&mut h, &mut app), ["window"], "{how}");
+        assert!(own.told(), "{how}");
+    }
+}
+
+/// A frame of before that comes after the share turned black gives no cursor back.
+#[test]
+fn no_cursor_stays_with_a_picture_of_before_that_comes_late() {
+    let mut h = Hiding::new(HIDE_BANK);
+    let mut app = h.fixture.connect().expect("a client");
+    let toplevel = h.bank(&mut app);
+    h.says(&mut app, toplevel, "News");
+    h.draws(&mut app, toplevel);
+    let mut own = OwnCapture::new(&mut h, &mut app);
+    assert_eq!(own.draws(&mut h, &mut app), ["window", "cursor image"]);
+    assert!(own.told());
+    h.says(&mut app, toplevel, "Bank");
+    h.draws(&mut app, toplevel);
+    own.settle(&mut h, &mut app);
+    assert!(!own.told());
+    h.says(&mut app, toplevel, "News");
+    h.draws(&mut app, toplevel);
+    own.come(&mut h, &mut app);
+    own.settle(&mut h, &mut app);
+    assert!(!own.told(), "it was asked for before the share was black");
+    own.asks(&mut h, &mut app);
+    assert_eq!(own.drawn(&mut h, &mut app), ["window"]);
+    assert!(own.told());
+}
+
+/// The share was to be black, and is not any more before a frame of it was drawn: the client's last
+/// picture shows what the next one would, which never comes.
+#[test]
+fn the_cursor_comes_back_to_a_picture_that_never_left() {
+    let mut h = Hiding::new(HIDE_BANK);
+    let mut app = h.fixture.connect().expect("a client");
+    let toplevel = h.bank(&mut app);
+    h.says(&mut app, toplevel, "News");
+    h.draws(&mut app, toplevel);
+    let mut own = OwnCapture::new(&mut h, &mut app);
+    assert_eq!(own.drawn(&mut h, &mut app), ["window", "cursor image"]);
+    // Drawn alone, so that the drawer's last change is the window's.
+    own.asks(&mut h, &mut app);
+    h.draws(&mut app, toplevel);
+    assert_eq!(own.drawn(&mut h, &mut app), ["window"]);
+
+    own.asks(&mut h, &mut app);
+    h.says(&mut app, toplevel, "Bank");
+    own.settle(&mut h, &mut app);
+    assert!(!own.told());
+    h.says(&mut app, toplevel, "News");
+    h.draws(&mut app, toplevel);
+    own.settle(&mut h, &mut app);
+    assert!(!own.told());
+    let drawn = draw_offscreens(&mut h.fixture, &mut own.drawer, false);
+    assert_eq!(drawn.len(), 1);
+    h.redrawn();
+    own.settle(&mut h, &mut app);
+    assert!(h.redrawn(), "the next iteration tells of it");
+    own.settle(&mut h, &mut app);
+    assert!(own.told());
+    own.come(&mut h, &mut app);
+    let state = own.lister.capture_frame_state(own.frame.expect("a frame"));
+    assert_eq!(state, Some(CaptureFrameState::Pending), "nothing was new");
 }
 
 /// The thumbnail of `key` for a window that rests at `rest`.

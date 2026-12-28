@@ -74,6 +74,50 @@ fn a_hidden_windows_cast_streams_black() {
     assert_eq!(stream.offers().len(), 1, "nothing is negotiated again");
 }
 
+/// The cursor a client captures over the window alone comes back as the cast queues the window's
+/// frame, not as the frame is drawn.
+#[test]
+fn the_cursor_over_a_hidden_windows_cast_comes_back_with_a_frame_queued() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let _dir = hiding_banks(&mut fixture);
+    let mut drawer = FakeCaptureDrawer::new();
+    fake_cursor(&mut fixture, 24);
+    let (mut app, toplevel) = mapped(&mut fixture);
+    says(&mut fixture, (&mut app, toplevel), "My Bank", true);
+    let window = fixture.state().windows().iter().next().expect("one").0;
+    let at = fixture.state().windows().shown_at(window).expect("shown");
+    fixture.pointer_at(at.x() + 10.0, at.y() + 10.0);
+    let id = published_window(&fixture);
+    let (_streams, stream) = window_cast(&mut fixture, id);
+    let mut lister = fixture.connect().expect("a client");
+    lister.bind_toplevel_list().expect("the list");
+    fixture.settle(&mut [&mut lister]).expect("settled");
+    let cursor = lister
+        .capture_foreign_toplevel_cursor(0)
+        .expect("a session");
+    let mut told = |fixture: &mut Fixture| {
+        fixture.settle(&mut [&mut lister]).expect("settled");
+        lister.cursor_capture_told(cursor).expect("told").on
+    };
+    assert_eq!(iteration(&mut fixture, &stream, &mut drawer).0, [WITHHELD]);
+    assert!(!told(&mut fixture));
+
+    says(&mut fixture, (&mut app, toplevel), "News", true);
+    next_deadline();
+    assert_eq!(offscreen_contents(&mut fixture, &mut drawer), [WINDOW]);
+    assert!(!told(&mut fixture), "it is on its way");
+    drawer.complete();
+    fixture.state_mut().refresh_published();
+    assert_eq!(stream.take_queued().len(), 1);
+    assert!(told(&mut fixture));
+}
+
+/// The contents of the next iteration's offscreens, drawn anew by `drawer` and not completed.
+fn offscreen_contents(fixture: &mut Fixture, drawer: &mut FakeCaptureDrawer) -> Vec<&'static str> {
+    let drawn = draw_offscreens(fixture, drawer, true).into_iter();
+    drawn.map(|(_, _, content)| content).collect()
+}
+
 /// A monitor's cast does not ride the output's own frame while a window in it is hidden: its
 /// frame comes from the draw without the window, and is queued as any other.
 #[test]

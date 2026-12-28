@@ -124,7 +124,7 @@ fn asks(sink: &mut CastSink) -> Ride {
         tone: CaptureTone::Clip,
         beyond_white: false,
     };
-    sink.ride(MonoTime::ORIGIN, true, 0, color, false)
+    sink.ride(MonoTime::ORIGIN, true, 0, color, false, None)
 }
 
 fn ride(sink: &mut CastSink) -> CaptureEncode {

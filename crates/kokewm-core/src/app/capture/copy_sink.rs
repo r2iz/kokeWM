@@ -23,6 +23,7 @@ use smithay::wayland::image_copy_capture::{CaptureFailureReason, Frame, FrameRef
 
 use super::dest_wait::{DestWaitHandle, DestWaitId};
 use super::tone::CaptureColor;
+use super::withheld::ShownFrame;
 use crate::capture::{
     CapturedFrame, CursorMode, FrameSink, ScenePoint, SinkError, SinkId, SinkRequest,
 };
@@ -100,6 +101,8 @@ struct Waiting {
     transform: Transform,
     /// Its source showed content that may go beyond SDR white when it rode.
     beyond_white: bool,
+    /// The frame it rode as, if it shows the window of a share.
+    shown: Option<ShownFrame>,
     _tracked: Tracked,
 }
 
@@ -124,6 +127,9 @@ pub(super) struct Followed {
     /// the source (a resize, a reload of what a window's share shows), the session's next
     /// frame, of the new size, is drawn at once (`follow_sink`).
     pub(super) refused: Option<Size<i32, Framebuffer>>,
+    /// The client has this frame of a share's window: it was delivered, or shows nothing the
+    /// client's last one does not.
+    pub(super) shown: Option<ShownFrame>,
 }
 
 impl CopySink {
@@ -205,6 +211,7 @@ impl CopySink {
             receipt: None,
             transform: self.transform,
             beyond_white: false,
+            shown: None,
             _tracked: tracked,
         });
     }
@@ -245,12 +252,13 @@ impl CopySink {
 
     /// The waiting frame rides an output's frame, `force`d or drawn only on a change,
     /// encoded with `color`: its encode, whose ticket the renderer answers. `None` without a
-    /// frame that waits to ride.
+    /// frame that waits to ride. A frame that shows the window of a share is `shown`.
     pub(super) fn ride(
         &mut self,
         now: MonoTime,
         force: bool,
         color: CaptureColor,
+        shown: Option<ShownFrame>,
     ) -> Option<CaptureEncode> {
         let request = self.wants(now)?;
         let waiting = self.waiting.as_mut()?;
@@ -258,6 +266,7 @@ impl CopySink {
         waiting.receipt = Some(receipt);
         waiting.transform = self.transform;
         waiting.beyond_white = color.beyond_white;
+        waiting.shown = shown;
         // The buffer holds the last frame in its tone: one of another tone is drawn whole.
         let retoned = self.last_tone.is_some_and(|tone| tone != color.tone);
         Some(CaptureEncode {
@@ -284,7 +293,10 @@ impl CopySink {
                     waiting.receipt = None;
                     followed.again = true;
                 }
-                Receipt::Answered(CaptureOutcome::Unchanged) => waiting.receipt = None,
+                Receipt::Answered(CaptureOutcome::Unchanged) => {
+                    waiting.receipt = None;
+                    followed.shown = waiting.shown;
+                }
                 Receipt::Answered(CaptureOutcome::Refused) => {
                     let waiting = self.waiting.take().expect("a waiting frame");
                     waiting.frame.fail(CaptureFailureReason::BufferConstraints);
@@ -326,8 +338,10 @@ impl CopySink {
                     damage: damage_rects(&drawn.drawn.damage, drawn.waited.size),
                     presented: drawn.at,
                 };
-                if let Err(e) = self.deliver(captured) {
-                    tracing::debug!(%e, "a captured frame was not delivered");
+                let shown = drawn.waited.shown;
+                match self.deliver(captured) {
+                    Ok(()) => followed.shown = shown,
+                    Err(e) => tracing::debug!(%e, "a captured frame was not delivered"),
                 }
             }
             Poll::Ready(Err(e)) => {
