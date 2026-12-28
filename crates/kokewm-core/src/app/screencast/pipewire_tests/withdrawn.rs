@@ -24,15 +24,17 @@ pub(super) struct Rig {
     pub(super) readers: Vec<Reader>,
     pub(super) stream: VideoStream,
     connection: PipeWire,
-    pub(super) reader_pw: Vec<PipeWire>,
+    reader_pw: Vec<PipeWire>,
     memory: HashMap<BufferId, std::fs::File>,
     pub(super) free: Vec<BufferId>,
     /// Whether frames flowed, as the stream was told, since [`Self::forget`].
     heard: Vec<bool>,
+    /// The stream takes in nothing it is told.
+    deaf: bool,
     /// How often the consumers were to negotiate again.
     renegotiated: usize,
-    pipewire: PrivatePipeWire,
-    sandbox: Sandbox,
+    _pipewire: PrivatePipeWire,
+    _sandbox: Sandbox,
 }
 
 impl Rig {
@@ -46,7 +48,7 @@ impl Rig {
     }
 
     /// The consumers are linked, and yet to negotiate.
-    pub(super) fn linked(test: &str, readers: usize) -> Self {
+    fn linked(test: &str, readers: usize) -> Self {
         let sandbox = sandbox(test);
         let pipewire = PrivatePipeWire::start(&sandbox).expect("a PipeWire");
         let remote = PipeWireRemote::new(sandbox.pipewire_remote()).unwrap();
@@ -70,9 +72,10 @@ impl Rig {
             memory: HashMap::new(),
             free: Vec::new(),
             heard: Vec::new(),
+            deaf: false,
             renegotiated: 0,
-            pipewire,
-            sandbox,
+            _pipewire: pipewire,
+            _sandbox: sandbox,
         };
         rig.until("the nodes are placed", |rig| {
             rig.stream.node().is_some() && rig.readers.iter().all(|r| r.node().is_some())
@@ -88,7 +91,7 @@ impl Rig {
     }
 
     /// What the stream offers.
-    pub(super) fn offer() -> StreamOffer {
+    fn offer() -> StreamOffer {
         StreamOffer {
             width: SIDE,
             height: SIDE,
@@ -100,12 +103,6 @@ impl Rig {
             }],
             cursor: false,
         }
-    }
-
-    /// Where its PipeWire is, for a consumer on a thread of its own.
-    pub(super) fn address(&self) -> (PipeWireRemote, ClientConfig) {
-        let remote = PipeWireRemote::new(self.sandbox.pipewire_remote()).unwrap();
-        (remote, client_config(&self.pipewire))
     }
 
     /// The stream takes in what it was told.
@@ -142,7 +139,9 @@ impl Rig {
 
     pub(super) fn turn(&mut self) {
         self.connection.dispatch().expect("a dispatch");
-        self.hear();
+        if !self.deaf {
+            self.hear();
+        }
         self.turn_readers();
     }
 
@@ -255,51 +254,67 @@ fn leaked(got: &[[u8; 4]]) -> usize {
     got.iter().filter(|pixel| **pixel == BEFORE).count()
 }
 
-/// The consumer paused for a moment and goes on, which the stream heard, when the cast is
-/// switched: a frame that waited for it is not handed over by the next one's cycle.
+/// The consumer paused for a moment and goes on when the cast is switched, which the stream heard
+/// of as it was, or all at once: a frame that waited for it is not handed over by any cycle after.
+/// What one handed over before is the consumer's own.
 #[test]
 fn a_consumer_that_went_on_gets_nothing_from_before_on_a_private_pipewire() {
-    let mut rig = Rig::new("p5-went-on", 1);
-    let mut without = 0;
-    for round in 0..ROUNDS {
-        let taken_back = round % 2 == 1;
-        rig.show(BEFORE, 0, 3);
-        rig.readers[0].set_active(false).expect("paused");
-        rig.until("it paused", |rig| {
-            !rig.readers[0].streaming() && rig.heard.last() == Some(&false)
-        });
-        for _ in 0..=round / 2 % 3 {
-            rig.queue(BEFORE);
-            rig.turn();
-        }
-        rig.forget();
-        rig.readers[0].set_active(true).expect("on");
-        rig.until("it goes on", |rig| {
-            rig.readers[0].streaming() && rig.heard.last() == Some(&true)
-        });
-        rig.forget();
-        if round / 4 % 2 == 1 {
-            rig.queue(BEFORE);
-        }
-        if taken_back {
-            rig.stream.take_back();
-            // What a cycle handed over before is the consumer's own.
-            for _ in 0..20 {
+    for at_once in [false, true] {
+        let mut rig = Rig::new("p5-went-on", 1);
+        let mut without = 0;
+        for round in 0..ROUNDS {
+            let taken_back = round % 2 == 1;
+            rig.show(BEFORE, 0, 3);
+            rig.forget();
+            rig.deaf = at_once;
+            rig.readers[0].set_active(false).expect("paused");
+            rig.until("it paused", |rig| {
+                !rig.readers[0].streaming() && (at_once || rig.heard.last() == Some(&false))
+            });
+            for _ in 0..=round / 2 % 3 {
+                rig.queue(BEFORE);
                 rig.turn();
             }
+            rig.readers[0].set_active(true).expect("on");
+            rig.until("it goes on", |rig| {
+                rig.readers[0].streaming() && (at_once || rig.heard.last() == Some(&true))
+            });
+            if at_once {
+                for _ in 0..10 {
+                    rig.turn();
+                }
+                assert!(rig.heard.is_empty(), "round {round}");
+                rig.deaf = false;
+                rig.hear();
+            }
+            assert_eq!(rig.heard, [false, true], "round {round}");
+            if round / 4 % 2 == 1 {
+                rig.queue(BEFORE);
+            }
+            // No cycle begins meanwhile.
+            for _ in 0..20 {
+                rig.turn_readers();
+            }
             rig.forget();
+            if taken_back {
+                rig.stream.take_back();
+                rig.hear();
+            }
+            for _ in 0..round / 8 * 10 {
+                rig.turn();
+            }
+            if round / 2 % 2 == 1 {
+                rig.miss();
+            }
+            let got = rig.show(AFTER, 0, 6);
+            if taken_back {
+                assert_eq!(leaked(&got), 0, "{at_once}, round {round}: {got:?}");
+            } else {
+                without += leaked(&got);
+            }
         }
-        if round / 2 % 2 == 1 {
-            rig.miss();
-        }
-        let got = rig.show(AFTER, 0, 6);
-        if taken_back {
-            assert_eq!(leaked(&got), 0, "round {round}: {got:?}");
-        } else {
-            without += leaked(&got);
-        }
+        assert!(without > 0, "nothing waited: this shows nothing");
     }
-    assert!(without > 0, "nothing waited: this shows nothing");
 }
 
 /// A pause that is over when the cast is switched has the consumer negotiate nothing: it gets

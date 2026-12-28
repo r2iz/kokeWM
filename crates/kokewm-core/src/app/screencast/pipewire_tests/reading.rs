@@ -4,6 +4,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::cast::{Cast, accepts};
 use super::withdrawn::{BEFORE, Rig};
 use super::*;
 
@@ -30,14 +31,14 @@ fn a_buffer_read_late_is_not_drawn_into_on_a_private_pipewire() {
     assert_eq!(rig.free, [], "it is read still");
 }
 
-/// Each frame of a consumer that takes several frames' time over one is whole, and the buffers it
-/// was slow with come round again.
+/// Each frame of a cast is whole for a consumer that takes several frames' time over one, and the
+/// buffers it was slow with come round again.
 #[test]
 fn a_consumer_that_takes_its_time_reads_whole_frames_on_a_private_pipewire() {
     const FRAMES: usize = 20;
-    let mut rig = Rig::linked("p5-takes-its-time", 0);
-    let (remote, config) = rig.address();
-    let node = rig.stream.node().expect("placed");
+    let mut cast = Cast::new("p5-takes-its-time", 0);
+    let (remote, config) = cast.address();
+    let node = cast.node;
     let done = Arc::new(AtomicBool::new(false));
     let (reads, read) = mpsc::channel();
     let reader = thread::spawn({
@@ -45,7 +46,7 @@ fn a_consumer_that_takes_its_time_reads_whole_frames_on_a_private_pipewire() {
         move || {
             let connection = PipeWire::connect(&remote, &config).expect("a connection");
             let mut reader =
-                Reader::new(&connection, "kokewm-test-slow", &Rig::offer(), false).expect("one");
+                Reader::new(&connection, "kokewm-test-slow", &accepts(), false).expect("one");
             reader.linger(Duration::from_millis(60));
             let mut linked = false;
             while !done.load(Ordering::Relaxed) {
@@ -62,23 +63,15 @@ fn a_consumer_that_takes_its_time_reads_whole_frames_on_a_private_pipewire() {
         }
     });
     let mut got: Vec<ReadFrame> = Vec::new();
-    let mut shown = 0u32;
-    for _ in 0..TIMEOUT.as_millis() / 4 {
-        rig.turn();
-        shown += 1;
-        if !rig.queue(shown.to_le_bytes()) {
-            rig.miss();
-        }
-        thread::sleep(Duration::from_millis(3));
+    cast.until("it reads", |_| {
         got.extend(read.try_iter());
-        if got.len() >= FRAMES {
-            break;
-        }
-    }
-    assert!(got.len() >= FRAMES, "{} frames", got.len());
-    let rewritten = got.iter().filter(|frame| frame.rewritten).count();
-    assert_eq!(rewritten, 0, "of {}, in {shown}", got.len());
-    assert!(shown as usize > got.len() * 2, "it was behind: {shown}");
+        got.len() >= FRAMES
+    });
     done.store(true, Ordering::Relaxed);
     reader.join().expect("the reader");
+    let rewritten = got.iter().filter(|frame| frame.rewritten).count();
+    assert_eq!(rewritten, 0, "of {}", got.len());
+    let seq = |frame: Option<&ReadFrame>| frame.and_then(|frame| frame.seq).expect("a header");
+    let shown = seq(got.last()) - seq(got.first());
+    assert!(shown > 2 * got.len() as u64, "it was behind: {shown}");
 }
