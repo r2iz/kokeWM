@@ -28,7 +28,7 @@ public sealed class EffectSpec
     /// <summary>Radians added to its own rotation; null: none.</summary>
     public Sym? Rotation { get; init; }
 
-    /// <summary>How far it is squeezed into its target (<see cref="EffectContext.Target"/>: a minimize's, else the middle of the output's bottom edge, as a close's), 0 to 1; null: not.</summary>
+    /// <summary>How far it is squeezed into its target (<see cref="EffectContext.Target"/>: a minimize's, else the middle of the output's bottom edge, as a close's; a close whose <see cref="EffectProp.Squeeze"/> goes on from a minimize's: that one's), 0 to 1; null: not.</summary>
     public Sym? Squeeze { get; init; }
 
     /// <summary>The crossfade from its old content, 0 (old) to 1 (new); null: none.</summary>

@@ -48,7 +48,7 @@ use crate::app::ui::text_cache::{
 };
 use crate::elements::effect::Radii;
 use crate::elements::layer::ClientClip;
-use crate::elements::ui::aero::AeroFrame;
+use crate::elements::ui::aero::{AeroFrame, GlassLie};
 use crate::elements::ui::{UiElementIds, UiOps, UiPiece, UiPlace};
 use crate::input::OutputId;
 use crate::wm::WindowId;
@@ -158,6 +158,8 @@ pub(crate) struct LatestPieces<T> {
     scale: Scale120,
     covers: Rectangle<i32, Physical>,
     geometry: Rectangle<i32, Logical>,
+    /// Where its client's blur lay, if it gave way to the decoration's glasses in the frame.
+    gave_way: Option<GlassLie>,
 }
 
 impl<T> LatestPieces<T> {
@@ -178,7 +180,24 @@ impl<T> LatestPieces<T> {
             scale,
             covers,
             geometry,
+            gave_way: None,
         }
+    }
+
+    /// The same pieces, in place of whose glasses the client's (`gave_way`) is drawn once the
+    /// window is drawn otherwise ([`GlassLie::gives_way`]).
+    pub(crate) fn with_blur_given_way(self, gave_way: Option<GlassLie>) -> Self {
+        Self { gave_way, ..self }
+    }
+
+    /// Where the window's glasses lay on the output, front to back: those the frame drew, and its
+    /// client's though it gave way to them.
+    pub(crate) fn glasses(&self) -> impl Iterator<Item = &GlassLie> {
+        let drawn = self.pieces.iter().filter_map(|piece| match piece {
+            UiPiece::Glass(glass) => Some(glass.lie()),
+            _ => None,
+        });
+        drawn.chain(&self.gave_way)
     }
 
     /// The window's geometry the pieces were drawn around.

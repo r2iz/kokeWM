@@ -107,6 +107,9 @@ pub(crate) struct GlassElement {
     /// What its pieces blur, as one value ([`GlassElement::look`]).
     look: CommitCounter,
     rights: GlassRights,
+    /// Whether the mask it is drawn through is there already
+    /// ([`GlassElement::through_a_drawn_mask`]).
+    mask_drawn: bool,
     /// Where it lies, before its frame made it ([`GlassElement::lie`]).
     lie: Rc<GlassLie>,
 }
@@ -204,20 +207,18 @@ impl GlassElement {
 
     /// Whether a client asked for it ([`GlassLie::of_client`]), else it is a decoration's.
     pub(crate) fn is_clients(&self) -> bool {
-        self.lie.region.is_some()
+        self.lie.is_clients()
     }
 
     /// Where it hides what lies behind it while its window rests, under a blur of it (absolute
-    /// physical px, out to whole ones): its pieces, or the whole box of one made mapped, which is
-    /// cut only around the client of a window that is turned or tilted. Nowhere while its own item
-    /// is translucent, as one that fades in.
+    /// physical px, out to whole ones): its pieces, or the box of one made mapped but the client
+    /// it leaves out ([`Self::hides_drawn_whole`]). Nowhere while its own item is translucent, as
+    /// one that fades in.
     pub(crate) fn hides(&self) -> Vec<Rectangle<i32, Physical>> {
         match self.drawn {
             _ if self.lie.multiply[3] < 1.0 => Vec::new(),
             GlassDrawn::Lying => self.regions().collect(),
-            GlassDrawn::Mapped(_) => {
-                (self.lie.around(&self.drawn)).unwrap_or_else(|| self.whole().into_iter().collect())
-            }
+            GlassDrawn::Mapped(_) => self.lie.but_its_client(),
             GlassDrawn::Masked(_) => {
                 let whole = self.whole();
                 self.clips
@@ -225,6 +226,18 @@ impl GlassElement {
                     .filter_map(|clip| clip.or(whole))
                     .collect()
             }
+        }
+    }
+
+    /// Where it hides it besides for as long as it is drawn whole ([`GlassLie::is_whole`]),
+    /// however it is drawn now: the client that it leaves out.
+    pub(crate) fn hides_drawn_whole(&self) -> Vec<Rectangle<i32, Physical>> {
+        match (&self.lie.hole, self.whole()) {
+            (Some(hole), Some(whole)) if self.lie.multiply[3] >= 1.0 => {
+                let hole = hole.as_slice().iter();
+                hole.filter_map(|r| r.intersection(whole)).collect()
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -241,14 +254,21 @@ impl GlassElement {
         shows.flat_map(|s| s.rects().iter().copied())
     }
 
+    /// The same glass drawn through a mask that an earlier frame drew (a ghost's, once for all):
+    /// its frame draws nothing of its region.
+    pub(crate) fn through_a_drawn_mask(self) -> Self {
+        Self {
+            mask_drawn: true,
+            ..self
+        }
+    }
+
     /// How many rectangles of a client's region its frame draws: on the output, or in its mask,
-    /// which a bent window's may draw anew in each frame (a ghost's was drawn as its window
-    /// closed).
+    /// which a bent window's may draw anew in each frame, a ghost's in the first that needs it.
     pub(crate) fn rects_drawn(&self) -> usize {
         match (&self.drawn, &self.lie.region) {
-            (GlassDrawn::Masked(_), Some(region)) if self.lie.ghost.is_none() => {
-                region.rects().len()
-            }
+            (GlassDrawn::Masked(_), _) if self.mask_drawn => 0,
+            (GlassDrawn::Masked(_), Some(region)) => region.rects().len(),
             _ => self.shown().count(),
         }
     }
@@ -663,6 +683,11 @@ impl GlassLie {
         }
     }
 
+    /// Whether a client asked for it ([`Self::of_client`]), else it is a decoration's.
+    pub(crate) fn is_clients(&self) -> bool {
+        self.region.is_some()
+    }
+
     /// The same glass moved by `by` whole physical px (into a closing window's ghost's image,
     /// as the bent layer moves the pieces: its shape, and its item's map taken along); `None`
     /// if it does not fit the coordinates.
@@ -739,14 +764,41 @@ impl GlassLie {
         }
     }
 
+    /// Whether `drawn` draws a decoration's glass whole, over the client that it leaves out too:
+    /// scaled and moved with its window, for as long as that lasts (judgment-log 136).
+    fn is_whole(drawn: &GlassDrawn) -> bool {
+        let upright = |under: &GlassMap| pieces::keeps_upright(&under.map);
+        drawn.mapped().is_some_and(upright)
+    }
+
     /// What of its box is drawn, as `drawn` says, around the client it leaves out where its window
-    /// is turned or tilted, and may stay so; `None`: all of it (also of one scaled and moved, for
-    /// as long as that lasts: judgment-log 136), but what its clips cut.
+    /// is turned or tilted, and may stay so; `None`: all of it ([`Self::is_whole`]), but what its
+    /// clips cut.
     fn around(&self, drawn: &GlassDrawn) -> Option<Vec<Rectangle<i32, Physical>>> {
-        let turned = |under: &GlassMap| !pieces::keeps_upright(&under.map);
-        let turned = drawn.mapped().is_some_and(turned);
-        let hole = self.hole.as_ref().filter(|_| turned)?;
-        Some(pieces::pieces_around(self.whole()?, Some(hole), &[]))
+        let turned = drawn.mapped().is_some() && !Self::is_whole(drawn);
+        (turned && self.hole.is_some()).then(|| self.but_its_client())
+    }
+
+    /// Its box, but the client it leaves out.
+    fn but_its_client(&self) -> Vec<Rectangle<i32, Physical>> {
+        let around = |whole| pieces::pieces_around(whole, self.hole.as_ref(), &[]);
+        self.whole().map_or_else(Vec::new, around)
+    }
+
+    /// What of `region`, a client's, is blurred as `drawn` says: all but where the glass of its
+    /// window's decoration, drawn whole, takes its place; `None` if nothing is.
+    fn left_of(region: &GlassRegion, drawn: &GlassDrawn) -> Option<GlassRegion> {
+        match Self::is_whole(drawn) {
+            true => region.given_way(),
+            false => Some(region.clone()),
+        }
+    }
+
+    /// Whether it is a client's that has no glass as `drawn` says only because its window's
+    /// decoration takes its place there: drawn otherwise it has one.
+    pub(crate) fn gives_way(&self, drawn: &GlassDrawn) -> bool {
+        let region = self.region.as_ref();
+        region.is_some_and(|region| Self::left_of(region, drawn).is_none())
     }
 
     /// Its glass in `frame` (an output's: whether its glasses blur, the output, its backdrops
@@ -796,10 +848,11 @@ impl GlassLie {
             shows,
         };
         // The pieces on the output blur; one off it draws nothing (its tint is clipped too).
-        let region = match self.around(drawn) {
+        let region = match (self.around(drawn), &self.region) {
             // All that is beside them is under the client.
-            Some(parts) => Some(GlassRegion::new(parts)?.beside(self.whole())),
-            None => self.region.clone(),
+            (Some(parts), _) => Some(GlassRegion::new(parts)?.beside(self.whole())),
+            (None, Some(region)) => Some(Self::left_of(region, drawn)?),
+            (None, None) => None,
         };
         let pieces: Rc<[Piece]> = match (region, drawn) {
             (region, GlassDrawn::Masked(mask)) => {
@@ -846,12 +899,13 @@ impl GlassLie {
             pieces,
             read_area,
             rights: GlassRights::Blurs,
+            mask_drawn: false,
             lie: Rc::new(self.clone()),
         })
     }
 
     /// Its whole box where it lies, out to whole px; `None` if it covers nothing.
-    fn whole(&self) -> Option<Rectangle<i32, Physical>> {
+    pub(crate) fn whole(&self) -> Option<Rectangle<i32, Physical>> {
         self.placed(&GlassDrawn::Lying).map(|placed| placed.bounds)
     }
 

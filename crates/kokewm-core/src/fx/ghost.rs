@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Closed windows' ghosts (m4-plan 3 の 37, 4.4; ADR-006 decision 6 and its M4 addendum on
 //! the release of ghosts): a window that closes is drawn on, from an image of its last
-//! contents, as it animates out.
+//! contents, as it animates out. It goes on from where its window was drawn, as large and as
+//! squeezed as it was, on every output it comes to ([`course`]); a policy's own effect does so
+//! in what it moves by the built-ins' channels.
 //!
 //! fx holds the image (`G`, a handle the app gives it: the renderer's snapshot, which holds
 //! no GPU object) and nothing else of the GPU. Two things end apart:
@@ -22,17 +24,20 @@ use std::collections::BTreeMap;
 
 use koke_anim::Anim;
 use koke_geom::{GlobalLogical, Point, Rect, Size};
+use koke_ir::Solver;
 use koke_time::MonoTime;
 
 use super::cpu_watch::WatchKind;
 use super::declared::{Evaluated, Run};
 use super::look::Look;
 use super::slide::moved;
-use super::{Fx, Instead, Place, SurfaceKey, TransitionChoice, VisualState};
+use super::{CpuMeter, EffectShare, Fx, Instead, Place, SurfaceKey, TransitionChoice, VisualState};
 use crate::input::OutputId;
 use crate::wm::turn::WindowTurn;
 use crate::wm::{Desk, WindowId};
+use course::{Course, Stop};
 
+mod course;
 #[cfg(test)]
 mod tests;
 
@@ -58,27 +63,101 @@ pub(super) struct Ghost<G> {
     desk: Desk,
     /// Its last contents; `None` until the app gives it.
     image: Option<G>,
+    left: LeftBy,
+    motion: GhostMotion,
+    /// Where each output's latest frame drew it.
+    footprint: BTreeMap<OutputId, Rect<f64, GlobalLogical>>,
+    /// Where it goes until its end, once an output that does not draw it asked.
+    course: Option<Course>,
+}
+
+/// What a closed window left its ghost, which stays as it animates out.
+#[derive(Copy, Clone, Debug)]
+struct LeftBy {
     /// The window's frame where it rested when it closed: what the transition moves.
     frame: Rect<f64, GlobalLogical>,
     /// What the image covers at rest, mapped as the frame is.
     area: Rect<f64, GlobalLogical>,
-    motion: GhostMotion,
     /// Multiplies the look's alpha: the window's standing alpha when it closed (its own
     /// opacity, its alpha in place), which its look never held.
     alpha: f64,
     /// How the user had turned the window when it closed (wrot): its look is laid over it, as a
     /// live window's is.
     turn: WindowTurn,
-    /// Where each output's latest frame drew it.
-    footprint: BTreeMap<OutputId, Rect<f64, GlobalLogical>>,
+}
+
+/// A ghost's image as a look of its window's frame draws it.
+struct Laid {
+    /// Where, but for the `look`.
+    drawn: Rect<f64, GlobalLogical>,
+    alpha: f64,
+    look: Option<GhostLook>,
+    /// Its turn in its plane, in radians.
+    rotation: f64,
+}
+
+impl LeftBy {
+    /// The image as `visual`, a look of the frame before the user's turn of it, draws it.
+    fn laid(&self, visual: VisualState) -> Laid {
+        let mut visual = visual;
+        if self.turn != WindowTurn::default() {
+            visual = visual.turned_by(self.turn);
+        }
+        visual.alpha *= self.alpha;
+        Laid {
+            drawn: mapped(self.area, self.frame, visual.drawn),
+            alpha: visual.alpha,
+            rotation: visual.rotation,
+            look: (!visual.is_upright()).then_some(GhostLook {
+                visual,
+                area: self.area,
+            }),
+        }
+    }
+}
+
+impl Laid {
+    /// The bounds of what it draws; `None` where it is drawn nowhere.
+    fn reach(&self) -> Option<Rect<f64, GlobalLogical>> {
+        self.look
+            .as_ref()
+            .map_or(Some(self.drawn), GhostLook::reach)
+    }
+
+    /// The same, as a stop of the ghost's course.
+    fn stop(&self) -> Stop {
+        let round = (self.look.as_ref())
+            .is_none_or(|look| look.visual.tilt.is_flat() && look.visual.squeeze.is_none());
+        Stop {
+            within: self.reach(),
+            rotation: self.rotation,
+            arm: round.then(|| self.arm()),
+        }
+    }
+
+    /// How far its furthest corner lies from the middle of its window's frame, which it turns
+    /// about.
+    fn arm(&self) -> f64 {
+        let Some(look) = &self.look else {
+            return 0.0;
+        };
+        let frame = look.visual.drawn;
+        let across = |x: f64| (x - (frame.left() + frame.right()) / 2.0).abs();
+        let down = |y: f64| (y - (frame.top() + frame.bottom()) / 2.0).abs();
+        let w = across(self.drawn.left()).max(across(self.drawn.right()));
+        let h = down(self.drawn.top()).max(down(self.drawn.bottom()));
+        w.hypot(h)
+    }
 }
 
 /// How a ghost animates out.
 #[derive(Debug)]
 pub(super) enum GhostMotion {
-    /// A built-in look; `end` is `None` past the end of time.
+    /// A built-in look; `end` is `None` past the end of time. What squeezed the window as it
+    /// closed goes on, `into` what it squeezed it into.
     Built {
-        look: Anim<Look>,
+        look: Box<Anim<Look>>,
+        into: Option<Rect<f64, GlobalLogical>>,
         end: Option<MonoTime>,
     },
     /// A declared close effect (m7-plan 4.4's closing commit): it runs what the close started
@@ -90,6 +169,65 @@ pub(super) enum GhostMotion {
         evaluated_at: Option<MonoTime>,
         waited: bool,
     },
+}
+
+impl GhostMotion {
+    /// The look of the window's frame, which rested at `frame`, that a frame for `target` draws:
+    /// a declared effect's as the frame evaluated it. `None`: nothing.
+    fn drawn_at(&self, target: MonoTime, frame: Rect<f64, GlobalLogical>) -> Option<VisualState> {
+        match self {
+            Self::Built { look, into, .. } => {
+                (!look.is_done(target)).then(|| look.sample(target).visual(frame, *into))
+            }
+            Self::Declared {
+                run, evaluated_at, ..
+            } => match run.last() {
+                Some(Evaluated::Look(visual)) if *evaluated_at == Some(target) => {
+                    Some(a_ghosts(run, visual.clone()))
+                }
+                _ => None,
+            },
+        }
+    }
+
+    /// The same at any time `t`, a declared effect evaluated for it.
+    fn look_at(
+        &self,
+        t: MonoTime,
+        frame: Rect<f64, GlobalLogical>,
+        solver: &mut Solver,
+    ) -> Option<VisualState> {
+        match self {
+            Self::Built { .. } => self.drawn_at(t, frame),
+            Self::Declared { run, .. } => match run.evaluate(frame, t, solver) {
+                Evaluated::Look(visual) => Some(a_ghosts(run, visual)),
+                Evaluated::Done | Evaluated::Broken => None,
+            },
+        }
+    }
+
+    /// Whether it ended at `now`.
+    fn is_over(&self, now: MonoTime) -> bool {
+        match self {
+            Self::Built { end, .. } => end.is_some_and(|end| now >= end),
+            Self::Declared { run, .. } => run.is_done(now),
+        }
+    }
+}
+
+/// What `run`, a declared close effect, does to a ghost of the look `visual` it gives: a policy's
+/// own all of it; the default package's, as the built-ins, moves, scales and fades it alone, and
+/// goes on with the squeeze its window closed in.
+fn a_ghosts(run: &Run, visual: VisualState) -> VisualState {
+    if run.effect().shapes_ghosts() {
+        return visual;
+    }
+    VisualState {
+        drawn: visual.drawn,
+        alpha: visual.alpha,
+        squeeze: visual.squeeze.filter(|_| run.goes_on_squeezed()),
+        ..VisualState::identity(visual.rest)
+    }
 }
 
 impl<G> Ghost<G> {
@@ -109,10 +247,7 @@ impl<G> Ghost<G> {
 
     /// Whether its transition ended at the simulation's `now`.
     pub(super) fn is_over(&self, now: MonoTime) -> bool {
-        match &self.motion {
-            GhostMotion::Built { end, .. } => end.is_some_and(|end| now >= end),
-            GhostMotion::Declared { run, .. } => run.is_done(now),
-        }
+        self.motion.is_over(now)
     }
 
     /// Whether it runs revision `revision` of declared effect `id`.
@@ -215,7 +350,13 @@ impl<G> Fx<G> {
         self.transitions.remove(&id);
         self.placed.retain(|&(placed, _), _| placed != id);
         self.meshes.forget(id);
-        Some(self.add_ghost(GhostPlace::Window, desk, frame, area, motion?, alpha, turn))
+        let left = LeftBy {
+            frame,
+            area,
+            alpha,
+            turn,
+        };
+        Some(self.add_ghost(GhostPlace::Window, desk, left, motion?))
     }
 
     /// How window `id`'s ghost animates out as `choice` says from `now`, going on from the
@@ -244,6 +385,9 @@ impl<G> Fx<G> {
         let hidden = Look::hidden(spec);
         let (duration, curve) = (spec.duration, spec.curve.clone());
         let going_on = self.transitions.get(&id).and_then(|t| t.motion_at(now));
+        // A ghost closes from where its window was drawn, and that is on the way into what
+        // squeezed the window, whatever the close names.
+        let into = going_on.as_ref().and_then(|going_on| going_on.into);
         let look = match going_on {
             Some(going_on) => Anim::continuing(
                 going_on.look,
@@ -256,7 +400,8 @@ impl<G> Fx<G> {
             None => Anim::new(Look::IDENTITY, hidden, now, duration, curve),
         };
         Some(GhostMotion::Built {
-            look,
+            look: Box::new(look),
+            into,
             end: now.checked_add(duration),
         })
     }
@@ -310,25 +455,26 @@ impl<G> Fx<G> {
         let (duration, curve) = (spec.duration, spec.curve.clone());
         let look = Anim::new(Look::faded(alpha), Look::faded(0.0), now, duration, curve);
         let motion = GhostMotion::Built {
-            look,
+            look: Box::new(look),
+            into: None,
             end: now.checked_add(duration),
         };
-        let upright = WindowTurn::default();
-        Some(self.add_ghost(GhostPlace::Surface, desk, area, area, motion, 1.0, upright))
+        let left = LeftBy {
+            frame: area,
+            area,
+            alpha: 1.0,
+            turn: WindowTurn::default(),
+        };
+        Some(self.add_ghost(GhostPlace::Surface, desk, left, motion))
     }
 
-    /// A new ghost, waiting for its image, its look's alpha multiplied by `alpha` and laid over
-    /// `turn`.
-    #[allow(clippy::too_many_arguments)]
+    /// A new ghost of what closed on `desk` and `left` it that, waiting for its image.
     fn add_ghost(
         &mut self,
         place: GhostPlace,
         desk: Desk,
-        frame: Rect<f64, GlobalLogical>,
-        area: Rect<f64, GlobalLogical>,
+        left: LeftBy,
         motion: GhostMotion,
-        alpha: f64,
-        turn: WindowTurn,
     ) -> GhostId {
         let ghost = GhostId(self.next_ghost);
         self.next_ghost += 1;
@@ -337,12 +483,10 @@ impl<G> Fx<G> {
             place,
             desk,
             image: None,
-            frame,
-            area,
+            left,
             motion,
-            alpha,
-            turn,
             footprint: BTreeMap::new(),
+            course: None,
         });
         ghost
     }
@@ -367,9 +511,10 @@ impl<G> Fx<G> {
         }
     }
 
-    /// The ghosts of `desk` that `output`'s frame (whose logical area is `area`) draws at
-    /// `target`, front to back (the latest closed in front), after [`Fx::begin_frame`]. A ghost drawn
-    /// makes the output need another frame.
+    /// The ghosts of `desk` that `output`'s frame (whose logical area is `area`) draws at `target`,
+    /// front to back (the latest closed in front), after [`Fx::begin_frame`]. A ghost drawn
+    /// makes the output need another frame, and so does one that has yet to come to it, as a
+    /// live window does ([`Fx::awaits`]).
     pub(crate) fn ghosts(
         &mut self,
         output: OutputId,
@@ -378,77 +523,37 @@ impl<G> Fx<G> {
         target: MonoTime,
     ) -> Vec<DrawnGhost<'_, G>> {
         self.evaluate_declared_ghosts(target);
+        let mut looks = Lookahead {
+            solver: self.solver.get_mut(),
+            share: self.share.get_mut(),
+            cpu: &*self.cpu,
+        };
         let mut drawn = Vec::new();
-        for ghost in self.ghosts.iter_mut().rev() {
-            let Ghost {
-                place,
-                desk: of,
-                image,
-                frame,
-                area: covers,
-                motion,
-                alpha: standing,
-                turn,
-                footprint,
-                ..
-            } = ghost;
-            let (visual, shaped) = match motion {
-                GhostMotion::Built { look, .. } => {
-                    let running = !look.is_done(target);
-                    (
-                        running.then(|| look.sample(target).visual(*frame, None)),
-                        false,
-                    )
-                }
-                GhostMotion::Declared {
-                    run, evaluated_at, ..
-                } => match run.last() {
-                    Some(Evaluated::Look(visual)) if *evaluated_at == Some(target) => {
-                        (Some(visual.clone()), run.effect().shapes_ghosts())
-                    }
-                    _ => (None, false),
-                },
-            };
-            let shown = image.as_ref().zip(visual).and_then(|(image, mut visual)| {
-                if !shaped {
-                    // The built-ins and the default package move, scale and fade a ghost alone.
-                    visual = VisualState {
-                        drawn: visual.drawn,
-                        alpha: visual.alpha,
-                        ..VisualState::identity(visual.rest)
-                    };
-                }
-                if *turn != WindowTurn::default() {
-                    visual = visual.turned_by(*turn);
-                }
-                visual.alpha *= *standing;
-                let at = mapped(*covers, *frame, visual.drawn);
-                let alpha = visual.alpha;
-                let look = (!visual.is_upright()).then_some(GhostLook {
-                    visual,
-                    area: *covers,
-                });
-                let reach = look.as_ref().map_or(Some(at), GhostLook::reach)?;
-                let shows = alpha > 0.0 && *of == desk && reach.intersects(area);
-                shows.then_some((image, at, alpha, look, reach))
+        let mut awaited = false;
+        for ghost in self.ghosts.iter_mut().rev().filter(|g| g.desk == desk) {
+            let laid = ghost.motion.drawn_at(target, ghost.left.frame);
+            let laid = laid.map(|visual| ghost.left.laid(visual));
+            let shown = laid.filter(|laid| laid.alpha > 0.0).and_then(|laid| {
+                let reach = laid.reach().filter(|reach| reach.intersects(area))?;
+                Some((laid, reach))
             });
-            match shown {
-                Some((image, at, alpha, look, reach)) => {
-                    footprint.insert(output, reach);
-                    drawn.push(DrawnGhost {
-                        image,
-                        place: *place,
-                        drawn: at,
-                        alpha,
-                        look,
-                    });
-                }
-                None => {
-                    footprint.remove(&output);
-                }
+            if ghost.image.is_none() || shown.is_none() {
+                ghost.footprint.remove(&output);
+                awaited |= ghost.image.is_some() && ghost.comes_to(area, target, &mut looks);
+                continue;
+            }
+            if let Some((image, (laid, reach))) = ghost.image.as_ref().zip(shown) {
+                ghost.footprint.insert(output, reach);
+                drawn.push(DrawnGhost {
+                    image,
+                    place: ghost.place,
+                    drawn: laid.drawn,
+                    alpha: laid.alpha,
+                    look: laid.look,
+                });
             }
         }
-        if !drawn.is_empty() {
+        if awaited || !drawn.is_empty() {
             self.moving.insert(output);
         }
         drawn
@@ -489,16 +594,6 @@ impl<G> Fx<G> {
         self.declared
             .get(&effect)
             .is_some_and(|effect| effect.bends_ghosts())
-    }
-
-    /// Whether ghost `ghost`'s close effect draws its glasses through masks: it bends the ghost
-    /// on a mesh, or draws it by a user's shader.
-    pub(crate) fn ghost_is_masked(&self, ghost: GhostId) -> bool {
-        let mut ghosts = self.ghosts.iter();
-        ghosts
-            .find(|g| g.id == ghost)
-            .and_then(Ghost::declared_run)
-            .is_some_and(|run| run.effect().masks_ghosts())
     }
 
     /// The images of the ghosts that have one, to change what they hold beside them.
@@ -567,7 +662,7 @@ impl<G> Fx<G> {
             }
             *waited = false;
             let before = self.cpu.taken();
-            let evaluated = run.evaluate(ghost.frame, target, solver);
+            let evaluated = run.evaluate(ghost.left.frame, target, solver);
             share.charge(run.effect(), self.cpu.taken().saturating_sub(before));
             run.keep(evaluated);
             *evaluated_at = Some(target);
@@ -602,6 +697,54 @@ impl<G> Fx<G> {
         for (output, at) in ghost.footprint {
             self.leftovers.entry(output).or_default().push(at);
         }
+    }
+}
+
+/// What evaluates the looks of declared close effects ahead of their frames, in the share of the
+/// frame that asks.
+struct Lookahead<'a> {
+    solver: &'a mut Solver,
+    share: &'a mut EffectShare,
+    cpu: &'a dyn CpuMeter,
+}
+
+impl<G> Ghost<G> {
+    /// Whether it comes to `area`, where it is not drawn at `from`, before its end: told by its
+    /// course, which the first to ask has worked out. While the frame's share is spent, it may.
+    fn comes_to(
+        &mut self,
+        area: &Rect<f64, GlobalLogical>,
+        from: MonoTime,
+        looks: &mut Lookahead<'_>,
+    ) -> bool {
+        if self.left.alpha <= 0.0 || self.motion.is_over(from) {
+            return false;
+        }
+        if self.course.is_none() {
+            let declared = matches!(self.motion, GhostMotion::Declared { .. });
+            if declared && looks.share.spent >= WatchKind::Effect.share() {
+                return true;
+            }
+            self.course = Some(self.course_from(from, looks));
+        }
+        (self.course.as_ref()).is_some_and(|course| course.comes_to(area, from))
+    }
+
+    fn course_from(&self, from: MonoTime, looks: &mut Lookahead<'_>) -> Course {
+        let Self { left, motion, .. } = self;
+        Course::of(
+            from,
+            |t| motion.is_over(t),
+            |t| {
+                let before = looks.cpu.taken();
+                let visual = motion.look_at(t, left.frame, looks.solver);
+                if let GhostMotion::Declared { run, .. } = motion {
+                    let spent = looks.cpu.taken().saturating_sub(before);
+                    looks.share.charge(run.effect(), spent);
+                }
+                visual.map_or(Stop::NOWHERE, |visual| left.laid(visual).stop())
+            },
+        )
     }
 }
 

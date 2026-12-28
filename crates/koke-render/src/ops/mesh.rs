@@ -21,6 +21,15 @@ pub const MESH_CELLS: u32 = 32;
 /// How many screen pixels the grid's boundary vertices reach past the surface.
 pub(crate) const MESH_MARGIN_PX: f64 = 1.0;
 
+/// The edge of a squeezed rectangle whose rows go to the target first.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SqueezeLead {
+    /// The bottom one: of a window minimized to a panel below it.
+    Bottom,
+    /// The top one.
+    Top,
+}
+
 /// A surface over the unit square, in the scene's Framebuffer space.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum MeshSurface {
@@ -28,10 +37,10 @@ pub enum MeshSurface {
     /// first row is the plane's top edge from left to right (Compiz's and Wayfire's wobbly).
     Bezier([Point<f64, Framebuffer>; 16]),
     /// `from` squeezed into `to` as `t` goes from 0 (`from` as it is) to 1 (`to`): the rows
-    /// nearer `to` narrow to its width and move into it first (Wayfire's squeezimize). The
-    /// squeeze is computed in its own space, where `from` and `to` lie, and `onto` maps it onto
-    /// the framebuffer (an output's transform); the surface covers `part` of the squeeze's
-    /// parameters (`from`'s unit square).
+    /// nearer the edge that `leads` narrow to `to`'s width and move into it first (Wayfire's
+    /// squeezimize). The squeeze is computed in its own space, where `from` and `to` lie, and
+    /// `onto` maps it onto the framebuffer (an output's transform); the surface covers `part` of
+    /// the squeeze's parameters (`from`'s unit square).
     Squeeze {
         /// The rectangle at `t = 0`.
         from: Rect<f64, Framebuffer>,
@@ -39,6 +48,9 @@ pub enum MeshSurface {
         to: Rect<f64, Framebuffer>,
         /// How far, in [0, 1] (clamped).
         t: f64,
+        /// The edge of `from` whose rows go first. The caller tells it, from what both lie at
+        /// before they are rounded to px: every draw of one window has to agree on it.
+        leads: SqueezeLead,
         /// The part of the squeeze's parameters the surface's unit square covers.
         part: MeshPart,
         /// The map of the squeeze's space onto the framebuffer.
@@ -107,13 +119,19 @@ impl MeshSurface {
         }))
     }
 
-    /// `from` squeezed into `to`, `t` of the way, in the framebuffer's space: the whole of
-    /// it, unmapped.
-    pub fn squeeze(from: Rect<f64, Framebuffer>, to: Rect<f64, Framebuffer>, t: f64) -> Self {
+    /// `from` squeezed into `to`, `t` of the way, the edge that `leads` first, in the
+    /// framebuffer's space: the whole of it, unmapped.
+    pub fn squeeze(
+        from: Rect<f64, Framebuffer>,
+        to: Rect<f64, Framebuffer>,
+        t: f64,
+        leads: SqueezeLead,
+    ) -> Self {
         Self::Squeeze {
             from,
             to,
             t,
+            leads,
             part: MeshPart::WHOLE,
             onto: Affine2::identity(),
         }
@@ -145,6 +163,7 @@ impl MeshSurface {
                 from,
                 to,
                 t,
+                leads,
                 part: own,
                 onto,
             } => {
@@ -153,6 +172,7 @@ impl MeshSurface {
                     from,
                     to,
                     t,
+                    leads,
                     part: MeshPart {
                         u: within(own.u, part.u),
                         v: within(own.v, part.v),
@@ -172,12 +192,14 @@ impl MeshSurface {
                 from,
                 to,
                 t,
+                leads,
                 part,
                 onto: own,
             } => Self::Squeeze {
                 from,
                 to,
                 t,
+                leads,
                 part,
                 onto: own.then(onto),
             },
@@ -201,6 +223,7 @@ impl MeshSurface {
                 from,
                 to,
                 t,
+                leads,
                 part,
                 onto,
             } => {
@@ -212,7 +235,7 @@ impl MeshSurface {
                 if !t.is_finite() || !part.v.iter().all(|v| v.is_finite()) {
                     return None;
                 }
-                let paces = part.v.map(|v| pace(from, to, *t, v));
+                let paces = part.v.map(|v| pace(*leads, *t, v));
                 let pairs = |of: [f64; 2], paces: [f64; 2]| {
                     of.into_iter().flat_map(move |x| paces.map(|p| (x, p)))
                 };
@@ -337,11 +360,12 @@ impl MeshSurface {
                 from,
                 to,
                 t,
+                leads,
                 part,
                 onto,
             } => {
                 let (u, v) = (mix(part.u[0], part.u[1], u), mix(part.v[0], part.v[1], v));
-                let Pace { across, down } = pace(from, to, *t, v);
+                let Pace { across, down } = pace(*leads, *t, v);
                 let left = mix(from.left(), to.left(), across);
                 let right = mix(from.right(), to.right(), across);
                 let y0 = mix(from.top(), from.bottom(), v);
@@ -363,19 +387,15 @@ struct Pace {
     down: f64,
 }
 
-/// Whether the rows of `from` nearer its bottom go to `to` first in a squeeze, else those nearer
-/// its top. The one place that decides it: `mesh.vert` is told (`plan::MeshPush`), as the f32 it
-/// has may put a target beside the window's middle on the other side of it.
-pub(crate) fn bottom_leads(from: &Rect<f64, Framebuffer>, to: &Rect<f64, Framebuffer>) -> bool {
-    to.top() + to.bottom() >= from.top() + from.bottom()
-}
-
-fn pace(from: &Rect<f64, Framebuffer>, to: &Rect<f64, Framebuffer>, t: f64, v: f64) -> Pace {
+fn pace(leads: SqueezeLead, t: f64, v: f64) -> Pace {
     let t = t.clamp(0.0, 1.0);
-    let below = bottom_leads(from, to);
     // Past the unit square (a shadow, a popup) a row leads no further than the edge: the part
     // starts from `from` and ends in `to` (CP-M4-4 R1-2).
-    let lead = (if below { v } else { 1.0 - v }).clamp(0.0, 1.0);
+    let lead = match leads {
+        SqueezeLead::Bottom => v,
+        SqueezeLead::Top => 1.0 - v,
+    };
+    let lead = lead.clamp(0.0, 1.0);
     let p = (2.0 * t - (1.0 - lead)).clamp(0.0, 1.0);
     Pace {
         across: smooth(f64::min(1.6 * p, 1.0)),
@@ -510,7 +530,7 @@ mod tests {
     fn a_squeeze_goes_from_its_first_rectangle_to_its_second() {
         let from = frect(100.0, 50.0, 500.0, 350.0);
         let to = frect(280.0, 700.0, 320.0, 720.0);
-        let at = |t: f64| MeshSurface::squeeze(from, to, t);
+        let at = |t: f64| MeshSurface::squeeze(from, to, t, SqueezeLead::Bottom);
         for (u, v) in [(0.0, 0.0), (0.3, 0.6), (1.0, 1.0)] {
             let start = (100.0 + 400.0 * u, 50.0 + 300.0 * v);
             let end = (280.0 + 40.0 * u, 700.0 + 20.0 * v);
@@ -541,8 +561,8 @@ mod tests {
                 let carried = |r: Rect<f64, Framebuffer>| {
                     (r.left() + r.width() * u, r.top() + r.height() * v)
                 };
-                let start = MeshSurface::squeeze(from, to, 0.0).part(beyond);
-                let end = MeshSurface::squeeze(from, to, 1.0).part(beyond);
+                let start = MeshSurface::squeeze(from, to, 0.0, SqueezeLead::Top).part(beyond);
+                let end = MeshSurface::squeeze(from, to, 1.0, SqueezeLead::Top).part(beyond);
                 assert!(
                     close(xy(start.point(s, t)), carried(from)),
                     "t = 0 at {u} {v}: {:?}",
@@ -558,12 +578,17 @@ mod tests {
     }
 
     #[test]
-    fn a_squeeze_upward_leads_with_its_top_row() {
+    fn the_edge_that_leads_a_squeeze_is_narrower() {
         let from = frect(100.0, 300.0, 500.0, 600.0);
         let to = frect(280.0, 0.0, 320.0, 20.0);
-        let mid = MeshSurface::squeeze(from, to, 0.5);
-        let width = |v: f64| mid.point(1.0, v).x() - mid.point(0.0, v).x();
-        assert!(width(0.0) < width(1.0), "{} {}", width(0.0), width(1.0));
+        let ends = |leads| {
+            let mid = MeshSurface::squeeze(from, to, 0.5, leads);
+            [0.0, 1.0].map(|v| mid.point(1.0, v).x() - mid.point(0.0, v).x())
+        };
+        let [top, bottom] = ends(SqueezeLead::Top);
+        assert!(top < bottom, "{top} {bottom}");
+        let [top, bottom] = ends(SqueezeLead::Bottom);
+        assert!(bottom < top, "{top} {bottom}");
     }
 
     #[test]
@@ -597,7 +622,8 @@ mod tests {
     fn a_collapsed_edge_reaches_no_margin() {
         // Squeezed into a point: every vertex is the point, none moves.
         let to = frect(5.0, 5.0, 5.0, 5.0);
-        let surface = MeshSurface::squeeze(frect(0.0, 0.0, 10.0, 10.0), to, 1.0);
+        let surface =
+            MeshSurface::squeeze(frect(0.0, 0.0, 10.0, 10.0), to, 1.0, SqueezeLead::Bottom);
         for vertex in surface.vertices(3, 1.0) {
             assert!(
                 close((vertex.at[0], vertex.at[1]), (5.0, 5.0)),
@@ -618,6 +644,7 @@ mod tests {
             frect(0.0, 0.0, 10.0, 10.0),
             frect(0.0, 0.0, 1.0, 1.0),
             f64::NAN,
+            SqueezeLead::Bottom,
         );
         assert_eq!(squeeze.bounds(), None);
     }
@@ -640,6 +667,7 @@ mod tests {
             frect(100.0, 50.0, 500.0, 350.0),
             frect(280.0, 700.0, 280.0, 700.0),
             0.4,
+            SqueezeLead::Bottom,
         );
         for surface in [bent(), squeeze] {
             for p in [
@@ -670,6 +698,7 @@ mod tests {
             frect(100.0, 50.0, 500.0, 350.0),
             frect(280.0, 700.0, 320.0, 720.0),
             0.5,
+            SqueezeLead::Bottom,
         );
         for surface in [bent(), squeeze] {
             let onto = turned();
@@ -704,8 +733,14 @@ mod tests {
         prop_oneof![
             prop::array::uniform16((coordinate(), coordinate()))
                 .prop_map(|points| MeshSurface::Bezier(points.map(|(x, y)| Point::new(x, y)))),
-            (rect(), rect(), -0.5..1.5f64)
-                .prop_map(|(from, to, t)| MeshSurface::squeeze(from, to, t)),
+            (rect(), rect(), -0.5..1.5f64, any::<bool>()).prop_map(|(from, to, t, top)| {
+                let leads = if top {
+                    SqueezeLead::Top
+                } else {
+                    SqueezeLead::Bottom
+                };
+                MeshSurface::squeeze(from, to, t, leads)
+            }),
         ]
     }
 
@@ -752,6 +787,7 @@ mod tests {
             frect(250.0, 100.0, 350.0, 200.0),
             frect(into.x(), into.y(), into.x(), into.y()),
             0.25,
+            SqueezeLead::Bottom,
         )
         .mapped(&about);
         let seen = surface.point(0.5, 29.0 / 32.0);
@@ -768,7 +804,9 @@ mod tests {
             frect(180.0, 1000.0, 220.0, 1020.0),
         );
         let bottom = |t| {
-            let bounds = MeshSurface::squeeze(from, to, t).bounds().unwrap();
+            let bounds = MeshSurface::squeeze(from, to, t, SqueezeLead::Bottom)
+                .bounds()
+                .unwrap();
             bounds.bottom()
         };
         assert!(bottom(0.0) <= 303.0, "{}", bottom(0.0));

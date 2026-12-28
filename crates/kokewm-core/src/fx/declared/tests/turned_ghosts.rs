@@ -93,8 +93,7 @@ fn a_default_close_effect_keeps_its_windows_turn_alone() {
     fx.set_rotation(window(1), 0.4);
     let own = fx.rotation(window(1));
     let ghost = ghost(&mut fx, &choice(1, Kind::Close, false), at_ms(10_000));
-    let ghost = ghost.expect("a ghost");
-    assert!(!fx.ghost_is_masked(ghost));
+    ghost.expect("a ghost");
     let look = ghost_looks(&mut fx, at_ms(10_050)).pop().expect("a ghost");
     let mut wanted = VisualState::identity(rest());
     (wanted.alpha, wanted.rotation) = (0.5, own);

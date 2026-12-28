@@ -1368,6 +1368,7 @@ mod tests {
                 from: rect(10.0, 5.0, 70.0, 40.0),
                 to: rect(48.0, 59.0, 52.0, 60.0),
                 t: 0.5,
+                leads: koke_render::ops::SqueezeLead::Bottom,
             },
         ];
         // Where the shape lies, and placed as a turned window that slides is (CP-M4-4 R1-1).
@@ -1992,6 +1993,7 @@ mod tests {
                 from: koke_geom::Rect::from_edges(0.0, 0.0, 20.0, 10.0).expect("a rect"),
                 to: koke_geom::Rect::from_edges(0.0, 0.0, 20.0, 10.0).expect("a rect"),
                 t: 0.0,
+                leads: koke_render::ops::SqueezeLead::Bottom,
             },
             map: koke_geom::Affine2::identity(),
             part: crate::elements::effect::MeshPart::WHOLE,

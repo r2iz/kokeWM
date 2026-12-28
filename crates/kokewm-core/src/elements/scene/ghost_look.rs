@@ -314,11 +314,11 @@ where
             let GhostMask { image, id, .. } =
                 (ghost.glass.masks.iter()).find(|mask| mask.glass == *glass.id())?;
             let mask = Sampled {
-                texture: r.snapshot_texture(*image)?,
+                texture: r.snapshot_texture((*image)?)?,
                 src: Rectangle::from_size(ghost.content.to_f64()),
                 transform: Transform::Normal,
             };
-            let commit = commit_of(&(glass.current_commit(), image.0));
+            let commit = commit_of(&(glass.current_commit(), image.map(|image| image.0)));
             let id = effects.id(id);
             let element = BentGlassElement::new(id, commit, mask, drawn, glass.blur()?, output)?;
             let ui: UiElement<R> = AeroElement::BentGlass(Box::new(element)).into();

@@ -2,6 +2,7 @@
 //! A turned window's glass, which blurs through a mask drawn on the window's plane, where a
 //! window is hidden: nothing of a hidden window shows through one, nor as one.
 
+use super::super::ghosts::minimize;
 use super::*;
 use crate::fx::Tilt;
 
@@ -116,11 +117,12 @@ fn a_hidden_turned_glass_window_leaves_only_black() {
     env.finish();
 }
 
-/// A hidden glass window closes as the user turned it, in its plane or in depth: each pixel of
-/// the capture is black, or what it is without the window, while the output shows it fade.
+/// A hidden glass window closes as it is drawn then, turned by the user in its plane or in depth,
+/// or on its way into a taskbar: each pixel of the capture is black, or what it is without the
+/// window, while the output shows it fade.
 #[test]
-fn a_hidden_window_closing_as_it_was_turned_leaves_only_black() {
-    let env = GpuTestEnv::new("a_hidden_window_closing_as_it_was_turned_leaves_only_black");
+fn a_hidden_window_closing_as_it_is_drawn_leaves_only_black() {
+    let env = GpuTestEnv::new("a_hidden_window_closing_as_it_is_drawn_leaves_only_black");
     let second = env.second_device();
     let dir = tempfile::tempdir().expect("a directory");
     let mut s = Session::start(&env, &[]);
@@ -133,7 +135,14 @@ fn a_hidden_window_closing_as_it_was_turned_leaves_only_black() {
     client.destroy_capture(capture);
 
     let tilt = Tilt::default().rotated(0.6, -0.4);
-    for (name, rotation, tilt) in [("turned", 0.3, Tilt::default()), ("tilted", 0.2, tilt)] {
+    let at = Size::new(24.0, 8.0).expect("a size");
+    let taskbar = Rect::new(Point::new(20.0, 220.0), at).expect("a target");
+    for (name, rotation, tilt, minimized) in [
+        ("turned", 0.3, Tilt::default(), false),
+        ("tilted", 0.2, tilt, false),
+        ("squeezed", 0.0, Tilt::default(), true),
+        ("squeezed as it was turned", 0.3, Tilt::default(), true),
+    ] {
         let secret = map_decorated_window(&mut s, &mut client);
         client.set_app_id(secret, SECRET).expect("an app ID");
         client
@@ -149,6 +158,13 @@ fn a_hidden_window_closing_as_it_was_turned_leaves_only_black() {
         state.redraw_scene();
         settle(&mut s, &mut client);
 
+        if minimized {
+            minimize(&mut s, true, taskbar, 4_000);
+            let before = s.app.stop.frames();
+            s.until(&mut client, "it is on its way", |s, _| {
+                s.app.stop.frames() > before + 20
+            });
+        }
         s.app.runtime.state_mut().animate_as_configured();
         client.destroy_toplevel(secret).expect("it goes");
         let gone = client.sync();
@@ -156,6 +172,12 @@ fn a_hidden_window_closing_as_it_was_turned_leaves_only_black() {
         s.until(&mut client, "its ghost shows", |s, c| {
             c.is_synced(gone) && ghosts(s) == 1
         });
+        let output = first_output(&s);
+        let scene = s.app.runtime.state_mut().scene_for(output);
+        let look = scene.ghosts.first().and_then(|ghost| ghost.look.as_ref());
+        let squeezed = look.is_some_and(|look| look.visual.squeeze.is_some());
+        assert_eq!(squeezed, minimized, "{name}: the premise");
+        drop(scene);
         let capture = capture_output(&mut s, &mut client);
         let pixels = captured(&mut s, &mut client, capture);
         client.destroy_capture(capture);

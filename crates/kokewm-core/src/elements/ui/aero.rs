@@ -85,6 +85,7 @@ mod drawn;
 mod fill;
 mod frame;
 mod glass;
+mod over;
 mod pieces;
 mod region;
 
@@ -109,7 +110,7 @@ pub(crate) use self::glass::{ClientGlass, GlassElement, GlassLie};
 pub(crate) use self::pieces::mapped_client_hole;
 #[cfg(test)]
 pub(crate) use self::pieces::{area, reach, read_region};
-pub(crate) use self::region::{GlassRegion, MAX_HOLES, cut, largest};
+pub(crate) use self::region::{GlassRegion, MAX_HOLES, cut, cut_all, largest};
 use super::{UiDraw, UiElement, UiElementIds, UiPiece, UiPlace};
 use smithay::backend::renderer::Renderer;
 

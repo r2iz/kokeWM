@@ -91,7 +91,7 @@ sealed class SqueezeAway : WindowEffect
         {
             Values = { squeeze },
             Animation = EffectMotion.FromTrigger(Animation.Timed(300)),
-            Squeeze = Sym.Clamp(squeeze.Current, 0.0, 1.0), // 出力の下端の中央へ縮む
+            Squeeze = Sym.Clamp(squeeze.Current, 0.0, 1.0), // 出力の下端の中央へ縮む（最小化の途中で閉じたときは、その行き先へ）
         };
     }
 }

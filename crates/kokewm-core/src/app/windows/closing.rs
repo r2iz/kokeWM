@@ -39,7 +39,8 @@
 //! A policy's own close effect that squeezes bends the ghost on squeezimize's mesh, so the
 //! closing commit asks the gate for `Effect::Squeezimize` too: refused, the ghost runs the
 //! rule's fallback; stopped on its way, it is drawn unbent for the rest of its time
-//! ([`State::scene_ghosts`]). How a ghost bends, turns or is shaded: `elements::scene::ghost_look`.
+//! ([`State::scene_ghosts`]), as is one that goes on with the squeeze its window closed in
+//! (admitted as that began). How a ghost bends, turns or is shaded: `elements::scene::ghost_look`.
 //!
 //! An overlay panel that unmaps (or goes) fades out the same way, from a snapshot of its last
 //! contents, as config.toml's `[animations]` fade the overlay panels (m4-plan E4; Wayfire's
@@ -81,13 +82,14 @@ use crate::capture::{AllNames, PictureOf};
 use crate::elements::effect::Radii;
 use crate::elements::ghost::{GhostGlass, GhostMask};
 use crate::elements::layer::ClientClip;
-use crate::elements::scene::SceneGhost;
+use crate::elements::scene::{SceneGhost, SceneSnapshot, UnsettledMask};
 use crate::fx::{
     CrossfadeId, EffectKind, EffectParams, GhostId, GhostLook, GhostPlace, Said, TransitionChoice,
     TransitionSpec, Trigger,
 };
 use crate::geom_bridge::render_scale_to_smithay;
 use crate::input::OutputId;
+use crate::vk_smithay::VkRenderer;
 use crate::vk_smithay::renderer::layers::LayerRenderer;
 use crate::vk_smithay::renderer::snapshots::{
     LastImport, NoSeed, SeedContext, Snapshot, SnapshotSeed,
@@ -109,7 +111,8 @@ pub(crate) struct FxImage {
     pub(crate) id: Id,
     pub(crate) src: smithay::utils::Rectangle<f64, smithay::utils::Buffer>,
     pub(crate) glasses: Rc<[GhostGlass]>,
-    /// The masks of those glasses that have one, for a ghost whose close effect draws them so.
+    /// The masks of those glasses that a frame settled, drawing its ghost through them
+    /// ([`State::draw_ghost_masks`]).
     pub(crate) masks: Vec<GhostMask<Snapshot>>,
     /// The window's client box in the image (its px, the snapshot's) and its rounded
     /// corners, for an image of its surfaces as they are: a ghost drawn from it shows that
@@ -149,8 +152,6 @@ pub(crate) struct WaitingSeed<W = SeedFor, T = VkTexture> {
     pub(crate) seed: SnapshotSeed,
     pub(crate) decoration: Option<GhostDecoration<T>>,
     pub(crate) clip: Option<ClientClip>,
-    /// Whether its ghost's close effect draws the glasses through masks (`Fx::ghost_is_masked`).
-    pub(crate) masked: bool,
 }
 
 /// What a closing window's ghost starts from.
@@ -311,7 +312,6 @@ impl State {
                 seed: start.seed,
                 decoration: start.decoration,
                 clip: start.clip,
-                masked: self.fx.ghost_is_masked(ghost),
             });
             // The built-in the rule says beside its declared effect (the bridge's `UserEffect`).
             let fallback = match rules {
@@ -546,7 +546,6 @@ impl State {
             seed,
             decoration: None,
             clip,
-            masked: false,
         });
     }
 
@@ -576,15 +575,13 @@ impl State {
     /// not, which ends what it was for), a ghost's holding the glasses `glasses` of its
     /// window's decoration (judgment-log 139; a crossfade's holds none) and showing `clip`,
     /// its window's client box in it through its rounded corners, if the image is the window's
-    /// surfaces as they are (UB4-7's rest), with the glasses' `masks` for a ghost its close
-    /// effect bends or shades. The submission that records the copy runs a snapshot pass for the effect
-    /// it is for.
+    /// surfaces as they are (UB4-7's rest). The submission that records the copy runs a snapshot
+    /// pass for the effect it is for.
     pub(crate) fn give_snapshot(
         &mut self,
         what: SeedFor,
         snapshot: Option<Snapshot>,
         glasses: Rc<[GhostGlass]>,
-        masks: Vec<GhostMask<Snapshot>>,
         clip: Option<ClientClip>,
     ) {
         let SeedFor { image: what, of } = what;
@@ -595,7 +592,7 @@ impl State {
                     snapshot,
                     id: Id::new(),
                     glasses,
-                    masks,
+                    masks: Vec::new(),
                     clip,
                     of,
                 }),
@@ -624,6 +621,33 @@ impl State {
         self.redraw_moved();
     }
 
+    /// The masks that output's frame of `scene` is the first to draw its ghosts' glasses through
+    /// (after their admission: `State::paint_ui_decorations`), each drawn for the frame's
+    /// submission if the frame admitted it, and given to `scene`; one past the frame's room, or
+    /// that `vk` cannot draw, is settled as none, and its glass shows its tint alone. Call once
+    /// the frame's other images are made: the pool's room is theirs first.
+    pub(crate) fn draw_ghost_masks(&mut self, vk: &mut VkRenderer, scene: &mut SceneSnapshot) {
+        for ghost in &mut scene.ghosts {
+            let unsettled = std::mem::take(&mut ghost.glass.unsettled);
+            if unsettled.is_empty() {
+                continue;
+            }
+            let mut images = self.fx.ghost_images_mut();
+            let Some(image) = images.find(|image| image.snapshot.key() == ghost.key) else {
+                continue;
+            };
+            for UnsettledMask { glass, admitted } in unsettled {
+                let Some(glass) = image.glasses.iter().find(|held| held.is(&glass)) else {
+                    continue;
+                };
+                let drawn = admitted.then(|| decorated::glass_mask(vk, &image.snapshot, glass));
+                let mask = GhostMask::of(glass, drawn.flatten());
+                ghost.glass.masks.push(mask.named(Snapshot::key));
+                image.masks.push(mask);
+            }
+        }
+    }
+
     /// koke-render dropped `draws` (it could not record them, or a draw they sample): the
     /// ghosts and crossfades whose snapshots they copy show nothing known, and end at once
     /// (J-1037); a ghost that lost a mask of its glasses alone goes on without that blur.
@@ -638,11 +662,12 @@ impl State {
                 .is_some_and(|draw| draws.contains(&draw))
         });
         for image in self.fx.ghost_images_mut() {
-            let dropped = |mask: &GhostMask<Snapshot>| {
-                let draw = mask.image.draw();
-                draw.is_some_and(|draw| draws.contains(&draw))
-            };
-            image.masks.retain(|mask| !dropped(mask));
+            for mask in &mut image.masks {
+                let draw = mask.image.as_ref().and_then(Snapshot::draw);
+                if draw.is_some_and(|draw| draws.contains(&draw)) {
+                    mask.image = None;
+                }
+            }
         }
         self.redraw_moved();
     }

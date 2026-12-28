@@ -28,7 +28,6 @@ use crate::app::ui::revision::UiSceneRevision;
 use crate::app::window_layers::bent::testing::{INSETS, framed, framed_looking};
 use crate::app::windows::closing::WaitingSeed;
 use crate::elements::effect::{Radii, RoundedArea, SdfShape};
-use crate::elements::ghost::GhostMask;
 use crate::elements::ui::aero::{
     AeroFrame, ClientCover, ClientGlass, GlassDrawn, GlassLie, GlassRegion, LyingImage,
 };
@@ -1085,7 +1084,6 @@ fn a_composition_never_takes_a_later_copys_room() {
             seed: seed(),
             decoration: Some(dressed()),
             clip: None,
-            masked: false,
         };
         let seeds = vec![waiting(0), waiting(1)];
         let images = seeds_imaged(
@@ -1106,7 +1104,6 @@ fn a_composition_never_takes_a_later_copys_room() {
                 pool.1.push(format!("layer of {copy}"));
                 Ok(format!("layer of {copy}"))
             },
-            |_: &mut Pool, _: &String, _| Vec::new(),
         );
         let images: Vec<(i32, Option<String>, usize)> = images
             .into_iter()
@@ -1131,86 +1128,6 @@ fn a_composition_never_takes_a_later_copys_room() {
             (1, Some("copy 1".to_owned()), 0)
         ],
         "the copies first: {done:?}"
-    );
-}
-
-/// A ghost its close effect bends gets the masks its glasses blur through on the mesh once
-/// every copy and every composition of the loop is made, so that a mask never takes their
-/// room; a ghost it does not bend asks for none, nor one whose composition was refused (its
-/// surfaces alone, no glass).
-#[test]
-fn a_bent_ghosts_masks_come_after_every_composition() {
-    let latest = latest(true);
-    let white = Color32F::new(1.0, 1.0, 1.0, 1.0);
-    let waiting = |what: &'static str, masked: bool| WaitingSeed {
-        what,
-        seed: SnapshotSeed::of_solids(&[(surfaces(), white)], 1.0).expect("a seed"),
-        decoration: Some(
-            GhostDecoration::of::<RecordingRenderer>(
-                window(),
-                Some(&latest),
-                Scale120::ONE,
-                surfaces(),
-                true,
-                geometry(),
-            )
-            .expect("dressed"),
-        ),
-        clip: None,
-        masked,
-    };
-    let mut done = Vec::new();
-    let images = seeds_imaged(
-        &mut done,
-        vec![
-            waiting("bent", true),
-            waiting("flat", false),
-            waiting("refused", true),
-        ],
-        |done: &mut Vec<String>, what: &&str, _| {
-            done.push(format!("copy {what}"));
-            Some((*what).to_owned())
-        },
-        |done: &mut Vec<String>, copy: &String, _| {
-            if copy == "refused" {
-                return Err("the pool refused the layer");
-            }
-            done.push(format!("compose {copy}"));
-            Ok(format!("composed {copy}"))
-        },
-        |done: &mut Vec<String>, image: &String, glasses| {
-            done.push(format!("mask {image}"));
-            let masks = glasses.iter();
-            masks
-                .map(|glass| GhostMask::of(glass, format!("mask of {image}")))
-                .collect()
-        },
-    );
-    let images: Vec<(&str, usize, Vec<String>)> = images
-        .into_iter()
-        .map(|image| {
-            let masks = image.masks.into_iter().map(|mask| mask.image).collect();
-            (image.what, image.glasses.len(), masks)
-        })
-        .collect();
-    assert_eq!(
-        images,
-        [
-            ("bent", 1, vec!["mask of composed bent".to_owned()]),
-            ("flat", 1, vec![]),
-            ("refused", 0, vec![]),
-        ]
-    );
-    assert_eq!(
-        done,
-        [
-            "copy bent",
-            "copy flat",
-            "copy refused",
-            "compose bent",
-            "compose flat",
-            "mask composed bent"
-        ]
     );
 }
 
@@ -1342,19 +1259,16 @@ fn a_ghost_of_the_surfaces_alone_keeps_its_clients_rounded_box() {
                 seed: seed(),
                 decoration: None,
                 clip: Some(undressed_clip),
-                masked: false,
             },
             WaitingSeed {
                 what: 1,
                 seed: seed(),
                 decoration: Some(dressed),
                 clip: None,
-                masked: false,
             },
         ],
         |_: &mut (), what: &i32, _| Some(*what),
         |_: &mut (), _: &i32, _| Err::<i32, _>("the pool refused the layer"),
-        |_: &mut (), _: &i32, _| Vec::new(),
     );
     let images: Vec<_> = images
         .into_iter()
@@ -1513,7 +1427,6 @@ fn a_refused_ghost_seed_alone_draws_a_clipped_plane() {
                 seed: SnapshotSeed::of_solids(&[(surfaces(), white)], 1.0).expect("a seed"),
                 decoration: Some(dressed()),
                 clip: None,
-                masked: false,
             }],
             |_: &mut (), _: &(), _| Some(copy),
             |_: &mut (), _: &SnapshotKey, _| {
@@ -1523,7 +1436,6 @@ fn a_refused_ghost_seed_alone_draws_a_clipped_plane() {
                     Ok(composed)
                 }
             },
-            |_: &mut (), _: &SnapshotKey, _| Vec::new(),
         );
         let [image] = images.as_slice() else {
             panic!("one image: {images:?}");

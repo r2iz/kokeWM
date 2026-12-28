@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::app::State;
-use crate::app::windows::closing::testing::{close_turned, mask_waiting_ghosts};
+use crate::app::windows::closing::testing::close_turned;
 use crate::elements::ui::aero::GlassDrawn;
 use crate::testkit::input_codes::{BTN_RIGHT, KEY_LEFTCTRL, KEY_LEFTMETA};
 use crate::testkit::user_shaders::thinning;
@@ -106,7 +106,6 @@ fn a_shaded_ghosts_glass_leaves_out_its_client_on_the_gpu() {
             close_turned(state, TURN - own);
 
             let start = close(&mut gpu, &mut client, toplevel);
-            mask_waiting_ghosts(gpu.fixture().state_mut());
             let scene = scene_of(&mut gpu, after(start, 40), Some(&thinning(1.0)));
             let [ghost] = &scene.ghosts[..] else {
                 panic!("{what}: its ghost: {}", scene.ghosts.len());
@@ -217,6 +216,55 @@ fn a_policys_own_close_bends_a_window_the_user_turned_on_the_gpu() {
         for decoration in ["frame", "glass"] {
             bends_as_the_live_window(120, decoration, Some(turn));
         }
+    }
+}
+
+/// A window the user tilted keeps its plane as its close squeezes it, and so does its glass: its
+/// ghost has no mask drawn, which would take the room another ghost's needs, whichever of the
+/// two closes first.
+#[test]
+fn a_tilted_windows_ghost_has_no_mask_drawn_on_the_gpu() {
+    for tilted_first in [true, false] {
+        let what = format!("closing-no-mask-{tilted_first}");
+        let mut gpu = desk(&what, Scale120::ONE);
+        let mut client = gpu.fixture().connect().expect("a client");
+        let behind = map_behind(&mut gpu, &mut client);
+        let mut open = [(5.0, 24.0), (120.0, 24.0)]
+            .map(|at| map_decorated(&mut gpu, &mut client, glass_frame(), at));
+        let state = gpu.fixture().state_mut();
+        for (_, id) in open {
+            publish(state, id, glass_frame());
+        }
+        let tilted = Tilt::default().rotated(0.5, -0.4);
+        state.fx_mut().set_tilt(open[0].1, tilted);
+        close_bent(state, Some(FAR));
+        let scene = scene_of(&mut gpu, MonotonicClock.now(), None);
+        shown(&mut gpu, &scene);
+
+        if !tilted_first {
+            open.reverse();
+        }
+        close(&mut gpu, &mut client, open[0].0);
+        let start = close(&mut gpu, &mut client, open[1].0);
+        limit(&mut gpu, Room::OneMask);
+        let scene = scene_of(&mut gpu, after(start, 40), None);
+        gpu.renderer()
+            .borrow_mut()
+            .set_offscreen_budget(koke_render::Renderer::OFFSCREEN_BUDGET);
+        let mut drawn: Vec<_> = (scene.ghosts.iter())
+            .map(|ghost| {
+                let masked = matches!(ghost.glass.drawn, Some(GlassDrawn::Masked(_)));
+                (masked, ghost.glass.glasses.len(), masks_drawn(ghost))
+            })
+            .collect();
+        drawn.sort_unstable();
+        assert_eq!(
+            drawn,
+            [(false, 1, 0), (true, 1, 1)],
+            "{what}: the tilted one, then the other"
+        );
+        shown(&mut gpu, &scene);
+        finish(gpu, client, &[open[0].0, open[1].0, behind[1], behind[0]]);
     }
 }
 

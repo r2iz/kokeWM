@@ -3,7 +3,7 @@
 //! part of the window's picture.
 
 use koke_geom::{Affine2, Framebuffer, Point};
-use koke_render::ops::{MESH_CELLS, MeshPart as RenderedPart, MeshSurface};
+use koke_render::ops::{MESH_CELLS, MeshPart as RenderedPart, MeshSurface, SqueezeLead};
 
 use super::*;
 use crate::elements::effect::{MeshShape, Radii};
@@ -35,6 +35,7 @@ fn a_part_of_the_picture_is_within_its_reach_wherever_the_mesh_draws_it() {
                     from: frame,
                     to: into,
                     t,
+                    leads: SqueezeLead::Bottom,
                 },
                 map,
                 part: whole,
@@ -46,7 +47,7 @@ fn a_part_of_the_picture_is_within_its_reach_wherever_the_mesh_draws_it() {
             frame,
             size: picture.size(),
         }));
-        let surface = MeshSurface::squeeze(on(frame), on(into), t)
+        let surface = MeshSurface::squeeze(on(frame), on(into), t, SqueezeLead::Bottom)
             .part(RenderedPart {
                 u: whole.u,
                 v: whole.v,

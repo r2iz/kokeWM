@@ -50,8 +50,7 @@ pub use blur::{BlurFilter, Glass, GlassId};
 pub(crate) use mesh::MESH_MARGIN_PX;
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use mesh::MeshVertex;
-pub(crate) use mesh::bottom_leads;
-pub use mesh::{MESH_CELLS, MeshDraw, MeshPart, MeshSurface};
+pub use mesh::{MESH_CELLS, MeshDraw, MeshPart, MeshSurface, SqueezeLead};
 pub use paint::{
     BlendMode, Gradient, GradientShape, GradientStop, ImageAnchor, ImageFit, ImagePaint, Paint,
     Straight,

@@ -14,7 +14,7 @@ use super::{
     AdaptPush, Draw, Ndc, PipelineKind, Push, Source, damage_scissors, gpu_filter, plane_uv,
 };
 use crate::blur::BlurLayout;
-use crate::ops::{BlurFilter, MESH_CELLS, MESH_MARGIN_PX, MeshDraw, MeshSurface, bottom_leads};
+use crate::ops::{BlurFilter, MESH_CELLS, MESH_MARGIN_PX, MeshDraw, MeshSurface, SqueezeLead};
 
 /// The push constant block `Mesh` of `mesh.vert` (240 bytes), whose first members are the
 /// block `Plane` of `plane.frag`.
@@ -23,7 +23,7 @@ pub(crate) struct MeshPush {
     /// A Bézier patch's control points; a squeeze's `from` and `to` rectangles (left, top,
     /// right, bottom) in the first four, its part (u0, v0, u1, v1) in the next two, and the
     /// rows of its map onto the framebuffer (a, b, tx, 0, c, d, ty, 0) in the 9th to 12th, 1
-    /// in place of the first 0 where its top rows go first ([`bottom_leads`]).
+    /// in place of the first 0 where its top rows go first ([`SqueezeLead::Top`]).
     pub(crate) points: [[f32; 2]; 16],
     /// Framebuffer pixels to clip coordinates: `x · ndc[0] + ndc[2]`, `y · ndc[1] + ndc[3]`.
     pub(crate) ndc: [f32; 4],
@@ -64,6 +64,7 @@ impl MeshPush {
                 from,
                 to,
                 t,
+                leads,
                 part,
                 onto,
             } => {
@@ -74,7 +75,10 @@ impl MeshPush {
                 points[4] = [part.u[0] as f32, part.v[0] as f32];
                 points[5] = [part.u[1] as f32, part.v[1] as f32];
                 // The map's rows as two vec4 (a, b, tx, top_leads) and (c, d, ty, 0).
-                let top_leads = if bottom_leads(&from, &to) { 0.0 } else { 1.0 };
+                let top_leads = match leads {
+                    SqueezeLead::Bottom => 0.0,
+                    SqueezeLead::Top => 1.0,
+                };
                 for (k, [a, b, tx]) in onto.rows().into_iter().enumerate() {
                     points[8 + 2 * k] = [a as f32, b as f32];
                     points[9 + 2 * k] = [tx as f32, [top_leads, 0.0][k]];
@@ -373,6 +377,7 @@ mod tests {
             frect(10.0, 20.0, 50.0, 30.0),
             frect(100.0, 90.0, 104.0, 92.0),
             1.5,
+            SqueezeLead::Top,
         );
         let draws = draws(&mesh(squeeze, vec![Rect::from_size(scene())]));
         let Push::Mesh(push) = draws[0].push else {
@@ -384,6 +389,7 @@ mod tests {
             &push.points[..4],
             &[[10.0, 20.0], [50.0, 30.0], [100.0, 90.0], [104.0, 92.0]]
         );
+        assert_eq!(push.points[9][1], 1.0, "its top rows first");
         assert_eq!(
             draws[0].scissor,
             Rect::from_edges(97, 87, 107, 95).unwrap(),
@@ -401,6 +407,7 @@ mod tests {
             frect(10.0, 20.0, 50.0, 30.0),
             frect(100.0, 90.0, 104.0, 92.0),
             0.5,
+            SqueezeLead::Bottom,
         )
         .part(crate::ops::MeshPart {
             u: [-0.25, 1.0],
@@ -445,10 +452,10 @@ mod tests {
         [row(8), row(10)]
     }
 
-    /// Finding A of the second look at the bent windows: which of a squeeze's rows go first is
-    /// decided once. A target that lies beside the window's middle by less than an f32 tells (one
-    /// below it, the window turned by a quarter) had the shader take the other rows than the
-    /// bounds are worked out for: a glass's blur was cut off where the mesh drew it.
+    /// Finding A of the second look at the bent windows: the shader takes the rows first that the
+    /// bounds are worked out for, those the squeeze tells, wherever the target lies beside the
+    /// window's middle (one below it, the window turned by a quarter, no f32 tells): a glass's
+    /// blur was cut off where the mesh drew it.
     #[test]
     fn a_squeeze_beside_its_target_is_drawn_where_its_bounds_say() {
         let turn = f64::from(std::f32::consts::FRAC_PI_2);
@@ -456,11 +463,15 @@ mod tests {
             .then(&koke_geom::Affine2::rotation(turn))
             .then(&koke_geom::Affine2::translation(300.0, 1100.0));
         let into = about.inverse().unwrap().map(Point::new(300.0, 1600.0));
-        for into_y in [into.y(), 1100.0, 1100.0 + 2e-5] {
+        let beside = [into.y(), 1100.0, 1100.0 + 2e-5];
+        for (into_y, leads) in (beside.into_iter())
+            .flat_map(|y| [SqueezeLead::Bottom, SqueezeLead::Top].map(move |leads| (y, leads)))
+        {
             let window = MeshSurface::squeeze(
                 frect(250.0, 1050.0, 350.0, 1150.0),
                 frect(into.x(), into_y, into.x(), into_y),
                 0.25,
+                leads,
             )
             .mapped(&about);
             // A glass 6 to 14 px from the bottom, with the cells of the grid it touches.
@@ -479,7 +490,10 @@ mod tests {
                 let [x, y] = drawn_by_the_shader(&push, at);
                 let there = window.point(at[0].into(), at[1].into());
                 let apart = (f64::from(x) - there.x()).hypot(f64::from(y) - there.y());
-                assert!(apart < 0.01, "{at:?}: {x}, {y}, not {there:?} ({into_y})");
+                assert!(
+                    apart < 0.01,
+                    "{at:?}: {x}, {y}, not {there:?} ({into_y}, {leads:?})"
+                );
                 let drawn = Point::new(f64::from(x), f64::from(y));
                 let in_the_glass = (glass.v[0]..=glass.v[1]).contains(&at[1].into());
                 assert!(!in_the_glass || bounds.contains_point(drawn), "{at:?}");

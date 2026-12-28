@@ -16,6 +16,7 @@ use crate::app::windows::closing::testing::{BEND, close_bent};
 use crate::fx::{DeclaredChoice, ShaderLook, Tilt};
 use crate::testkit::user_shaders::{cutting, install};
 
+mod clients;
 mod turned;
 
 /// How far a window of [`WINDOW`] is squeezed toward the middle of the desk's bottom edge in
@@ -259,8 +260,8 @@ fn bends_as_the_live_window(wire: u32, decoration: &str, turned: Option<Turn>) {
         let [ghost] = &scene.ghosts[..] else {
             panic!("{what}: its ghost: {}", scene.ghosts.len());
         };
-        let masks = usize::from(glass);
-        assert_eq!(ghost.glass.masks.len(), masks, "{what}: its glass's mask");
+        let masks = usize::from(glass && tilt.is_flat());
+        assert_eq!(masks_drawn(ghost), masks, "{what}: its glass's masks");
         let ghost = shown(&mut gpu, &scene);
         assert_lies_as(&mut gpu, &format!("{what}{name}"), live, &ghost);
         gpu.assert_corrected_once(&scene, &format!("{what}{name}-corrected"));
@@ -268,44 +269,59 @@ fn bends_as_the_live_window(wire: u32, decoration: &str, turned: Option<Turn>) {
     finish(gpu, client, &[toplevel, behind[1], behind[0]]);
 }
 
-/// The room the offscreen pool gives a dressed ghost of the one seed that waits.
+/// How many of the glasses of `ghost` have their masks.
+fn masks_drawn(ghost: &crate::elements::scene::SceneGhost) -> usize {
+    let masks = ghost.glass.masks.iter();
+    masks.filter(|mask| mask.image.is_some()).count()
+}
+
+/// The room the offscreen pool gives the dressed ghosts of the seeds that wait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Room {
-    /// For its copy alone: its composition is refused.
+    /// For their copies alone: their compositions are refused.
     Copy,
-    /// For its copy and its composition: the mask of its glass is refused.
+    /// For their copies and their compositions: the masks of their glasses are refused.
     Composition,
+    /// For their copies, their compositions and the largest of their masks.
+    OneMask,
 }
 
 /// Limits the pool to `room`.
 fn limit(gpu: &mut GpuFixture, room: Room) {
-    use crate::vk_smithay::{VkRenderer, VkSmithayError};
-    let size = {
-        let seeds = &gpu.fixture().state().closing.seeds;
-        let [seed] = seeds.as_slice() else {
-            panic!("one seed: {seeds:?}");
-        };
-        let size = seed.seed.size();
-        smithay::utils::Size::<i32, smithay::utils::Buffer>::from((size.w, size.h))
-    };
+    use crate::vk_smithay::VkSmithayError;
+    use koke_render::OffscreenKind::{Layer, Snapshot};
+    let seeds = gpu.fixture().state().closing.seeds.iter();
+    let sizes: Vec<_> = seeds.map(|waiting| waiting.seed.size()).collect();
     let renderer = gpu.renderer();
     let mut vk = renderer.borrow_mut();
     vk.sweep_caches();
     vk.set_offscreen_budget(0);
-    let needed = |vk: &mut VkRenderer, kind| match vk.create_offscreen(kind, size) {
-        Err(VkSmithayError::Render(koke_render::RenderError::OverBudget {
-            needed,
-            in_use,
-            ..
-        })) => (needed, in_use),
-        other => panic!("the budget refuses the probe: {other:?}"),
+    let (mut held, mut needed) = (0, Vec::new());
+    for kind in [Snapshot, Layer] {
+        let sizes = sizes.iter().map(|size| (size.w, size.h).into());
+        let images = sizes.map(|size| match vk.create_offscreen(kind, size) {
+            Err(VkSmithayError::Render(koke_render::RenderError::OverBudget {
+                needed,
+                in_use,
+                ..
+            })) => {
+                held = in_use;
+                needed
+            }
+            other => panic!("the budget refuses the probe: {other:?}"),
+        });
+        needed.push(images.collect::<Vec<u64>>());
+    }
+    let [copies, layers] = &needed[..] else {
+        unreachable!("two kinds");
     };
-    let (copy, in_use) = needed(&mut vk, koke_render::OffscreenKind::Snapshot);
-    let (layer, _) = needed(&mut vk, koke_render::OffscreenKind::Layer);
-    vk.set_offscreen_budget(match room {
-        Room::Copy => in_use + copy,
-        Room::Composition => in_use + copy + layer,
-    });
+    let all = |images: &[u64]| images.iter().sum::<u64>();
+    let past_the_copies = match room {
+        Room::Copy => 0,
+        Room::Composition => all(layers),
+        Room::OneMask => all(layers) + layers.iter().max().expect("a seed"),
+    };
+    vk.set_offscreen_budget(held + all(copies) + past_the_copies);
 }
 
 /// How many pixels of `image` below row `y` are the white client's.
@@ -348,7 +364,7 @@ fn a_bent_ghost_the_pool_refuses_images_keeps_its_bend_on_the_gpu() {
             let [ghost] = &scene.ghosts[..] else {
                 panic!("{what}: its ghost: {}", scene.ghosts.len());
             };
-            (ghost.glass.glasses.len(), ghost.glass.masks.len())
+            (ghost.glass.masks.len(), masks_drawn(ghost))
         };
         let images = gpu.fixture().state().fx().ghost_images();
         let dressed: Vec<_> = images.map(|image| image.glasses.len()).collect();
@@ -360,18 +376,18 @@ fn a_bent_ghost_the_pool_refuses_images_keeps_its_bend_on_the_gpu() {
         );
         match room {
             Some(Room::Copy) => assert_eq!(counts(&scene), (0, 0), "its surfaces alone"),
-            Some(Room::Composition) => assert_eq!(counts(&scene), (0, 0), "no mask, no blur"),
+            Some(_) => assert_eq!(counts(&scene), (1, 0), "no mask, no blur"),
             None => {
                 assert_eq!(counts(&scene), (1, 1), "its mask");
                 let state = gpu.fixture().state_mut();
                 let draws: Vec<_> = (state.fx().ghost_images())
                     .flat_map(|image| image.masks.iter())
-                    .filter_map(|mask| mask.image.draw())
+                    .filter_map(|mask| mask.image.as_ref()?.draw())
                     .collect();
                 assert_eq!(draws.len(), 1, "the mask's draw");
                 state.offscreen_dropped(&draws);
                 scene = scene_of(&mut gpu, after(start, 45), None);
-                assert_eq!(counts(&scene), (0, 0), "dropped");
+                assert_eq!(counts(&scene), (1, 0), "dropped");
             }
         }
         let bent = shown(&mut gpu, &scene);

@@ -98,14 +98,6 @@ pub(crate) fn close_turned(state: &mut State, radians: f32) {
     close_by(state, turn, Some(radians));
 }
 
-/// The ghosts of `state` that wait for their images are given their glasses' masks, as those a
-/// user's shader draws are (`testkit::user_shaders`: its look is set where the app resolves it).
-pub(crate) fn mask_waiting_ghosts(state: &mut State) {
-    for seed in &mut state.closing.seeds {
-        seed.masked = true;
-    }
-}
-
 fn close_by(state: &mut State, bend: DeclareEffect, held: Option<f32>) {
     state.fx_mut().set_cpu_meter(Rc::new(Untimed));
     let effects = EffectSet::of([bend]);

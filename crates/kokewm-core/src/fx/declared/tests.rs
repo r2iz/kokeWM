@@ -26,6 +26,8 @@ use crate::input::OutputId;
 use crate::testkit::log_capture::capture;
 use crate::wm::{Desk, WindowId};
 
+mod awaited_ghosts;
+mod squeezed_ghosts;
 mod turned_ghosts;
 
 const OUT: OutputId = OutputId(1);
@@ -1265,8 +1267,7 @@ fn a_policys_own_close_effect_bends_turns_and_shades_its_ghost() {
     ));
     fx.declare_effect(shaded);
     fx.declare_effect(reads_behind);
-    // Whether it bends its ghost, and whether the ghost's glasses need masks.
-    let mut look_of = |effect: u32, bends: bool, masked: bool| {
+    let mut look_of = |effect: u32, bends: bool| {
         fx.end_ghosts();
         let chosen = choice(effect, Kind::Close, false);
         let ghost = fx.close(
@@ -1280,23 +1281,21 @@ fn a_policys_own_close_effect_bends_turns_and_shades_its_ghost() {
         let ghost = ghost.expect("a ghost");
         fx.give_ghost_image(ghost, Some(()));
         assert_eq!(fx.bends_ghosts(effect), bends, "effect {effect}");
-        assert_eq!(fx.ghost_is_masked(ghost), masked, "the ghost of {effect}");
         let mut looks = ghost_looks(&mut fx, at_ms(10_050));
         assert_eq!(looks.len(), 1, "the ghost of {effect}");
         looks.pop().expect("the ghost")
     };
-    let squeezed = look_of(1, true, true).expect("squeezed");
+    let squeezed = look_of(1, true).expect("squeezed");
     assert_eq!(squeezed.area, covers);
     assert_eq!(squeezed.visual.rest, rest());
     assert!((squeezed.visual.alpha - 0.5).abs() < 1e-9, "{squeezed:?}");
     assert_eq!(squeezed.visual.squeeze.map(|s| s.t), Some(0.25));
-    let turned = look_of(2, false, false).expect("turned");
+    let turned = look_of(2, false).expect("turned");
     assert_eq!(turned.visual.rotation, 0.3);
-    assert_eq!(look_of(3, false, false), None, "moved and faded alone");
-    let shaded = look_of(4, false, true).expect("shaded");
+    assert_eq!(look_of(3, false), None, "moved and faded alone");
+    let shaded = look_of(4, false).expect("shaded");
     assert_eq!(shaded.visual.shader.map(|s| s.key), Some([7; 32]));
-    // Nothing is behind a mask to read.
-    assert!(look_of(5, false, false).is_some());
+    assert!(look_of(5, false).is_some());
 }
 
 /// A ghost's look as a frame draws it: a shader without a pipeline is left out, and a mesh's
@@ -1346,8 +1345,8 @@ fn the_default_packages_close_effects_never_bend_their_ghost() {
     let bend = closing(1, &[0.5, 0.25], vec![Output::Alpha, Output::Squeeze]);
     fx.declare_effect(bend.standing_for(EffectKind::Zap));
     let ghost = ghost(&mut fx, &choice(1, Kind::Close, false), at_ms(10_000));
-    let ghost = ghost.expect("a ghost");
-    assert!(!fx.bends_ghosts(1) && !fx.ghost_is_masked(ghost));
+    ghost.expect("a ghost");
+    assert!(!fx.bends_ghosts(1));
     assert_eq!(ghost_looks(&mut fx, at_ms(10_050)), [None]);
 }
 

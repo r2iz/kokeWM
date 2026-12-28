@@ -4,7 +4,7 @@
 //! corners are never opaque.
 
 use koke_geom::{Affine2, Homography, OutputPhysical, Point, Rect};
-use koke_render::ops::TextureColor;
+use koke_render::ops::{SqueezeLead, TextureColor};
 use smithay::{
     backend::{
         allocator::Fourcc,
@@ -526,6 +526,7 @@ fn an_element_with_a_users_shader_draws_its_surface_through_it() {
             from: frame,
             to: Rect::from_edges(20.0, 80.0, 30.0, 90.0).expect("a target"),
             t: 0.5,
+            leads: SqueezeLead::Bottom,
         },
         map: Affine2::identity(),
         part: MeshPart::WHOLE,
