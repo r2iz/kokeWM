@@ -5,7 +5,7 @@
 //! runtime tells them. The source hangs once and is put aside, and its window maps under the host
 //! kokeWM starts by itself. It is called something else while no host runs. The host of the
 //! restart opens on a generation of its own and swaps the source in: the source's bar says what
-//! the window is called now, goes by no name of before, and follows it into and out of the rule.
+//! the window is called now, and follows it into and out of the rule.
 
 use std::ffi::{OsStr, OsString};
 use std::os::fd::OwnedFd;
@@ -38,7 +38,7 @@ const APP: &str = "org.example.Browser";
 const HIDES_BANK: &str = "[[capture.hide]]\ntitle = \"Bank\"\n";
 
 /// A policy that hangs the first time it is tried. Its bar says what the focused window is
-/// called, which it reads past the states it is made ahead for: in the window's rebuild alone.
+/// called, which it reads in the window's rebuild alone: the focus moves its client's area.
 fn hangs_once(flag: &str) -> String {
     format!(
         r#"using Koke.Policy.Sdk;
@@ -66,19 +66,9 @@ sealed class Called : DecorationComponent
 
     protected override Node Build(DecorationState state)
     {{
-        bool[] before =
-        [
-            state.Hovered, state.Pressed, state.Maximized, state.Fullscreen,
-            state.SnappedLeft, state.SnappedRight, state.SnappedTop, state.SnappedBottom,
-        ];
-        return new Column
-        {{
-            Children =
-            [
-                new Text(state.Focused ? $"called {{state.Title}}" : "-") {{ Key = "title", Opacity = before.Any(on => on) ? 0.5f : 1 }},
-                new ClientArea(),
-            ],
-        }};
+        var title = new Text(state.Focused ? $"called {{state.Title}}" : "-") {{ Key = "title" }};
+        Node area = new ClientArea();
+        return new Column {{ Children = [title, state.Focused ? area : new Column {{ Children = [area] }}] }};
     }}
 }}
 "#
@@ -297,6 +287,8 @@ fn a_source_a_restart_brings_back_reads_what_its_window_is_called_now() {
     session.until("its hello", |s| s.fixture.state().policy_answering());
     session.maps("Bank");
     assert_eq!(session.hidden(), (true, true));
+    let (texts, _) = session.bar().expect("a bar");
+    assert!(!texts.contains("called"), "the source stays aside: {texts}");
 
     let pid = session.running.as_ref().expect("a host").pid;
     kill(pid, Signal::SIGTERM).expect("asked to end");
