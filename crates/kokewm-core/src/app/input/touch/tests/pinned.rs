@@ -31,7 +31,11 @@ fn answered(f: &mut Fixture, awaited: RequestId) {
 }
 
 fn setting(f: &Fixture, key: &str) -> String {
-    let report = f.state().touch_report(PANEL).expect("a touch screen");
+    setting_of(f, PANEL, key)
+}
+
+fn setting_of(f: &Fixture, screen: DeviceId, key: &str) -> String {
+    let report = f.state().touch_report(screen).expect("a touch screen");
     let mut settings = report.settings.into_iter();
     settings.find(|(k, _)| *k == key).expect("such a key").1
 }
@@ -279,9 +283,10 @@ fn every_end_of_a_touch_lets_the_settings_in() {
         ("the screen takes it back", |f, hand| {
             hand.does(f, &[(0, FingerAction::Cancel)]);
         }),
-        ("the screen goes", |f, _| {
+        ("the screen goes", |f, hand| {
             unplug(f, PANEL);
-            plug(f, touch_screen(PANEL, "a panel"));
+            *hand = Hand::new(DeviceId(8));
+            plug(f, touch_screen(hand.screen, "a panel"));
         }),
         ("a reset", |f, _| f.inject(InputEvent::PointerReset)),
         ("a pause", |f, _| {
@@ -313,14 +318,15 @@ fn every_end_of_a_touch_lets_the_settings_in() {
                 answered(&mut f, awaited);
             }
             f.state_mut().follow_placed_devices();
-            assert_eq!(setting(&f, "output"), "\"focused\"", "{what}");
+            let output = setting_of(&f, hand.screen, "output");
+            assert_eq!(output, "\"focused\"", "{what}");
             assert!(!f.state().is_touched(PANEL), "{what}");
             assert!(f.state().input.held.is_empty(), "{what}");
             assert_at_rest(&f);
             told(&mut f, &mut client);
             // The client asks for the fingers anew, should they have been gone.
             f.roundtrip(&mut client).expect("a roundtrip");
-            let mut hand = Hand::new(PANEL);
+            let mut hand = Hand::new(hand.screen);
             hand.down(&mut f, 0, 10.0, 10.0);
             hand.up(&mut f, 0);
             let said = fingers(&mut f, &mut client);
@@ -546,6 +552,29 @@ fn a_finger_on_one_screen_keeps_no_other_to_the_gestures_of_before() {
         assert_eq!(swipes(&mut f).len(), 2, "in use: {in_use}");
         assert_at_rest(&f);
     }
+}
+
+/// A screen that is plugged in as the policy is awaited: the finger on it is somebody's.
+#[test]
+fn a_finger_on_a_screen_added_in_a_wait_is_its_clients() {
+    let mut f = Fixture::new().expect("a fixture");
+    let (mut client, _) = {
+        // The seat has fingers, for the client to take them.
+        plug(&mut f, touch_screen(DeviceId(6), "another"));
+        aware(&mut f)
+    };
+    let awaited = f.state_mut().policy.pretend_awaiting();
+    plug(&mut f, touch_screen(PANEL, "a panel"));
+    let mut hand = Hand::new(PANEL);
+    hand.down(&mut f, 0, 10.0, 10.0);
+    hand.up(&mut f, 0);
+    answered(&mut f, awaited);
+    let said = fingers(&mut f, &mut client);
+    assert!(
+        matches!(said[..], [Down(0, ..), Frame, Up(0), Frame]),
+        "{said:?}"
+    );
+    assert_at_rest(&f);
 }
 
 #[test]

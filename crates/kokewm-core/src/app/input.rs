@@ -313,6 +313,9 @@ fn hold_or_dispatch(state: &mut State, event: InputEvent, origin: Origin) {
     let direct = match &event {
         InputEvent::Tablet(event) => tablet::touches_panel(state, event),
         InputEvent::Touch(frame) => touch::touches_panel(state, frame),
+        // The backend set it by now, and what touches it next is its input: the app knows it, by
+        // the same configuration.
+        InputEvent::DeviceAdded(_) => true,
         _ => false,
     };
     if direct

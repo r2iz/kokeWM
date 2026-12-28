@@ -29,6 +29,7 @@ use crate::app::tty::devices::SetsDevices;
 use crate::app::tty::outputs::HeadFacts;
 use crate::backend::tty::input::configure::Outcome;
 use crate::backend::tty::output_choice::{ConnectorFacts, ModeFacts};
+use crate::config::InputConfig;
 use crate::input::device::DeviceSettings;
 use crate::input::switch::{Switch, SwitchTurned};
 use crate::input::{DeviceId, DeviceInfo, InputEvent};
@@ -135,7 +136,10 @@ impl Session {
             lid: true,
             ..DeviceInfo::new(LID, "Lid Switch")
         };
-        s.app.input.devices.added(&lid, &mut NoSettings);
+        s.app
+            .input
+            .devices
+            .added(&lid, &InputConfig::default(), &mut NoSettings);
         s.until_no_flip_pending("the first frames are flipped");
         s
     }
@@ -818,7 +822,10 @@ fn only_a_lid_that_opens_over_the_panel_is_the_users_activity() {
         lid: true,
         ..DeviceInfo::new(LID, "Lid Switch")
     };
-    s.app.input.devices.added(&lid, &mut NoSettings);
+    s.app
+        .input
+        .devices
+        .added(&lid, &InputConfig::default(), &mut NoSettings);
     s.turn_lid(true);
     s.turn_lid(false);
     assert_eq!(s.heads_on(), [MONITOR, PANEL]);

@@ -29,7 +29,11 @@ fn x(f: &Fixture) -> f64 {
 
 /// A setting of the tablet as `kokectl input-devices` tells it.
 fn setting(f: &Fixture, key: &str) -> String {
-    let report = f.state().tablet_report(TABLET).expect("a tablet");
+    setting_of(f, TABLET, key)
+}
+
+fn setting_of(f: &Fixture, tablet: DeviceId, key: &str) -> String {
+    let report = f.state().tablet_report(tablet).expect("a tablet");
     let mut settings = report.settings.into_iter();
     settings.find(|(k, _)| *k == key).expect("such a key").1
 }
@@ -168,9 +172,11 @@ fn every_end_of_a_stroke_lets_the_settings_in() {
     let ends: [Ends; 9] = [
         ("the pen lifts", |f, pen| pen.tip(f, false)),
         ("the pen is gone", |f, pen| pen.goes(f)),
-        ("the tablet goes", |f, _| {
-            unplug(f, TABLET);
-            plug(f, tablet(TABLET, "a tablet"));
+        ("the tablet goes", |f, pen| {
+            unplug(f, pen.tablet);
+            // It comes back as another device.
+            pen.tablet = DeviceId(TABLET.0 + 1);
+            plug(f, tablet(pen.tablet, "a tablet"));
         }),
         ("a reset", |f, _| f.inject(InputEvent::PointerReset)),
         ("a pause", |f, _| {
@@ -207,8 +213,9 @@ fn every_end_of_a_stroke_lets_the_settings_in() {
                 answered(&mut f, awaited);
             }
             f.state_mut().follow_placed_devices();
-            assert_eq!(setting(&f, "left_handed"), "true", "{what}");
-            assert!(!f.state().is_touched(TABLET), "{what}");
+            let left_handed = setting_of(&f, pen.tablet, "left_handed");
+            assert_eq!(left_handed, "true", "{what}");
+            assert!(!f.state().is_touched(pen.tablet), "{what}");
             assert!(f.state().input.held.is_empty(), "{what}");
             assert_at_rest(&f);
             told(&mut f, &mut client);
@@ -216,7 +223,7 @@ fn every_end_of_a_stroke_lets_the_settings_in() {
             pen.does(&mut f, ToolAction::ProximityOut);
             pen.comes(&mut f, 1270.0, 790.0);
             pen.tip(&mut f, true);
-            assert!(f.state().is_touched(TABLET), "{what}");
+            assert!(f.state().is_touched(pen.tablet), "{what}");
             pen.tip(&mut f, false);
             let (_, pointer) = told(&mut f, &mut client);
             let clicked = [true, false].map(|pressed| SeatEvent::Button {

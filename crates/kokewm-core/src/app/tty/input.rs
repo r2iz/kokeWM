@@ -106,8 +106,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let Some(event) = seat.translate(event, absolute) else {
             return;
         };
+        let config = &self.runtime.state().config().input;
         match &event {
-            InputEvent::DeviceAdded(info) => self.input.devices.added(info, seat),
+            InputEvent::DeviceAdded(info) => self.input.devices.added(info, config, seat),
             InputEvent::DeviceRemoved(id) => self.input.devices.removed(*id),
             InputEvent::Switch(turned) => self.input.devices.turned(*turned),
             _ => {}
