@@ -1112,10 +1112,14 @@ fn nested_policy_ui_hot_reload() {
     };
     let mut p = CsPolicy::start_set_up(artifacts, &setup, |_| {});
     let source = p.s.artifacts.path("config/policy/Default.cs");
-    let changes = |p: &CsPolicy| p.count(|l| l.contains(UI_CHANGED));
+    // The bindings are the last that a batch says: its change of the UI is in the log by then.
+    let changes = |p: &CsPolicy, batches| {
+        p.wait_for("the batches' bindings", batches, |l| l.contains(DECLARED));
+        p.count(|l| l.contains(UI_CHANGED))
+    };
     let batches = p.reloaded("the copied default policy's trial", 1);
     assert_eq!(
-        changes(&p),
+        changes(&p, batches),
         batches,
         "one change of the UI a generation's batch"
     );
@@ -1134,7 +1138,7 @@ fn nested_policy_ui_hot_reload() {
     .expect("the edit");
     let batches = p.reloaded("the edited policy's trial", 2);
     assert_eq!(
-        changes(&p),
+        changes(&p, batches),
         batches,
         "one change a reload: the Reset and the declaration in one batch"
     );
@@ -1148,7 +1152,7 @@ fn nested_policy_ui_hot_reload() {
     let c = p.c.map(WINDOW);
     p.expect_corner(c, (300.0, 200.0));
     assert_eq!(
-        changes(&p),
+        changes(&p, batches),
         batches,
         "a save that does not compile changes nothing"
     );
@@ -1162,7 +1166,11 @@ fn nested_policy_ui_hot_reload() {
     )
     .expect("a save without decorations");
     let batches = p.reloaded("the undecorated policy's trial", 3);
-    assert_eq!(changes(&p), batches, "kokeWM's own UI, in the one batch");
+    assert_eq!(
+        changes(&p, batches),
+        batches,
+        "kokeWM's own UI, in the one batch"
+    );
     let d = p.c.map(WINDOW);
     p.c.until("the undecorated generation places the next window", |c| {
         shown(c, d)
