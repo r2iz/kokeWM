@@ -1488,13 +1488,13 @@ fn glass_mask() -> Image8 {
 /// wobbled patch and on a squeeze (into `into`), where the mask covers it, tinted, the mask's own
 /// texture drawn over it on the same mesh.
 fn mesh_glass_ops<T: Clone>(c: &mut dyn Canvas<T>, mask: &T, into: Option<Rect<f64, Framebuffer>>) {
-    use koke_render::ops::{MeshDraw, MeshSurface};
+    use koke_render::ops::{MeshDraw, MeshSurface, SqueezeLead};
     for op in busy(W, H, false) {
         c.record(op);
     }
     let window = frect(60.0, 20.0, 180.0, 110.0);
     let surface = match into {
-        Some(into) => MeshSurface::squeeze(window, into, 0.3),
+        Some(into) => MeshSurface::squeeze(window, into, 0.3, SqueezeLead::Bottom),
         None => super::effects::wobbled(window, 6.0),
     };
     let draw = MeshDraw {

@@ -9,7 +9,8 @@ use std::rc::Rc;
 
 use koke_color::{NamedPrimaries, SurfaceDecode, Tf};
 use koke_geom::{GlobalLogical, OutputFrame, Point, Rect, Scale120, Size, Transform};
-use koke_render::{UserDrawKey, UserVertex, ops::UserValues};
+use koke_render::ops::{SqueezeLead, UserValues};
+use koke_render::{UserDrawKey, UserVertex};
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::element::{Element, Id};
 use smithay::utils::{Buffer, Rectangle};
@@ -251,7 +252,8 @@ fn a_squeezed_ghost_and_its_glass_are_on_one_mesh() {
         MeshShape::Squeeze {
             from: frame,
             to: Rect::from_edges(100.0, 460.0, 140.0, 480.0).expect("a rectangle"),
-            t: 0.25
+            t: 0.25,
+            leads: SqueezeLead::Bottom,
         }
     );
     assert_eq!(Some(effect.part), MeshPart::of(physical(area()), frame));
@@ -267,6 +269,121 @@ fn a_squeezed_ghost_and_its_glass_are_on_one_mesh() {
         _ => None,
     });
     assert_eq!(blurred.map(|m| m[3]), Some(1.0), "the alpha once: {ops:?}");
+}
+
+/// A squeezed window's rows go to its target in the same order before it closes and after: which
+/// edge leads is told by where the frame rests and where the target is, not by the px either is
+/// rounded to (a target beside the middle of the turned frame, which each rounds elsewhere).
+#[test]
+fn a_squeezed_ghosts_rows_go_as_its_windows_did() {
+    use crate::elements::effect::MeshEffect;
+    use crate::elements::scene::{SceneWindow, surface_elements};
+    use crate::testkit::fixture::Fixture;
+
+    let mut fixture = Fixture::new().expect("a fixture");
+    let mut client = fixture.connect().expect("a client");
+    fixture.map_toplevel(&mut client).expect("a toplevel");
+    let window = (fixture.state().windows().iter().next())
+        .map(|(_, record)| record.window().clone())
+        .expect("one window");
+    let square = std::f64::consts::FRAC_PI_2;
+    let at = |x: f64, y: f64| rect(x, y, x, y);
+    // The scale, the frame, its turn and its target.
+    let cases = [
+        (
+            120,
+            rect(249.5, 1050.0, 350.5, 1150.0),
+            square - 0.00025,
+            at(300.0, 1600.0),
+        ),
+        (
+            120,
+            rect(249.5, 1050.0, 350.5, 1150.0),
+            -square + 0.00025,
+            at(300.0, 600.0),
+        ),
+        (
+            150,
+            rect(100.4, 100.0, 300.4, 300.0),
+            square - 0.00025,
+            at(200.4, 700.0),
+        ),
+        (150, rect(100.0, 100.4, 300.0, 300.4), 0.0, at(500.0, 200.5)),
+    ];
+    for (wire, rest, rotation, into) in cases {
+        let size = Size::new(1600, 1600).expect("a size");
+        let scale = Scale120::from_wire(wire).expect("a scale");
+        let out =
+            OutputFrame::new(Point::new(0, 0), size, scale, Transform::Normal).expect("an output");
+        let visual = VisualState {
+            rotation,
+            squeeze: Some(Squeeze { into, t: 0.25 }),
+            ..VisualState::identity(rest)
+        };
+        let ghost = SceneGhost {
+            key: IMAGE,
+            id: Id::new(),
+            content: CONTENT.into(),
+            drawn: rest,
+            alpha: 1.0,
+            decodes: Vec::new(),
+            glass: Default::default(),
+            clip: None,
+            look: Some(GhostLook {
+                visual: visual.clone(),
+                area: rest,
+            }),
+            hidden: None,
+        };
+        let live = SceneWindow {
+            window: window.clone(),
+            loc: Point::new(rest.left(), rest.top()),
+            decoration: None,
+            visual: Some(visual.clone()),
+            layer: None,
+            crossfade: None,
+        };
+        let mut renderer = RecordingRenderer::new();
+        renderer.add_snapshot(IMAGE, CONTENT.into());
+        let mut drawn = |windows, ghosts| {
+            let scene = SceneSnapshot {
+                windows,
+                ghosts,
+                ..SceneSnapshot::default()
+            };
+            let color = SceneColor::default();
+            surface_elements(&mut renderer, &scene, &out, &color).elements
+        };
+        let (window, ghost) = (drawn(vec![live], vec![]), drawn(vec![], vec![ghost]));
+        let frame = |elements: &[OutputElement<RecordingRenderer>]| {
+            let [OutputElement::Mesh(mesh)] = elements else {
+                panic!("one mesh: {elements:?}");
+            };
+            let whole = MeshEffect {
+                part: MeshPart::WHOLE,
+                ..*mesh.effect()
+            };
+            whole.surface()
+        };
+        let (window, ghost) = (frame(&window), frame(&ghost));
+        let reach = visual.on_the_mesh(rest).expect("drawn");
+        let k = scale.as_f64();
+        for v in 0..=8 {
+            for u in [0.0, 0.5, 1.0] {
+                let v = f64::from(v) / 8.0;
+                let (a, b) = (window.point(u, v), ghost.point(u, v));
+                assert!(
+                    (a.x() - b.x()).abs() <= 1.0 && (a.y() - b.y()).abs() <= 1.0,
+                    "{rest:?} at {k}: ({u}, {v}) at {a:?} and {b:?}"
+                );
+                for p in [a, b] {
+                    let held = (reach.left() * k - 1.0..=reach.right() * k + 1.0).contains(&p.x())
+                        && (reach.top() * k - 1.0..=reach.bottom() * k + 1.0).contains(&p.y());
+                    assert!(held, "{rest:?} at {k}: {p:?} past {reach:?}");
+                }
+            }
+        }
+    }
 }
 
 /// The blurs that `ops` ask for.

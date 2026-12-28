@@ -32,11 +32,12 @@ fn a_squeezed_window_is_within_its_reach_with_its_shadow() {
             ];
             let into = before_placement(&placement, corners.map(|(x, y)| Point::new(x, y)));
             let into = into.expect("a box");
+            let leads = visual.squeeze_leads().expect("squeezed");
             let fb = |r: Rect<f64, GlobalLogical>| {
                 Rect::<f64, Framebuffer>::from_edges(r.left(), r.top(), r.right(), r.bottom())
                     .expect("a rectangle")
             };
-            let surface = MeshSurface::squeeze(fb(rest), fb(into), t);
+            let surface = MeshSurface::squeeze(fb(rest), fb(into), t, leads);
             let steps = || (0..=16).map(|i| f64::from(i) / 16.0);
             for (a, b) in steps().flat_map(|a| steps().map(move |b| (a, b))) {
                 let u = (around.left() + a * around.width() - rest.left()) / rest.width();
@@ -50,6 +51,34 @@ fn a_squeezed_window_is_within_its_reach_with_its_shadow() {
         }
     }
     assert_eq!(VisualState::identity(rest).on_the_mesh(around), None);
+}
+
+/// The edge nearer what a frame squeezes into leads, as the frame rests before it is turned.
+#[test]
+fn the_edge_nearer_its_target_leads_a_squeeze() {
+    let rest = rect(100.0, 50.0, 500.0, 350.0);
+    let below = rect(280.0, 700.0, 320.0, 740.0);
+    let above = rect(280.0, 0.0, 320.0, 20.0);
+    let half = std::f64::consts::PI;
+    for (into, rotation, leads) in [
+        (below, 0.0, SqueezeLead::Bottom),
+        (above, 0.0, SqueezeLead::Top),
+        (rest, 0.0, SqueezeLead::Bottom),
+        (below, half, SqueezeLead::Top),
+        (above, half, SqueezeLead::Bottom),
+    ] {
+        let visual = VisualState {
+            rotation,
+            squeeze: Some(Squeeze { into, t: 0.5 }),
+            ..VisualState::identity(rest)
+        };
+        assert_eq!(
+            visual.squeeze_leads(),
+            Some(leads),
+            "{into:?} at {rotation}"
+        );
+    }
+    assert_eq!(VisualState::identity(rest).squeeze_leads(), None);
 }
 
 /// Before a turn, a box is what holds its corners turned back.

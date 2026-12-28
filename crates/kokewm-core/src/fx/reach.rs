@@ -5,7 +5,7 @@
 //! what it is squeezed into or not.
 
 use koke_geom::{Affine2, Framebuffer, GlobalLogical, Point, Rect};
-use koke_render::ops::{MeshPart, MeshSurface};
+use koke_render::ops::{MeshPart, MeshSurface, SqueezeLead};
 
 use super::look::VisualState;
 
@@ -26,6 +26,33 @@ pub(crate) fn before_placement<S>(
 }
 
 impl VisualState {
+    /// What the frame squeezes into, before its placement; `None` unless it squeezes.
+    fn squeezed_into(&self) -> Option<Rect<f64, GlobalLogical>> {
+        let into = self.squeeze?.into;
+        let corners = [
+            Point::new(into.left(), into.top()),
+            Point::new(into.right(), into.top()),
+            Point::new(into.left(), into.bottom()),
+            Point::new(into.right(), into.bottom()),
+        ];
+        before_placement(&self.placement(), corners)
+    }
+
+    /// The edge of the frame that leads as it squeezes: the bottom one, unless what it squeezes
+    /// into lies above its middle. `None` unless it squeezes.
+    ///
+    /// Everything that draws this frame, or asks where it lies, takes the edge told here: a
+    /// target that lies beside the middle is on the other side of it once either is rounded to
+    /// a grid of pixels.
+    pub(crate) fn squeeze_leads(&self) -> Option<SqueezeLead> {
+        let (from, to) = (self.rest, self.squeezed_into()?);
+        Some(if to.top() + to.bottom() >= from.top() + from.bottom() {
+            SqueezeLead::Bottom
+        } else {
+            SqueezeLead::Top
+        })
+    }
+
     /// The bounds of where the mesh that bends the frame draws `part`, which rests with it;
     /// `None` if none does, or if it draws nothing.
     pub(crate) fn on_the_mesh(
@@ -42,15 +69,8 @@ impl VisualState {
         };
         let surface = match (self.squeeze, &self.mesh) {
             (Some(squeeze), _) => {
-                let into = squeeze.into;
-                let corners = [
-                    Point::new(into.left(), into.top()),
-                    Point::new(into.right(), into.top()),
-                    Point::new(into.left(), into.bottom()),
-                    Point::new(into.right(), into.bottom()),
-                ];
-                let into = before_placement(&placement, corners)?;
-                MeshSurface::squeeze(rect(self.rest)?, rect(into)?, squeeze.t)
+                let into = rect(self.squeezed_into()?)?;
+                MeshSurface::squeeze(rect(self.rest)?, into, squeeze.t, self.squeeze_leads()?)
             }
             (None, Some(mesh)) => MeshSurface::Bezier(mesh.points().map(point)),
             (None, None) => return None,

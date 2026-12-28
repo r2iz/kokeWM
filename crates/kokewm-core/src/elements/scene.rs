@@ -3073,8 +3073,12 @@ fn mesh_shape(
             Point::new(into.left(), into.bottom()),
             Point::new(into.right(), into.bottom()),
         ];
-        let to = before_placement(map, corners.map(point))?;
-        return Some(MeshShape::Squeeze { from: frame, to, t });
+        return Some(MeshShape::Squeeze {
+            from: frame,
+            to: before_placement(map, corners.map(point))?,
+            t,
+            leads: visual.squeeze_leads()?,
+        });
     }
     let mesh = visual.mesh.as_ref()?;
     Some(MeshShape::Bezier(mesh.points().map(point)))
@@ -4201,7 +4205,7 @@ mod tests {
     #[test]
     fn the_elements_that_read_the_scene_are_told_from_the_others() {
         use koke_geom::{Affine2, Homography, Rect};
-        use koke_render::ops::{BlendMode, TextureColor, UserValues};
+        use koke_render::ops::{BlendMode, SqueezeLead, TextureColor, UserValues};
         use koke_render::{UserDrawKey, UserVertex};
         use smithay::backend::allocator::Fourcc;
         use smithay::backend::renderer::element::solid::SolidColorRenderElement;
@@ -4276,6 +4280,7 @@ mod tests {
                 from: area,
                 to: Rect::from_edges(20.0, 80.0, 30.0, 90.0).expect("a target"),
                 t: 0.5,
+                leads: SqueezeLead::Bottom,
             },
             map: Affine2::identity(),
             part: MeshPart::WHOLE,

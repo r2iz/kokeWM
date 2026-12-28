@@ -15,7 +15,7 @@ use koke_gpu::testing::{GbmUsage, GpuTestEnv, SecondDevice};
 use koke_gpu::{Fourcc, Modifier};
 use koke_render::ops::{
     CornerRadii, CrossfadeDraw, DrawOp, Filter, MeshDraw, MeshSurface, PlaneDraw, PlanePlace,
-    Premultiplied, RoundedRect, Sampling, SdfShape, TextureDraw,
+    Premultiplied, RoundedRect, Sampling, SdfShape, SqueezeLead, TextureDraw,
 };
 use koke_render::reference::{Image8, RefFrame, RefTexture, Tolerance, compare};
 use koke_render::{Backdrops, EncodeDamage, FrameTimes, Renderer, ShmFormat, Texture, Warp};
@@ -664,19 +664,27 @@ fn mesh_cases() -> Vec<(String, MeshDraw)> {
         ),
     ];
     for t in [0.25, 0.5, 0.75] {
-        let squeeze = MeshSurface::squeeze(window, frect(56.0, 88.0, 72.0, 94.0), t);
+        let squeeze = MeshSurface::squeeze(
+            window,
+            frect(56.0, 88.0, 72.0, 94.0),
+            t,
+            SqueezeLead::Bottom,
+        );
         cases.push((
             format!("squeezimize at {t}"),
             draw(squeeze, (96.0, 64.0), CornerRadii::SQUARE, opaque),
         ));
     }
-    // Its rows above go first, as the reference has it: no f32 tells the target from the
-    // window's middle, 40.
-    let beside = MeshSurface::squeeze(window, frect(120.0, 40.0 - 1e-6, 120.0, 40.0 - 1e-6), 0.25);
-    cases.push((
-        "a squeeze to a target a hair above its middle".to_owned(),
-        draw(beside, (96.0, 64.0), CornerRadii::SQUARE, opaque),
-    ));
+    // The rows it is told go first, as the reference has it: the target beside the window's
+    // middle, 40, does not tell.
+    let beside = frect(120.0, 40.0, 120.0, 40.0);
+    for leads in [SqueezeLead::Bottom, SqueezeLead::Top] {
+        let beside = MeshSurface::squeeze(window, beside, 0.25, leads);
+        cases.push((
+            format!("a squeeze to a target beside its middle, {leads:?} first"),
+            draw(beside, (96.0, 64.0), CornerRadii::SQUARE, opaque),
+        ));
+    }
     // m4-plan E3: a window's subsurface (a part of its frame's squeeze, past it at the left)
     // on an output turned by 90° (the squeeze computed in the output's space and mapped onto
     // the framebuffer).
@@ -685,6 +693,7 @@ fn mesh_cases() -> Vec<(String, MeshDraw)> {
         frect(0.0, 0.0, 64.0, 96.0),
         frect(28.0, 96.0, 36.0, 96.0),
         0.5,
+        SqueezeLead::Bottom,
     )
     .part(koke_render::ops::MeshPart {
         u: [-0.1, 0.6],
@@ -1451,7 +1460,8 @@ fn mesh_scene_passes_are_timed_against_their_budgets() {
             ]
         }
     };
-    let squeezing = MeshSurface::squeeze(window_rect, frect(1880.0, 2100.0, 1960.0, 2160.0), 0.5);
+    let into = frect(1880.0, 2100.0, 1960.0, 2160.0);
+    let squeezing = MeshSurface::squeeze(window_rect, into, 0.5, SqueezeLead::Bottom);
     let quad = scene_time(&mut fx, &window_quad, frames, warm_up);
     let wobbly = scene_time(
         &mut fx,

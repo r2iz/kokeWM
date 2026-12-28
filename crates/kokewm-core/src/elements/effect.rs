@@ -14,7 +14,7 @@ use koke_color::OutputAdapt;
 use koke_geom::{
     Affine2, Framebuffer, Homography, OutputPhysical, Point, ProjectionError, Rect, Size,
 };
-use koke_render::ops::{BlendMode, ImageAnchor, TextureColor};
+use koke_render::ops::{BlendMode, ImageAnchor, SqueezeLead, TextureColor};
 use smithay::{
     backend::renderer::Color32F,
     utils::{Buffer, Physical, Rectangle, Transform},
@@ -238,8 +238,8 @@ pub enum MeshShape {
     /// A bicubic Bézier patch of 16 control points, row by row from the top-left (wobbly's
     /// mesh; m4-plan E5).
     Bezier([Point<f64, OutputPhysical>; 16]),
-    /// `from` squeezed into `to`, `t` of the way (in [0, 1]): the rows nearer `to` narrow
-    /// and move into it first (squeezimize; m4-plan E3).
+    /// `from` squeezed into `to`, `t` of the way (in [0, 1]): the rows nearer the edge that
+    /// leads narrow and move into it first (squeezimize; m4-plan E3).
     Squeeze {
         /// The rectangle at `t = 0`.
         from: Rect<f64, OutputPhysical>,
@@ -247,6 +247,10 @@ pub enum MeshShape {
         to: Rect<f64, OutputPhysical>,
         /// How far.
         t: f64,
+        /// The edge of `from` that leads ([`VisualState::squeeze_leads`]).
+        ///
+        /// [`VisualState::squeeze_leads`]: crate::fx::VisualState::squeeze_leads
+        leads: SqueezeLead,
     },
 }
 
@@ -319,8 +323,8 @@ impl MeshEffect {
         };
         let whole = match self.shape {
             MeshShape::Bezier(points) => MeshSurface::Bezier(points.map(fb)),
-            MeshShape::Squeeze { from, to, t } => match (rect(from), rect(to)) {
-                (Ok(from), Ok(to)) => MeshSurface::squeeze(from, to, t),
+            MeshShape::Squeeze { from, to, t, leads } => match (rect(from), rect(to)) {
+                (Ok(from), Ok(to)) => MeshSurface::squeeze(from, to, t, leads),
                 // Not finite: a squeeze without bounds, which draws nothing.
                 _ => MeshSurface::Bezier([Point::new(f64::NAN, f64::NAN); 16]),
             },
@@ -732,8 +736,11 @@ impl DrawnBits for MeshShape {
                 h.write_u8(0);
                 points.feed(h);
             }
-            Self::Squeeze { from, to, t } => {
-                h.write_u8(1);
+            Self::Squeeze { from, to, t, leads } => {
+                h.write_u8(match leads {
+                    SqueezeLead::Bottom => 1,
+                    SqueezeLead::Top => 2,
+                });
                 from.feed(h);
                 to.feed(h);
                 t.feed(h);
