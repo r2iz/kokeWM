@@ -380,9 +380,17 @@
             "spawn": {
               "description": "Program and arguments to start, without a shell.",
               "type": "array",
-              "items": {
-                "type": "string"
+              "additionalItems": {
+                "type": "string",
+                "pattern": "^[^\\u0000]*$"
               },
+              "items": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^[^\\u0000]*$"
+                }
+              ],
               "minItems": 1
             },
             "vt": {
@@ -1050,9 +1058,17 @@
         "spawn": {
           "description": "Program and arguments to start, without a shell.",
           "type": "array",
-          "items": {
-            "type": "string"
+          "additionalItems": {
+            "type": "string",
+            "pattern": "^[^\\u0000]*$"
           },
+          "items": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[^\\u0000]*$"
+            }
+          ],
           "minItems": 1
         },
         "vt": {

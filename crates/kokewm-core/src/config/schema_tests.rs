@@ -249,6 +249,29 @@ fn gestures_match_the_editor_schema() {
     }
 }
 
+#[test]
+fn commands_match_the_editor_schema() {
+    let validator = config_validator();
+    for (command, valid) in [
+        ("['a']", true),
+        ("['a', '']", true),
+        ("[]", false),
+        ("['']", false),
+        ("['', 'a']", false),
+        ("[\"a\\u0000\"]", false),
+        ("['a', \"b\\u0000c\"]", false),
+    ] {
+        for section in ["input.gestures", "input.touch.gestures"] {
+            let text = format!(
+                "[[{section}.bindings]]\nfingers = 3\ngesture = 'swipe-up'\nspawn = {command}"
+            );
+            assert_eq!(both(&validator, &text), (valid, valid), "{text}");
+        }
+        let text = format!("[bindings]\n'Super+a' = {{ spawn = {command} }}");
+        assert_eq!(both(&validator, &text), (valid, valid), "{text}");
+    }
+}
+
 /// A document that cannot be read is looked through with the schema: what a kind of device does
 /// not take is told in words.
 #[test]
@@ -267,6 +290,46 @@ fn what_does_not_go_with_another_key_is_told_beside_other_mistakes() {
         ],
         "{told:?}"
     );
+}
+
+/// So is a command, once and as a whole.
+#[test]
+fn a_command_that_cannot_be_is_told_once_beside_other_mistakes() {
+    for (command, words) in [
+        ("['']", "the program is an empty string"),
+        (
+            "['a', \"b\\u0000c\"]",
+            "an argument: a NUL character cannot be used",
+        ),
+    ] {
+        let gesture = "fingers = 3\ngesture = 'swipe-up'";
+        for (path, text) in [
+            (
+                "input.gestures.bindings[0].spawn",
+                format!("[[input.gestures.bindings]]\n{gesture}\nspawn = {command}"),
+            ),
+            (
+                "input.touch.gestures.bindings[0].spawn",
+                format!("[[input.touch.gestures.bindings]]\n{gesture}\nspawn = {command}"),
+            ),
+            (
+                "bindings.\"Super+a\".spawn",
+                format!("[bindings]\n'Super+a' = {{ spawn = {command} }}"),
+            ),
+        ] {
+            let text = format!("{text}\n[power]\ndpms_timeout = 'never'");
+            let Err(ConfigError::Invalid(problems)) = parse(&text) else {
+                panic!("it was taken: {text}");
+            };
+            let told: Vec<_> = problems.iter().map(Problem::to_string).collect();
+            let of_command = told.iter().filter(|told| told.contains("spawn"));
+            assert_eq!(
+                of_command.collect::<Vec<_>>(),
+                [&format!("{path}: {words}")],
+                "{told:?}"
+            );
+        }
+    }
 }
 
 #[test]
