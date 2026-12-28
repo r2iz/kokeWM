@@ -894,7 +894,10 @@ force = true           # 既定は false
 
 1. `grep 'was put aside' ~/.local/state/kokewm/logs/latest.log` と前のセッションの `koke-policy:` の行で原因を確認します。
 2. `cat "$XDG_RUNTIME_DIR"/kokewm-*/policy-status.json` で読み込み先の `source`、実行中の `policy`、問題のある `problem.policy` を確認します。
-3. 読み込み対象の `.cs` を修正して保存します。`[policy] watch` が無効なら再ログインします。元の内容に戻すと同じハッシュで再び隔離されます。`~/.local/state/kokewm/policy/state` は手で編集しないでください。
+3. 読み込み対象の `.cs` を修正して保存します。`[policy] watch` が無効なら再ログインします。元の内容に戻しても、隔離されたままなので読み込まれません。`~/.local/state/kokewm/policy/state` は手で編集しないでください。
+4. PC の過負荷などで一時的に落ちただけなら、ソースを変えずに `kokectl policy restart` を実行します。隔離されたソースも再ビルドし、成功すれば読み込みます。
+
+`kokectl policy restart` はビルドの完了を待たずに終了します。結果は `policy-status.json` で確認してください。ビルドに失敗すると `problem.what` は `does not compile` になります。ハング直後は `hung` で始まり、自動再起動の後は `was put aside` で始まる表示に変わります。ハングだったかどうかは `grep 'ran past its limit' ~/.local/state/kokewm/logs/latest.log` で確認できます。読み込んだポリシーが 10 秒以上動いて要求に応答すると、隔離が解除されます。その前に落ちたりログアウトしたりすると隔離されたままなので、もう一度 `kokectl policy restart` を実行してください。
 
 ### タイトルに影を付ける
 

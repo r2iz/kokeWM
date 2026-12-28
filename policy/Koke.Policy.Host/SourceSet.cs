@@ -90,6 +90,12 @@ public interface IGenerationSource
     Task<GenerationBuild> BuildAsync(SourceSet source, CancellationToken ct = default);
 
     /// <summary>
+    /// As <see cref="BuildAsync"/>, but compiled whatever the cache holds; what it compiled to
+    /// takes the place of what the cache held.
+    /// </summary>
+    Task<GenerationBuild> RebuildAsync(SourceSet source, CancellationToken ct = default);
+
+    /// <summary>
     /// Warms the compiler up with <paramref name="source"/>, off the caller's thread, when nothing
     /// was compiled yet (a cache that held everything): the next compilation, at the first save,
     /// is then a warm one (X4). Caches and offers nothing.

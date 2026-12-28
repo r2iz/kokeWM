@@ -19,8 +19,9 @@
 #      built-in default policy when kokeWM names no source, and, supervised as kokeWM supervises
 #      it, survives sources that hang, exit 0 or overflow the stack, a source that takes it past
 #      its memory limit, and a session's end during a trial without reaching the supervisor's
-#      GiveUp (m3-plan H4); told its places as kokeWM tells them, it builds each save of its
-#      source and says how it fares in its status file (H5);
+#      GiveUp (m3-plan H4), and a restart the user asks for tries a source put aside again
+#      (issue #65), which reads what its window is called now; told its places as kokeWM tells
+#      them, it builds each save of its source and says how it fares in its status file (H5);
 #   5) the policy contract's conformance vectors (proto/kokewm/policy/v1/conformance, m2-plan
 #      W5) played to that host's executable by koke-policy's conformance test (ignored
 #      elsewhere too): kokeWM's check accepts every command, every answer comes in time, and
@@ -107,6 +108,9 @@ KOKE_TEST_POLICY_HOST="$PWD/policy/Koke.Policy.Launcher/bin/Debug/net11.0/Koke.P
   app::services::tests::csharp::a_source_that_overflows_its_stack_is_put_aside \
   app::services::tests::csharp::a_source_that_outgrew_the_memory_is_put_aside_without_a_failure \
   app::services::tests::csharp::a_source_past_the_hosts_heap_bound_stops_the_host_alone \
+  app::services::tests::csharp::a_restart_asked_for_brings_back_a_source_that_hung_once \
+  app::services::tests::csharp::a_restart_asked_for_tries_a_source_that_hangs_once_only \
+  app::policy::tests::restarted_csharp::a_source_a_restart_brings_back_reads_what_its_window_is_called_now \
   app::services::tests::csharp::a_session_that_ends_during_a_trial_does_not_put_the_source_aside \
   app::services::tests::csharp::a_saved_source_is_built_and_said_in_the_status
 

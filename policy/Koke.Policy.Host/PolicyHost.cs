@@ -41,6 +41,12 @@ public sealed record HostSetup(string Name, Func<PolicyContext, IPolicy> Builtin
     /// </summary>
     public bool Watch { get; init; } = true;
 
+    /// <summary>
+    /// The user restarted the policy (<c>KOKE_POLICY_RETRY</c>): the source is compiled again at
+    /// the start, and tried even if it was put aside after it failed.
+    /// </summary>
+    public bool Retry { get; init; }
+
     /// <summary>Each problem of the source is a desktop notification too (<c>[policy] notify</c>, off by default).</summary>
     public bool Notify { get; init; }
 
@@ -276,7 +282,7 @@ public static class PolicyHost
             Console.Error.WriteLine($"{setup.Name}: the policy's cache or compiler cannot be used, so the built-in policy runs alone: {e.Message}");
             return;
         }
-        var feed = new GenerationFeed(generations, markers, setup.SourceDirectory!, Console.Error, setup.Name, report, runningProven);
+        var feed = new GenerationFeed(generations, markers, setup.SourceDirectory!, Console.Error, setup.Name, report, runningProven, setup.Retry);
         if (setup.Watch) await feed.WatchAsync(offer, ct);
         else await feed.RunAsync(offer, ct);
     }

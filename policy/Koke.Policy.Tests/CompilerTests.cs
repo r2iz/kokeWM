@@ -211,6 +211,50 @@ public class CompilerTests(CompilerFixture shared) : IClassFixture<CompilerFixtu
         Assert.NotNull(after.Cached(source));
     }
 
+    /// <summary>A rebuild compiles a source the cache holds, and takes the place of what it held (a broken assembly, say).</summary>
+    [Fact]
+    public async Task ARebuildReplacesWhatTheCacheHolds()
+    {
+        using var dir = new TempDir();
+        var source = Samples.Source(dir, "Binds");
+        var cache = new CompileCache(dir.Sub("cache"));
+        var key = CacheKey.Of(source.Hash, Identity);
+        cache.Write(key, [1]);
+        var generations = new CompiledGenerations(shared.Compiler, cache, Identity);
+        Assert.Equal([1], (await generations.BuildAsync(source)).Image!.Assembly);
+
+        var rebuilt = await generations.RebuildAsync(source);
+        Assert.NotEqual([1], rebuilt.Image!.Assembly);
+        Assert.Equal(rebuilt.Image.Assembly, cache.Read(key));
+        Assert.Single(Directory.EnumerateFileSystemEntries(Path.Combine(dir.Sub("cache"), key)));
+    }
+
+    /// <summary>A rebuild of a source the cache does not hold caches it as a build does; it writes through no link.</summary>
+    [Fact]
+    public void AReplacementIsCachedInAPrivateEntry()
+    {
+        using var dir = new TempDir();
+        var cache = new CompileCache(dir.Sub("cache"));
+        cache.Replace("aa", [1]);
+        Assert.Equal([1], cache.Read("aa"));
+        Directory.CreateSymbolicLink(Path.Combine(dir.Sub("cache"), "bb"), Directory.CreateDirectory(dir.Sub("elsewhere")).FullName);
+        Assert.Throws<UnsafeDirectoryException>(() => cache.Replace("bb", [2]));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(dir.Sub("elsewhere")));
+    }
+
+    /// <summary>A rebuild that does not compile leaves what the cache holds.</summary>
+    [Fact]
+    public async Task ARebuildThatDoesNotCompileLeavesTheCache()
+    {
+        using var dir = new TempDir();
+        var source = Samples.Source(dir, "DoesNotCompile");
+        var cache = new CompileCache(dir.Sub("cache"));
+        var key = CacheKey.Of(source.Hash, Identity);
+        cache.Write(key, [1]);
+        Assert.Null((await new CompiledGenerations(shared.Compiler, cache, Identity).RebuildAsync(source)).Image);
+        Assert.Equal([1], cache.Read(key));
+    }
+
     [Fact]
     public async Task ASourceThatDoesNotCompileIsNotCached()
     {

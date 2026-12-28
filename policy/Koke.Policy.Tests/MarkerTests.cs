@@ -70,6 +70,9 @@ public class MarkerTests
         { "another does not start during a trial", (State(running: P, pending: L), s => MarkerRules.TrialAbandoned(s, stillOnTrial: P), State(running: P, pending: P)) },
         { "it fails", (State(running: P, pending: P, lastGood: L), s => MarkerRules.TrialFailed(s, P), State(running: P, lastGood: L, quarantined: [P])) },
         { "it is promoted", (State(running: P, pending: P, lastGood: L, crashes: 1, crashed: P), s => MarkerRules.Promoted(s, P), State(running: P, lastGood: P)) },
+        // A source put aside, tried again as the user restarted the policy: put aside until it is trusted.
+        { "a source put aside is tried again", (State(running: B, lastGood: L, quarantined: [P]), s => MarkerRules.TrialBegun(s, P), State(running: B, pending: P, lastGood: L, quarantined: [P])) },
+        { "a source put aside is promoted", (State(running: P, pending: P, lastGood: L, quarantined: [P, C]), s => MarkerRules.Promoted(s, P), State(running: P, lastGood: P, quarantined: [C])) },
         { "kokeWM closes the session", (State(running: L, lastGood: L, crashes: 2), MarkerRules.EndedWell, State(lastGood: L)) },
         // H4: the watchdog caught a call that ran past its limit; the host ends at once.
         { "a call of the generation on trial hangs", (State(running: P, pending: P, lastGood: L), s => MarkerRules.Hung(s, P), State(lastGood: L, quarantined: [P])) },
@@ -289,6 +292,8 @@ public class FeedTests
             return Task.FromResult(new GenerationBuild(source, new PolicyImage(source, [2]), []));
         }
 
+        public Task<GenerationBuild> RebuildAsync(SourceSet source, CancellationToken ct = default) => BuildAsync(source, ct);
+
         public List<string> WarmedUp { get; } = [];
 
         public Task WarmUpAsync(SourceSet source, CancellationToken ct = default)
@@ -363,6 +368,152 @@ public class FeedTests
         Assert.Contains("was put aside", log.ToString());
     }
 
+    // The markers of a host whose source `hash` was put aside.
+    static PolicyMarkers PutAside(TempDir dir, string hash)
+    {
+        var markers = PolicyMarkers.Open(dir.Sub("state"));
+        markers.BeginTrial(hash);
+        markers.FailTrial(hash);
+        return markers;
+    }
+
+    /// <summary>
+    /// The user restarted the policy (issue #65): a source put aside after it failed as it ran is
+    /// compiled again, whatever the cache holds, and offered after the last good one. It stays put
+    /// aside until it passes its trial, so that a host kokeWM starts by itself does not try it.
+    /// </summary>
+    [Fact]
+    public async Task ARestartTheUserAskedForTriesASourcePutAsideAgain()
+    {
+        using var dir = new TempDir();
+        var putAside = Save(dir, "// put aside");
+        var markers = PutAside(dir, putAside.Hash);
+        var lastGood = Samples.Source(dir, "Binds");
+        markers.Promote(lastGood);
+        var heard = new Heard();
+        var builder = new Builder();
+        List<string> offered = [];
+        Task Start(bool retry) => new GenerationFeed(builder, markers, putAside.Directory, new StringWriter(), "koke-policy-test", heard, retry: retry)
+            .RunAsync(image => offered.Add(image.Source.Hash), CancellationToken.None);
+
+        await Start(retry: true);
+        Assert.Equal([lastGood.Hash, putAside.Hash], offered);
+        Assert.Equal([putAside.Hash], builder.Rebuilt);
+        Assert.Empty(heard.Lines);
+        Assert.Contains(putAside.Hash, markers.State.Quarantined);
+
+        offered.Clear();
+        await Start(retry: false);
+        Assert.Equal([lastGood.Hash], offered);
+        Assert.StartsWith($"failed {putAside.Hash} was put aside", heard.Lines.Single());
+    }
+
+    /// <summary>A source put aside that does not compile either as the user restarts the policy is said not to compile, and stays put aside.</summary>
+    [Fact]
+    public async Task ASourcePutAsideThatDoesNotCompileAgainStaysPutAside()
+    {
+        using var dir = new TempDir();
+        var putAside = Save(dir, "BROKEN");
+        var markers = PutAside(dir, putAside.Hash);
+        var heard = new Heard();
+        List<PolicyImage> offered = [];
+        await new GenerationFeed(new Builder(), markers, putAside.Directory, new StringWriter(), "koke-policy-test", heard, retry: true)
+            .RunAsync(offered.Add, CancellationToken.None);
+        Assert.Empty(offered);
+        Assert.StartsWith($"failed {putAside.Hash} does not compile", heard.Lines.Single());
+        Assert.Contains(putAside.Hash, markers.State.Quarantined);
+        Assert.Null(markers.State.Compiling);
+    }
+
+    /// <summary>The restart is for the source as it was then: a save back to a source put aside is not built by it.</summary>
+    [Fact]
+    public async Task ARestartTriesNoSaveOfASourcePutAside()
+    {
+        using var dir = new TempDir();
+        var putAside = Save(dir, "// put aside");
+        var markers = PutAside(dir, putAside.Hash);
+        var current = Save(dir, "// current");
+        var heard = new Heard();
+        var builder = new Builder();
+        await using var feed = new Watching(builder, markers, current.Directory, heard, retry: true);
+        Assert.True(feed.WaitFor(() => feed.Offered.Count == 1));
+        Save(dir, "// put aside");
+        Assert.True(feed.WaitFor(() => !heard.Lines.IsEmpty));
+        Assert.StartsWith($"failed {putAside.Hash} was put aside", heard.Lines.Single());
+        Assert.Equal([current.Hash], feed.Offered);
+    }
+
+    /// <summary>Nor is one saved while the last good source compiles again: the source as it was at the restart is the one asked for.</summary>
+    [Fact]
+    public async Task ARestartTriesNoSourcePutAsideSavedWhileTheLastGoodCompiles()
+    {
+        using var dir = new TempDir();
+        var putAside = Save(dir, "// put aside");
+        var markers = PutAside(dir, putAside.Hash);
+        markers.Promote(Samples.Source(dir, "Binds"));
+        var current = Save(dir, "// current");
+        var builder = new Builder();
+        List<string> offered = [];
+        await new GenerationFeed(builder, markers, current.Directory, new StringWriter(), "koke-policy-test", retry: true).RunAsync(image =>
+        {
+            // The last good one has just compiled, and the source is not read again yet.
+            if (offered.Count == 0) Save(dir, "// put aside");
+            offered.Add(image.Source.Hash);
+        }, CancellationToken.None);
+        Assert.Equal([markers.State.LastGood!], offered);
+        Assert.Empty(builder.Rebuilt);
+    }
+
+    /// <summary>A save back to the source on trial again is built, as one back to any source on trial is, and not said to be put aside.</summary>
+    [Fact]
+    public async Task ASaveBackToASourceOnTrialAgainIsBuilt()
+    {
+        using var dir = new TempDir();
+        var retried = Save(dir, "// put aside");
+        var markers = PutAside(dir, retried.Hash);
+        var heard = new Heard();
+        await using var feed = new Watching(new Builder(), markers, retried.Directory, heard, retry: true);
+        Assert.True(feed.WaitFor(() => feed.Offered.Count == 1));
+        markers.BeginTrial(retried.Hash);
+        Save(dir, "// BROKEN");
+        Assert.True(feed.WaitFor(() => !heard.Lines.IsEmpty));
+        Save(dir, "// put aside");
+        Assert.True(feed.WaitFor(() => feed.Offered.Count == 2));
+        Assert.Equal([retried.Hash, retried.Hash], feed.Offered);
+        Assert.Contains("does not compile", heard.Lines.Single());
+    }
+
+    /// <summary>The last good source whose copy is gone runs from the cache too, as at every start.</summary>
+    [Fact]
+    public async Task ARestartRunsTheLastGoodSourceFromTheCacheWithoutItsCopy()
+    {
+        using var dir = new TempDir();
+        var markers = PolicyMarkers.Open(dir.Sub("state"));
+        var current = Save(dir, "// current");
+        markers.Promote(current);
+        Directory.Delete(MarkerFile.LastGoodCopy(dir.Sub("state"), current.Hash), recursive: true);
+        var builder = new Builder();
+        await new GenerationFeed(builder, markers, current.Directory, new StringWriter(), "koke-policy-test", retry: true).RunAsync(_ => { }, CancellationToken.None);
+        Assert.Equal([current.Hash], builder.Built);
+        Assert.Empty(builder.Rebuilt);
+    }
+
+    /// <summary>The last good source runs from the cache at once as the user restarts the policy too: it is not compiled again.</summary>
+    [Fact]
+    public async Task ARestartRunsTheLastGoodSourceFromTheCache()
+    {
+        using var dir = new TempDir();
+        var markers = PolicyMarkers.Open(dir.Sub("state"));
+        var current = Samples.Source(dir, "Binds");
+        markers.Promote(current);
+        var generations = new FakeGenerations("Binds.cs");
+        List<string> offered = [];
+        await new GenerationFeed(generations, markers, current.Directory, new StringWriter(), "koke-policy-test", retry: true)
+            .RunAsync(image => offered.Add(image.Source.Hash), CancellationToken.None);
+        Assert.Equal([current.Hash], offered);
+        Assert.Empty(generations.Built);
+    }
+
     [Fact]
     public async Task ASourceThatDoesNotCompileIsLoggedWithItsDiagnostics()
     {
@@ -385,10 +536,12 @@ public class FeedTests
     /// <summary>A builder of the watch's tests: it compiles every source but those whose text says <c>BROKEN</c>.</summary>
     sealed class Builder : IGenerationSource
     {
-        readonly System.Collections.Concurrent.ConcurrentQueue<string> _built = new();
+        readonly System.Collections.Concurrent.ConcurrentQueue<string> _built = new(), _rebuilt = new();
         int _warmed;
 
         public IReadOnlyCollection<string> Built => _built;
+
+        public IReadOnlyCollection<string> Rebuilt => _rebuilt;
 
         public int WarmedUp => Volatile.Read(ref _warmed);
 
@@ -400,6 +553,12 @@ public class FeedTests
             return Task.FromResult(source.Files.Any(f => f.Text.Contains("BROKEN"))
                 ? new GenerationBuild(source, null, ["Policy.cs(1,1): error CS1002: ; expected"])
                 : new GenerationBuild(source, new PolicyImage(source, [3]), []));
+        }
+
+        public Task<GenerationBuild> RebuildAsync(SourceSet source, CancellationToken ct = default)
+        {
+            _rebuilt.Enqueue(source.Hash);
+            return BuildAsync(source, ct);
         }
 
         public Task WarmUpAsync(SourceSet source, CancellationToken ct = default)
@@ -428,9 +587,9 @@ public class FeedTests
 
         public System.Collections.Concurrent.ConcurrentQueue<string> Offered { get; } = new();
 
-        public Watching(IGenerationSource generations, PolicyMarkers markers, string source, IPolicyReport? report = null)
+        public Watching(IGenerationSource generations, PolicyMarkers markers, string source, IPolicyReport? report = null, bool retry = false)
         {
-            var feed = new GenerationFeed(generations, markers, source, new StringWriter(), "koke-policy-test", report);
+            var feed = new GenerationFeed(generations, markers, source, new StringWriter(), "koke-policy-test", report, retry: retry);
             _feed = Task.Run(() => feed.WatchAsync(image => Offered.Enqueue(image.Source.Hash), _stop.Token, TimeSpan.FromMilliseconds(50)));
         }
 
@@ -600,6 +759,8 @@ public class FeedTests
             CompilingOnTheDisk.Add(MarkerFile.Read(state).Compiling);
             return new TaskCompletionSource<GenerationBuild>().Task;
         }
+
+        public Task<GenerationBuild> RebuildAsync(SourceSet source, CancellationToken ct = default) => BuildAsync(source, ct);
 
         public Task WarmUpAsync(SourceSet source, CancellationToken ct = default)
         {
@@ -819,6 +980,8 @@ public class FeedTests
 
         public Task<GenerationBuild> BuildAsync(SourceSet source, CancellationToken ct = default) =>
             Task.FromResult(new GenerationBuild(source, new PolicyImage(source, [1]), []));
+
+        public Task<GenerationBuild> RebuildAsync(SourceSet source, CancellationToken ct = default) => BuildAsync(source, ct);
 
         public Task WarmUpAsync(SourceSet source, CancellationToken ct = default)
         {

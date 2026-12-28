@@ -1337,3 +1337,5 @@ mod virtual_outputs;
 mod workspace;
 // The homes end to end with the C# default host (m7 dog2, J-8150).
 mod homes_csharp;
+// A restart the user asks for end to end with the C# launcher, under a window a rule hides.
+mod restarted_csharp;

@@ -47,12 +47,18 @@ public sealed class CompiledGenerations : IGenerationSource
         _compiler.Compiles > 0 ? Task.CompletedTask : _compiler.CompileAsync(source, ct);
 
     /// <inheritdoc/>
-    public async Task<GenerationBuild> BuildAsync(SourceSet source, CancellationToken ct = default)
+    public Task<GenerationBuild> RebuildAsync(SourceSet source, CancellationToken ct = default) => CompileAsync(source, _cache.Replace, ct);
+
+    /// <inheritdoc/>
+    public async Task<GenerationBuild> BuildAsync(SourceSet source, CancellationToken ct = default) =>
+        Cached(source) is { } cached ? new GenerationBuild(source, cached, []) : await CompileAsync(source, _cache.Write, ct);
+
+    // Compiles `source`, and hands what it compiled to to `keep`, by its key.
+    async Task<GenerationBuild> CompileAsync(SourceSet source, Action<string, byte[]> keep, CancellationToken ct)
     {
-        if (Cached(source) is { } cached) return new GenerationBuild(source, cached, []);
         var result = await _compiler.CompileAsync(source, ct);
         if (result.Assembly is not { } assembly) return new GenerationBuild(source, null, result.Diagnostics);
-        _cache.Write(CacheKey.Of(source.Hash, _identity), assembly);
+        keep(CacheKey.Of(source.Hash, _identity), assembly);
         return new GenerationBuild(source, new PolicyImage(source, assembly), result.Diagnostics);
     }
 }

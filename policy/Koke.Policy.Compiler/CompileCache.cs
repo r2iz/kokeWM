@@ -104,4 +104,36 @@ sealed class CompileCache
             if (Directory.Exists(making)) Directory.Delete(making, recursive: true);
         }
     }
+
+    /// <summary>
+    /// Caches <paramref name="assembly"/> under <paramref name="key"/> in place of what is there:
+    /// a reader finds the old one or the new one, whole.
+    /// </summary>
+    /// <exception cref="UnsafeDirectoryException">The directory is not private any more.</exception>
+    /// <exception cref="IOException">It cannot be written.</exception>
+    public void Replace(string key, byte[] assembly)
+    {
+        PrivateDirectory.Check(_directory);
+        var entry = Path.Combine(_directory, key);
+        if (!Directory.Exists(entry))
+        {
+            Write(key, assembly);
+            return;
+        }
+        PrivateDirectory.Check(entry);
+        var making = Path.Combine(entry, $".{FileName}.{Environment.ProcessId}.{Guid.NewGuid():N}");
+        try
+        {
+            using (var stream = new FileStream(making, FileMode.CreateNew, FileAccess.Write))
+            {
+                stream.Write(assembly);
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(making, Path.Combine(entry, FileName), overwrite: true);
+        }
+        finally
+        {
+            File.Delete(making);
+        }
+    }
 }

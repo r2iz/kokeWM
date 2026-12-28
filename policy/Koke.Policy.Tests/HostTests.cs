@@ -174,6 +174,8 @@ public class HostTests
         public Task<GenerationBuild> BuildAsync(SourceSet source, CancellationToken ct = default) =>
             Task.FromResult(new GenerationBuild(source, null, []));
 
+        public Task<GenerationBuild> RebuildAsync(SourceSet source, CancellationToken ct = default) => BuildAsync(source, ct);
+
         public Task WarmUpAsync(SourceSet source, CancellationToken ct = default) => Task.CompletedTask;
     }
 

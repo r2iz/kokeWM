@@ -54,7 +54,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt;
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
@@ -184,6 +184,9 @@ pub(crate) struct ServiceSpec {
     /// Variables of its own, over the services' environment (the policy host's places,
     /// m3-plan 3.32).
     pub(crate) vars: Vec<(OsString, OsString)>,
+    /// Variables besides, over `vars`, for the instance that a restart someone asked for starts
+    /// ([`ServiceLoop::restart`]), and for no other: not for one started again after a failure.
+    pub(crate) restart_vars: Vec<(OsString, OsString)>,
     /// What the exit of an instance's process means to the supervisor ([`plain_exit`],
     /// unless the service's exits say more: the policy host's).
     pub(crate) exit: fn(ProcessEnd) -> ExitKind,
@@ -232,6 +235,9 @@ pub(crate) struct Services {
     running: BTreeMap<ServiceId, Instance>,
     /// The backoff timer of a service, while one is armed.
     timers: BTreeMap<ServiceId, RegistrationToken>,
+    /// The services whose next instance starts for a restart someone asked for
+    /// ([`ServiceSpec::restart_vars`]), until its process has started.
+    restarts_asked: BTreeSet<ServiceId>,
     /// The timer that kills an instance that was sent SIGTERM, while one is armed.
     kills: BTreeMap<ServiceId, RegistrationToken>,
     /// From an instance's SIGTERM to its SIGKILL.
@@ -271,6 +277,7 @@ impl Services {
             specs: BTreeMap::new(),
             running: BTreeMap::new(),
             timers: BTreeMap::new(),
+            restarts_asked: BTreeSet::new(),
             kills: BTreeMap::new(),
             kill_after: KILL_AFTER,
             programs: BTreeMap::new(),
@@ -621,6 +628,7 @@ impl<D: 'static, H: ServiceHost + 'static> ServiceLoop<D, H> {
             return Err(SupervisorError::Unknown(svc).into());
         };
         let action = services.supervisor.restart_requested(svc)?;
+        services.restarts_asked.insert(svc);
         match self.act(host, action) {
             Some(reason) => Err(RestartError::Refused(reason)),
             None => Ok(()),
@@ -816,6 +824,7 @@ impl<D: 'static, H: ServiceHost + 'static> ServiceLoop<D, H> {
                 "not starting a service; a restart asks again"
             );
             services.supervisor.refused(svc);
+            services.restarts_asked.remove(&svc);
             return Some(reason);
         }
         let service_link = spec.link;
@@ -826,11 +835,16 @@ impl<D: 'static, H: ServiceHost + 'static> ServiceLoop<D, H> {
         };
         let passed: Vec<BorrowedFd<'_>> = spec.sockets.iter().map(|fd| fd.as_fd()).collect();
         let own_env;
-        let env = if spec.vars.is_empty() {
+        let restart_vars: &[_] = if services.restarts_asked.contains(&svc) {
+            &spec.restart_vars
+        } else {
+            &[]
+        };
+        let env = if spec.vars.is_empty() && restart_vars.is_empty() {
             &services.env
         } else {
             let mut env = services.env.clone();
-            for (key, value) in &spec.vars {
+            for (key, value) in spec.vars.iter().chain(restart_vars) {
                 env.set(key, value);
             }
             own_env = env;
@@ -846,6 +860,7 @@ impl<D: 'static, H: ServiceHost + 'static> ServiceLoop<D, H> {
                 return None;
             }
         };
+        services.restarts_asked.remove(&svc);
         tracing::info!(pid = pid.as_raw(), service = ?svc, "started client");
         let exit_watch = match services.exit_watch_fault() {
             Some(fault) => Err(fault),

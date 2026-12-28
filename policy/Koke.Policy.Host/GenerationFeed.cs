@@ -24,8 +24,12 @@ namespace Koke.Policy.Host;
 /// a death meanwhile, with nothing compiling, counts against the generation that runs (the last
 /// good one too, put aside at the third), as before the warm-up's compile was marked (J-5966). A
 /// save before that is built at once, and no warm-up follows (its build warmed the compiler).
+/// With <paramref name="retry"/> (the user restarted the policy: issue #65), the source as it is at
+/// the start is compiled whatever the cache holds, and offered even if it was put aside. It stays
+/// put aside until it passes its trial, so only another restart of the user's tries it again if it
+/// fails, or if the host ends first.
 /// </summary>
-sealed class GenerationFeed(IGenerationSource generations, PolicyMarkers markers, string sourceDirectory, TextWriter log, string name, IPolicyReport? report = null, Task? runningProven = null)
+sealed class GenerationFeed(IGenerationSource generations, PolicyMarkers markers, string sourceDirectory, TextWriter log, string name, IPolicyReport? report = null, Task? runningProven = null, bool retry = false)
 {
     // The hash of the source as it was last read, so that a save that changed nothing builds nothing.
     string? _seen;
@@ -38,18 +42,30 @@ sealed class GenerationFeed(IGenerationSource generations, PolicyMarkers markers
     {
         try
         {
+            // The restart is for the source as it is now, not for a save made while the last good one compiles.
+            var asked = retry ? Read()?.Hash : null;
             var lastGood = markers.LastGoodSource();
             if (lastGood is not null)
             {
                 if (generations.Cached(lastGood) is { } cached) offer(cached);
-                else await BuildAsync(lastGood, offer, ct);
+                else await BuildAsync(lastGood, offer, ct, generations.BuildAsync);
             }
             var current = Read();
             _seen = current?.Hash;
             if (current is not null) markers.KeepCrashesOf([.. new[] { current.Hash, markers.State.LastGood }.OfType<string>()]);
             _warm = current is not null && !markers.State.Quarantined.Contains(current.Hash) ? current : lastGood;
-            if (current is not null && current.Hash != lastGood?.Hash && Usable(current))
-                await BuildAsync(current, offer, ct);
+            if (current is not null && current.Hash != lastGood?.Hash)
+            {
+                if (current.Hash == asked && current.Hash != markers.State.LastGood)
+                {
+                    log.WriteLine($"{name}: the policy was restarted; building its source as it is now ({current.Hash[..12]}) again");
+                    await BuildAsync(current, offer, ct, generations.RebuildAsync);
+                }
+                else if (Usable(current))
+                {
+                    await BuildAsync(current, offer, ct, generations.BuildAsync);
+                }
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -107,7 +123,7 @@ sealed class GenerationFeed(IGenerationSource generations, PolicyMarkers markers
         _seen = current.Hash;
         if (!Usable(current)) return;
         log.WriteLine($"{name}: the policy's source changed ({current.Hash[..12]}); building it");
-        await BuildAsync(current, offer, ct);
+        await BuildAsync(current, offer, ct, generations.BuildAsync);
     }
 
     // The source as it is now, unless it cannot be read or holds no file (said).
@@ -131,26 +147,29 @@ sealed class GenerationFeed(IGenerationSource generations, PolicyMarkers markers
         return current;
     }
 
-    // Whether `source` may be built: not put aside after it failed (said, and reported).
+    // Whether `source` may be built: not put aside after it failed (said, and reported), but for
+    // one on trial again (the user's restart), which a save may come back to as to any on trial.
     bool Usable(SourceSet source)
     {
-        if (!markers.State.Quarantined.Contains(source.Hash)) return true;
-        log.WriteLine($"{name}: the policy's source as it is now ({source.Hash[..12]}) was put aside after it failed; save a change to try it again");
-        report?.Failed(source.Hash, "was put aside after it failed; save a change to try it again", []);
+        var state = markers.State;
+        if (!state.Quarantined.Contains(source.Hash) || state.Pending == source.Hash) return true;
+        const string PutAside = "was put aside after it failed; save a change, or restart the policy (kokectl policy restart), to try it again";
+        log.WriteLine($"{name}: the policy's source as it is now ({source.Hash[..12]}) {PutAside}");
+        report?.Failed(source.Hash, PutAside, []);
         return false;
     }
 
-    async Task BuildAsync(SourceSet source, Action<PolicyImage> offer, CancellationToken ct)
+    async Task BuildAsync(SourceSet source, Action<PolicyImage> offer, CancellationToken ct, Func<SourceSet, CancellationToken, Task<GenerationBuild>> build)
     {
-        var build = await OnTrial(source, () => generations.BuildAsync(source, ct));
-        if (build.Image is { } image)
+        var built = await OnTrial(source, () => build(source, ct));
+        if (built.Image is { } image)
         {
             offer(image);
             return;
         }
         log.WriteLine($"{name}: the policy in {source.Directory} does not compile; the one that runs goes on:");
-        foreach (var diagnostic in build.Diagnostics) log.WriteLine(diagnostic);
-        report?.Failed(source.Hash, "does not compile", build.Diagnostics);
+        foreach (var diagnostic in built.Diagnostics) log.WriteLine(diagnostic);
+        report?.Failed(source.Hash, "does not compile", built.Diagnostics);
     }
 
     // Runs `compile` of `source` with its compile marked.
