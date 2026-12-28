@@ -101,6 +101,12 @@ impl FakeStream {
     /// test, or dmabufs of the cast's allocator.
     pub(crate) fn negotiate(&self, format: VideoFormat, count: usize) -> Vec<BufferId> {
         let mut inner = self.inner();
+        if let Some(Allocator(allocator)) = inner.allocator.as_mut()
+            && let Err(e) = allocator.reserve(format.buffer_bytes())
+        {
+            inner.events.push(StreamEvent::Ended(e.to_string()));
+            return Vec::new();
+        }
         inner.format = Some(format);
         inner.events.push(StreamEvent::Format(format));
         let mut ids = Vec::new();
@@ -131,6 +137,9 @@ impl FakeStream {
         let mut inner = self.inner();
         if inner.format.take().is_some() {
             inner.events.push(StreamEvent::FormatLost);
+            if let Some(Allocator(allocator)) = inner.allocator.as_mut() {
+                allocator.reserve(0).expect("nothing is there");
+            }
         }
     }
 
@@ -381,7 +390,8 @@ impl CastStream for FakeCastStream {
 
 impl Drop for FakeCastStream {
     fn drop(&mut self) {
-        self.0.inner().dropped = true;
+        let mut inner = self.0.inner();
+        (inner.dropped, inner.allocator) = (true, None);
     }
 }
 
@@ -460,6 +470,10 @@ mod tests {
 
         fn memfd(&mut self, _: u64) -> Result<std::os::fd::OwnedFd, AllocError> {
             Err(AllocError("not asked".into()))
+        }
+
+        fn reserve(&mut self, _: u64) -> Result<(), AllocError> {
+            Ok(())
         }
     }
 

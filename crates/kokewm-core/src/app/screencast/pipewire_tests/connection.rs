@@ -61,7 +61,7 @@ struct Share {
 
 impl Share {
     fn open(streams: &mut PipeWireStreams, daemon: &Daemon) -> Self {
-        let allocator = Box::new(crate::app::screencast::allocator::CastAllocator::new(None));
+        let allocator = Box::new(crate::app::screencast::allocator::CastAllocator::memfds());
         let stream = streams
             .open("kokewm-test-connection", offer(), allocator)
             .expect("a stream");
@@ -199,7 +199,7 @@ fn a_daemon_that_leaves_and_comes_back_is_noticed_on_a_private_pipewire() {
         "{broke:?}"
     );
     drop(share);
-    let allocator = Box::new(crate::app::screencast::allocator::CastAllocator::new(None));
+    let allocator = Box::new(crate::app::screencast::allocator::CastAllocator::memfds());
     let refused = streams.open("kokewm-test-connection", offer(), allocator);
     assert!(matches!(refused, Err(StreamError::Connect { .. })));
     assert!(streams.take_watch().is_none(), "there is nothing to watch");

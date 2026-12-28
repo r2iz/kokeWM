@@ -99,3 +99,27 @@ fn the_casts_buffers_take_so_much_together() {
     casts.take(&other, LARGE);
     assert_eq!(casts.notices.casts_closed(), []);
 }
+
+/// Of the formats taken at once, the one there is no room left for ends its cast, whichever
+/// started first; one that is told again takes nothing more.
+#[test]
+fn of_casts_that_take_at_once_the_one_that_takes_too_much_ends() {
+    for told_again in [false, true] {
+        let mut casts = Casts::new();
+        for id in 0..3 {
+            let stream = casts.start(id).expect("room");
+            casts.take(&stream, LARGE);
+        }
+        let small = casts.start(3).expect("room");
+        let large = casts.start(4).expect("room");
+        if told_again {
+            casts.take(&small, FORMAT);
+        }
+        small.negotiate(FORMAT, 0);
+        large.negotiate(LARGE, 0);
+        assert!(casts.fixture.state_mut().dispatch_casts());
+        let closed = casts.notices.casts_closed();
+        assert_eq!(closed, [CastId::from_raw(4)], "told again: {told_again}");
+        assert!(large.dropped() && !small.dropped());
+    }
+}

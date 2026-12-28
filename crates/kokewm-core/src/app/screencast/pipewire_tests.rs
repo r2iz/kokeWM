@@ -430,7 +430,7 @@ fn a_pipewire_connection_and_its_stream_close_cleanly() {
         .video_stream(
             "kokewm-test-close",
             offer,
-            Box::new(super::allocator::CastAllocator::new(None)),
+            Box::new(super::allocator::CastAllocator::memfds()),
         )
         .expect("a stream");
     // Turns, not the app's clock: rustix's vDSO lookup does not run under valgrind.
@@ -487,7 +487,7 @@ fn a_consumer_never_gets_the_frames_taken_back_on_a_private_pipewire() {
         }],
         cursor: false,
     };
-    let allocator = Box::new(super::allocator::CastAllocator::new(None));
+    let allocator = Box::new(super::allocator::CastAllocator::memfds());
     let mut stream = connection
         .video_stream("kokewm-test-taken-back", offer.clone(), allocator)
         .expect("a stream");

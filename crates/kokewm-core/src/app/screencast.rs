@@ -75,6 +75,7 @@ use koke_time::{Clock as _, MonoTime};
 use smithay::backend::allocator::Fourcc;
 
 use self::allocator::CastAllocator;
+use self::limits::Budget;
 use self::sink::{CastNews, CastSink, Ride};
 #[cfg(test)]
 pub(crate) use self::stream::CastStream;
@@ -111,6 +112,7 @@ pub(crate) struct Screencast {
     /// Where the streams come from; none without a PipeWire (casts are refused).
     streams: Option<Box<dyn CastStreams>>,
     casts: Vec<Cast>,
+    budget: Budget,
     /// The device generation the casts draw on (a device loss starts the next).
     generation: u64,
     /// Readback support for the current PQ modes, including failed probes.
@@ -185,6 +187,7 @@ impl Screencast {
         Self {
             streams: None,
             casts: Vec::new(),
+            budget: Budget::new(),
             generation: 0,
             hdr_sizes: Vec::new(),
             woken: None,
@@ -306,7 +309,8 @@ impl State {
         let size = (offer.width, offer.height);
         let seen_fps = offer.max_fps;
         let transform = self.cast_transform(shows);
-        let allocator = Box::new(CastAllocator::new(self.cast_gbm()));
+        let share = self.screencast.budget.share();
+        let allocator = Box::new(CastAllocator::new(self.cast_gbm(), share));
         let Some(streams) = self.screencast.streams.as_mut() else {
             tracing::warn!("no PipeWire: the screen cast is refused");
             return;
@@ -591,11 +595,7 @@ impl State {
             self.end_cast(id, &why);
         }
         for (id, format) in taken {
-            if self.screencast.fits(id) {
-                self.virtual_cast_took(id, format);
-            } else {
-                self.end_cast(id, "its buffers would take too much memory");
-            }
+            self.virtual_cast_took(id, format);
         }
     }
 

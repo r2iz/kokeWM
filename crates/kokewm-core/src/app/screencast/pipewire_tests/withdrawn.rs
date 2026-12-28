@@ -9,6 +9,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::FileExt as _;
 
 use super::*;
+use crate::app::screencast::allocator::CastAllocator;
 
 pub(super) const SIDE: u32 = 64;
 /// Its first pixel says what a frame shows, whole.
@@ -53,7 +54,7 @@ impl Rig {
         let connect = || PipeWire::connect(&remote, &config).expect("a connection");
         let offer = Self::offer();
         let connection = connect();
-        let allocator = Box::new(crate::app::screencast::allocator::CastAllocator::new(None));
+        let allocator = Box::new(CastAllocator::memfds());
         let stream = connection
             .video_stream("kokewm-test-withdrawn", offer.clone(), allocator)
             .expect("a stream");

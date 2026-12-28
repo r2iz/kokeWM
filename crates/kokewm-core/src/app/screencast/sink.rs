@@ -888,11 +888,6 @@ impl CastSink {
         }
     }
 
-    /// The memory the stream's buffers take, while the consumer took a format.
-    pub(super) fn buffer_bytes(&self) -> u64 {
-        self.format.map_or(0, |format| format.buffer_bytes())
-    }
-
     /// The size of the frames the consumer took, while it took a format.
     pub(super) fn size(&self) -> Option<Size<i32, Framebuffer>> {
         let format = self.format?;
