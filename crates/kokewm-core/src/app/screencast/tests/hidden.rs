@@ -4,7 +4,10 @@
 
 use koke_pipewire::CursorMeta;
 
+use super::unnegotiated::wakes_within;
 use super::*;
+use crate::app::clock::MonotonicClock;
+use crate::app::clock::pinned::Pin;
 use crate::capture::Audience;
 use crate::config::ModContext;
 
@@ -110,6 +113,80 @@ fn the_cursor_over_a_hidden_windows_cast_comes_back_with_a_frame_queued() {
     fixture.state_mut().refresh_published();
     assert_eq!(stream.take_queued().len(), 1);
     assert!(told(&mut fixture));
+}
+
+/// A cast that is black keeps the window's cursor from its other shares while the consumer has
+/// every buffer, until it is given the window in one that was made anew, or ends for that.
+#[test]
+fn a_black_cast_without_a_free_buffer_keeps_the_cursor_until_it_goes_on_or_ends() {
+    for goes_on in [true, false] {
+        let clock = Pin::at(MonotonicClock.now());
+        let mut fixture = Fixture::new().expect("a fixture");
+        let _dir = hiding_banks(&mut fixture);
+        let mut drawer = FakeCaptureDrawer::new();
+        fake_cursor(&mut fixture, 24);
+        let (mut app, toplevel) = mapped(&mut fixture);
+        says(&mut fixture, (&mut app, toplevel), "My Bank", true);
+        let window = fixture.state().windows().iter().next().expect("one").0;
+        let at = fixture.state().windows().shown_at(window).expect("shown");
+        fixture.pointer_at(at.x() + 10.0, at.y() + 10.0);
+        let id = published_window(&fixture);
+        let (_streams, stream) = window_cast(&mut fixture, id);
+        let mut lister = fixture.connect().expect("a client");
+        lister.bind_toplevel_list().expect("the list");
+        fixture.settle(&mut [&mut lister]).expect("settled");
+        let cursor = lister
+            .capture_foreign_toplevel_cursor(0)
+            .expect("a session");
+        let mut told = |fixture: &mut Fixture| {
+            fixture.settle(&mut [&mut lister]).expect("settled");
+            lister.cursor_capture_told(cursor).expect("told").on
+        };
+        let pass = |fixture: &mut Fixture, time| {
+            wakes_within(fixture, &clock, MonotonicClock.now(), time);
+        };
+        let mut fill = |fixture: &mut Fixture| {
+            let mut drawn = Vec::new();
+            loop {
+                pass(fixture, Duration::from_millis(20));
+                let new = offscreen_contents(fixture, &mut drawer);
+                if new.is_empty() {
+                    return drawn;
+                }
+                drawn.extend(new);
+                drawer.complete();
+                fixture.state_mut().refresh_published();
+            }
+        };
+        let mut black = Vec::new();
+        loop {
+            says(&mut fixture, (&mut app, toplevel), "My Bank", true);
+            let new = fill(&mut fixture);
+            if new.is_empty() {
+                break;
+            }
+            black.extend(new);
+        }
+        assert_eq!(black, [WITHHELD; 4]);
+        assert!(!told(&mut fixture));
+
+        says(&mut fixture, (&mut app, toplevel), "News", true);
+        assert_eq!(fill(&mut fixture), [""; 0], "no buffer is free");
+        assert!(!told(&mut fixture));
+        pass(&mut fixture, Duration::from_secs(3));
+        assert_eq!(stream.remakes(), 1);
+        assert!(!told(&mut fixture), "none showed the window yet");
+        if goes_on {
+            stream.remove_buffers();
+            stream.negotiate(WINDOW_FORMAT, 4);
+            assert!(fixture.state_mut().dispatch_casts());
+            assert_eq!(fill(&mut fixture)[0], WINDOW);
+        } else {
+            pass(&mut fixture, Duration::from_secs(30));
+            assert!(stream.dropped());
+        }
+        assert!(told(&mut fixture), "goes on: {goes_on}");
+    }
 }
 
 /// The contents of the next iteration's offscreens, drawn anew by `drawer` and not completed.

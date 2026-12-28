@@ -50,6 +50,7 @@ mod limits;
 #[cfg(all(test, feature = "testkit"))]
 mod pipewire_tests;
 mod sink;
+mod stall;
 mod stream;
 pub(super) mod switchable;
 #[cfg(all(test, feature = "testkit"))]
@@ -76,6 +77,7 @@ use smithay::backend::allocator::Fourcc;
 use smithay::utils::{Buffer as BufferCoords, Point as SmithayPoint};
 
 use self::allocator::CastAllocator;
+use self::limits::Budget;
 use self::sink::{CastNews, CastSink, Ride};
 #[cfg(test)]
 pub(crate) use self::stream::CastStream;
@@ -113,6 +115,7 @@ pub(crate) struct Screencast {
     /// Where the streams come from; none without a PipeWire (casts are refused).
     streams: Option<Box<dyn CastStreams>>,
     casts: Vec<Cast>,
+    budget: Budget,
     /// The device generation the casts draw on (a device loss starts the next).
     generation: u64,
     /// Readback support for the current PQ modes, including failed probes.
@@ -187,6 +190,7 @@ impl Screencast {
         Self {
             streams: None,
             casts: Vec::new(),
+            budget: Budget::new(),
             generation: 0,
             hdr_sizes: Vec::new(),
             woken: None,
@@ -308,7 +312,8 @@ impl State {
         let size = (offer.width, offer.height);
         let seen_fps = offer.max_fps;
         let transform = self.cast_transform(shows);
-        let allocator = Box::new(CastAllocator::new(self.cast_gbm()));
+        let share = self.screencast.budget.share();
+        let allocator = Box::new(CastAllocator::new(self.cast_gbm(), share));
         let Some(streams) = self.screencast.streams.as_mut() else {
             tracing::warn!("no PipeWire: the screen cast is refused");
             return;
@@ -593,11 +598,7 @@ impl State {
             self.end_cast(id, &why);
         }
         for (id, format) in taken {
-            if self.screencast.fits(id) {
-                self.virtual_cast_took(id, format);
-            } else {
-                self.end_cast(id, "its buffers would take too much memory");
-            }
+            self.virtual_cast_took(id, format);
         }
     }
 
@@ -636,7 +637,6 @@ impl State {
             Ride::Encode(encode) => Some(encode),
             Ride::NoBuffer => {
                 self.capture.scheduler_mut().missed(sink, now);
-                cast.sink.stream_mut().recycle();
                 None
             }
             Ride::Waiting => None,
@@ -677,6 +677,7 @@ impl State {
             }
             again |= followed.again;
             again |= self.capture.share_given(followed.shown);
+            cast.sink.follow_stall(now);
         }
         for id in failed {
             self.end_cast(id, "its SDR fallback was refused");
@@ -994,7 +995,8 @@ impl State {
     /// window's Captured look, `app::capture`'s `shared`, the next follow of a moving
     /// decoration that a share of its window's frame shows, `app::capture`'s `motion`, the end
     /// of a wait of captures something is hidden from, `app::capture`'s `redacted`, the next
-    /// step of a window shot, `app::screenshot`'s `window`): the backends wake the loop then
+    /// step of a window shot, `app::screenshot`'s `window`, the next look for the buffers a
+    /// cast's consumer has all of, [`stall`]): the backends wake the loop then
     /// and call [`Self::capture_deadline_passed`]. A deadline the last wake did not move on
     /// (nothing was drawn) is [`WAKE_AGAIN`] after it; a look's turn, a decoration's motion and
     /// a window shot's step never wait again (the wake's iteration takes them; a window shot's
@@ -1004,12 +1006,26 @@ impl State {
         let motion = self.frame_motion_deadline();
         let paced = self.paced_capture_deadline();
         let shots = self.window_shots_deadline();
+        let casts = self.screencast.casts.iter();
         paced
             .into_iter()
             .chain(looks)
             .chain(motion)
             .chain(shots)
+            .chain(casts.filter_map(|cast| cast.sink.stall_deadline()))
             .min()
+    }
+
+    /// Looks for the buffers that consumers have all of, as is due at `now`, which draws nothing;
+    /// ends the casts of those that give none back.
+    fn look_for_cast_buffers(&mut self, now: MonoTime) {
+        let casts = self.screencast.casts.iter_mut();
+        let stuck = casts.filter_map(|cast| (!cast.sink.look_for_buffers(now)).then_some(cast.id));
+        for id in stuck.collect::<Vec<_>>() {
+            tracing::warn!(cast = id.get(), "no buffer of a cast was free for too long");
+            self.end_cast(id, "none of its buffers was free for too long");
+        }
+        self.follow_cast_streams();
     }
 
     /// When the capture engine's own work is due (a paced sink's deadline, a cast's new size,
@@ -1050,6 +1066,7 @@ impl State {
     /// neither draws the outputs nor counts as a wake that drew nothing.
     pub(crate) fn capture_deadline_passed(&mut self) {
         let now = self.clock.now();
+        self.look_for_cast_buffers(now);
         if self.paced_capture_deadline().is_none_or(|due| due > now) {
             return;
         }

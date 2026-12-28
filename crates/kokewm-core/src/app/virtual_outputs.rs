@@ -7,7 +7,7 @@
 //! - Each is a desk of its own (`wm::Desk`): it shows only what was put on it, wherever the
 //!   windows of the monitors reach. It lies apart from them for the clients and policies that
 //!   know only coordinates ([`apart`]), and is no part of the desktop they make: a device's
-//!   motion never enters it, and leaves it by its left edge (`State::desktop_for`).
+//!   motion never enters it, and leaves it by its left edge (`State::desk_for`).
 //! - The monitors do not move for one, and nothing goes to one by itself: the windows, the
 //!   panels and the primary output choose among the monitors (`Outputs::monitors`).
 //! - When one goes, its windows go to the nearest monitor, and none goes to a later one by
@@ -17,6 +17,8 @@
 mod belonging_tests;
 #[cfg(all(test, feature = "testkit"))]
 mod desk_tests;
+#[cfg(all(test, feature = "testkit"))]
+mod random_tests;
 
 use std::collections::BTreeMap;
 
@@ -225,7 +227,7 @@ impl State {
             Crossing::Window => window.and_then(|window| self.going_output(window)),
             Crossing::Pointer => self.pointer_output(),
         };
-        let Some(to) = on.and_then(|on| self.across(on)) else {
+        let Some((there, to)) = on.and_then(|on| self.across(on)) else {
             tracing::info!(?crossing, "nothing to take over, or no virtual output");
             return;
         };
@@ -240,7 +242,8 @@ impl State {
             (Crossing::Pointer, _) => {
                 let area = to.frame.logical_rect().to_f64();
                 let (x, y) = (area.width() / 2.0, area.height() / 2.0);
-                self.take_cursor(Point::new(area.left() + x, area.top() + y));
+                let middle = Point::new(area.left() + x, area.top() + y);
+                self.take_cursor((middle, self.outputs.desk_of(there)));
             }
         }
     }
@@ -270,10 +273,10 @@ impl State {
 
     /// The output across from `on`: the first virtual one from a monitor, the first monitor
     /// from a virtual one.
-    fn across(&self, on: OutputId) -> Option<&OutputEntry> {
+    fn across(&self, on: OutputId) -> Option<(OutputId, &OutputEntry)> {
         let from_virtual = self.outputs.get(on)?.is_virtual;
-        let mut outputs = self.outputs.iter().map(|(_, entry)| entry);
-        outputs.find(|entry| entry.is_virtual != from_virtual)
+        let mut outputs = self.outputs.iter();
+        outputs.find(|(_, entry)| entry.is_virtual != from_virtual)
     }
 
     /// The frame of the virtual output of `mode_size`, which is output `id` of the table if it is

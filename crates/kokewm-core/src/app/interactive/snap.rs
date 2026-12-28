@@ -99,7 +99,7 @@ impl State {
         let target = if far_enough(drag.pointer(), at) {
             let areas: Vec<SnapArea<OutputId>> = self
                 .outputs
-                .on_desk(self.outputs.desk_at(at))
+                .on_desk(self.pointer_desk())
                 .map(|(output, entry)| SnapArea {
                     output,
                     frame: entry.frame.logical_rect().to_f64(),
@@ -278,7 +278,7 @@ impl State {
         let Ok(rect) = Rect::new(grip.origin_for(size, at), size) else {
             return false;
         };
-        let desk = self.outputs.desk_at(at);
+        let desk = self.pointer_desk();
         if (self.windows.apply(WmOp::PlaceOn(id, rect, desk))).is_err() {
             return false;
         }

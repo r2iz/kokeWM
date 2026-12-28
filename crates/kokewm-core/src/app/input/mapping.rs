@@ -11,6 +11,7 @@ use crate::input::DeviceInfo;
 use crate::input::own_screen::{Evidence, Monitor, Unsure, likely_screen, may_be_on, own_screen};
 use crate::input::tablet::mapping::{Fit, Space};
 use crate::output::configure::HeadIdentity;
+use crate::wm::Desk;
 
 /// The monitor that is a device's own picture, as the monitors come and go.
 ///
@@ -397,7 +398,7 @@ impl<'a> Span<'a> {
                 Some(Space::new(&fit, size_mm, turn, target))
             }
             Self::Layout => {
-                let desktop = state.desktop();
+                let desktop = state.areas_of(Desk::Monitors);
                 // The layout of one output is that output.
                 match (&desktop[..], state.outputs.first()) {
                     ([_], Some(only)) => Some(one(&only.frame)),

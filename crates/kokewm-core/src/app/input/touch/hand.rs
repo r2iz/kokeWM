@@ -71,11 +71,11 @@ struct Target {
 
 impl Target {
     fn at(state: &State, at: At) -> Option<Self> {
-        let hit = state.hit(at)?;
+        let hit = state.hit_on(state.outputs.desk_at(at), at)?;
         let (surface, _) = hit.pointer_focus()?;
         Some(Self {
             surface: surface.clone(),
-            output: state.output_at(at),
+            output: state.output_at(state.outputs.desk_at(at), at),
         })
     }
 }
@@ -156,7 +156,7 @@ pub(super) fn leads(state: &mut State, name: Name, at: At, stage: Stage, time_us
         }
     }
     let onto = takes(state, at);
-    let hit = state.hit(onto);
+    let hit = state.hit_on(state.outputs.desk_at(onto), onto);
     let surface = hit.as_ref().and_then(Hit::pointer_focus);
     if let Some((surface, _)) = surface
         && state.popup_grab_focus().is_some()
@@ -170,7 +170,7 @@ pub(super) fn leads(state: &mut State, name: Name, at: At, stage: Stage, time_us
         Some((surface, _)) if !client::takes_fingers(state, surface) => {
             let on = Target {
                 surface: surface.clone(),
-                output: state.output_at(at),
+                output: state.output_at(state.outputs.desk_at(at), at),
             };
             state.input.touches.hand = Some(Hand {
                 finger: name,
@@ -584,7 +584,7 @@ fn withdraw(state: &mut State, time_us: u64) {
 /// Focuses and raises what is at `at`, as a press there does, for a touch the pointer does not
 /// get.
 fn focus_there(state: &mut State, at: At) {
-    let hit = state.hit(at);
+    let hit = state.hit_on(state.outputs.desk_at(at), at);
     state.layers_pressed(hit.as_ref());
     if let Some(window) = hit.and_then(pointer::window_of) {
         state.focus_and_raise(window);
@@ -595,17 +595,17 @@ fn focus_there(state: &mut State, at: At) {
 /// same output and nothing but the desktop's background is at the finger.
 fn near_edge(state: &State, at: At) -> Option<At> {
     let behind = [SceneLayer::Bottom, SceneLayer::Background];
-    let desktop = match state.hit(at) {
+    let desktop = match state.hit_on(state.outputs.desk_at(at), at) {
         None => true,
         hit @ Some(Hit::Surface { .. }) => behind
             .into_iter()
-            .any(|layer| state.layer_hit(layer, at) == hit),
+            .any(|layer| state.layer_hit(layer, state.outputs.desk_at(at), at) == hit),
         Some(Hit::Decoration(..) | Hit::Cover) => false,
     };
     if !desktop {
         return None;
     }
-    let output = state.output_at(at)?;
+    let output = state.output_at(state.outputs.desk_at(at), at)?;
     state.windows.shown().find_map(|(id, ..)| {
         if state.window_projection(id).is_some() {
             return None;
@@ -617,9 +617,9 @@ fn near_edge(state: &State, at: At) -> Option<At> {
             inside(at.y(), frame.top(), frame.bottom()),
         );
         let near = (at.x() - edge.x()).hypot(at.y() - edge.y()) <= EDGE_REACH
-            && state.output_at(edge) == Some(output);
+            && state.output_at(state.outputs.desk_at(edge), edge) == Some(output);
         let takes =
-            || matches!(state.hit(edge), Some(Hit::Decoration(of, Part::Edge(_))) if of == id);
+            || matches!(state.hit_on(state.outputs.desk_at(edge), edge), Some(Hit::Decoration(of, Part::Edge(_))) if of == id);
         (near && takes()).then_some(edge)
     })
 }

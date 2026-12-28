@@ -11,6 +11,7 @@ use crate::app::shell::heads::{HeadView, Snapshot};
 use crate::config::parse;
 use crate::input::{Integration, OutputId};
 use crate::testkit::client::{ClientSurface, ShmContents};
+use crate::wm::Desk;
 
 /// Uses `text` as `[input.tablet]`.
 fn configure(f: &mut Fixture, text: &str) {
@@ -440,7 +441,7 @@ fn an_entry_for_one_tablet_leaves_the_others_as_they_are() {
     f.use_config(on_one(&names[1]));
     plug(&mut f, tablet(TABLET, "the first"));
     plug(&mut f, tablet(other, "the second"));
-    let whole = f.state().desktop();
+    let whole = f.state().areas_of(Desk::Monitors);
     let mut first = Hand::pen();
     let mut second = Hand::new(other, tool(TabletToolType::Pen, 0xbeef));
     let at = |f: &mut Fixture, hand: &mut Hand| {

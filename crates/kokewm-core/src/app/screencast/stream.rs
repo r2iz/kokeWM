@@ -29,6 +29,10 @@ pub(crate) trait CastStream {
     /// Lets the buffers the consumer is done with come back (after a frame found none).
     fn recycle(&mut self);
 
+    /// Has the consumer take new buffers in place of all it has, those it kept too, or the stream
+    /// ends (the next [`Self::events`] tell so).
+    fn make_buffers_again(&mut self);
+
     /// Offers `offer` from now on (the source's size changed).
     fn set_offer(&mut self, offer: StreamOffer) -> Result<(), StreamError>;
 
@@ -56,6 +60,10 @@ impl CastStream for VideoStream {
 
     fn recycle(&mut self) {
         VideoStream::recycle(self);
+    }
+
+    fn make_buffers_again(&mut self) {
+        VideoStream::make_buffers_again(self);
     }
 
     fn set_offer(&mut self, offer: StreamOffer) -> Result<(), StreamError> {

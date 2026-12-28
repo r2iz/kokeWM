@@ -212,7 +212,7 @@ fn tell(state: &mut State, fingers: Fingers, time_us: u64) -> Together {
     let Some(first) = first.filter(|_| desktop_may(state)) else {
         return Together::Clients(fingers);
     };
-    let output = state.output_at(first);
+    let output = state.output_at(state.outputs.desk_at(first), first);
     if !output.is_some_and(|on| gestures::could_begin_on_screen(state, &binding, on)) {
         // The fingers go on with what they do.
         return Together::Clients(fingers);

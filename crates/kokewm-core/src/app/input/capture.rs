@@ -24,6 +24,7 @@ use crate::app::input_capture::{CaptureEnd, Captured};
 use crate::ei::Scroll;
 use crate::input::binding::{Action, EmergencyAction};
 use crate::input::{AxisFrame, InputEvent, KeySource};
+use crate::wm::Desk;
 
 /// What the user's own devices hold down, wherever each press went.
 #[derive(Default)]
@@ -201,7 +202,7 @@ impl State {
     /// the input says where the user comes back. The user's own hand did not put it there: it
     /// confirms nothing to an agent until it moves again.
     pub(in crate::app) fn warp_after_capture(&mut self, at: Point<f64, GlobalLogical>) {
-        if let Some(motion) = self.motion_to(at, &self.desktop()) {
+        if let Some(motion) = self.motion_to(at, &self.areas_of(Desk::Monitors)) {
             super::handle_from(self, motion, Origin::Backend);
             self.input.control.synthetic_motion();
         }

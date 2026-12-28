@@ -29,7 +29,7 @@ use crate::app::windows::root_surface;
 use crate::input::constraint::{
     Area, Constraint, ConstraintKind, Motion, OutputClip, Region, RegionOp,
 };
-use crate::wm::WindowId;
+use crate::wm::{Desk, WindowId};
 
 /// The constraint that may hold the pointer, and its surface.
 pub(super) struct HeldConstraint {
@@ -132,34 +132,50 @@ impl State {
         });
     }
 
-    /// The monitors' rectangles: the desktop the user sees, which the pointer stays on.
-    pub(super) fn desktop(&self) -> Vec<Rect<f64, GlobalLogical>> {
+    /// The rectangles of the outputs of `desk`.
+    pub(in crate::app) fn areas_of(&self, desk: Desk) -> Vec<Rect<f64, GlobalLogical>> {
         self.outputs
-            .monitors()
+            .on_desk(desk)
             .map(|(_, entry)| entry.frame.logical_rect().to_f64())
             .collect()
     }
 
-    /// The rectangles the pointer at `at` stays on as `motion` moves it: the monitors', from
-    /// which no device's motion leads to a virtual output, where the user would lose it. What
-    /// names a point of a virtual output puts it there; it stays on that then, until it is
-    /// pushed over the left edge.
-    pub(super) fn desktop_for(
+    /// The desk whose outputs the pointer at `at` on desk `on` stays on as `motion` moves it: the
+    /// monitors', from which no device's motion leads to a virtual output, where the user would
+    /// lose it. What names a point of a virtual output puts it there; it stays on that then,
+    /// until it is pushed over the left edge or the output goes.
+    pub(super) fn desk_for(
         &self,
-        at: Point<f64, GlobalLogical>,
+        (at, on): (Point<f64, GlobalLogical>, Desk),
         motion: Motion,
-    ) -> Vec<Rect<f64, GlobalLogical>> {
-        let apart = |p| {
-            let outputs = self.outputs.iter().filter(|(_, entry)| entry.is_virtual);
-            let mut areas = outputs.map(|(_, entry)| entry.frame.logical_rect().to_f64());
-            areas.find(|area| area.contains_point(p))
+    ) -> Desk {
+        let on = self.outputs.still(on);
+        let left = |by: f64| {
+            self.areas_of(on)
+                .iter()
+                .all(|area| at.x() + by < area.left())
         };
-        let on = match motion {
-            Motion::To(to) => apart(to),
-            Motion::By(by) => apart(at).filter(|area| at.x() + by.delta.x() >= area.left()),
-            Motion::Relative(_) => apart(at),
-        };
-        on.map_or_else(|| self.desktop(), |area| vec![area])
+        match motion {
+            Motion::To(to) => self.outputs.desk_at(to),
+            Motion::By(by) if on != Desk::Monitors && left(by.delta.x()) => Desk::Monitors,
+            Motion::By(_) | Motion::Relative(_) => on,
+        }
+    }
+
+    /// The desk the pointer is on: the virtual output that the last motion of the pointer took
+    /// it to, while that output is there, else the monitors. Where it is says less: another
+    /// output may have come to lie there since. Inside the pointer too.
+    pub(in crate::app) fn pointer_desk(&self) -> Desk {
+        self.outputs.still(self.input.pointer_desk)
+    }
+
+    /// Whether window `id` may go with the pointer onto `desk`, the pointer's, because its
+    /// client says so: it is on that desk already, or the user has hold of that very window, or
+    /// it had not mapped at the press (a tab that was just taken out). Any other goes to a
+    /// virtual output, or off one, only as the user takes it there (ADR-051).
+    pub(in crate::app) fn may_go_along(&self, id: WindowId, desk: Desk) -> bool {
+        let pressed = &self.input.pressed;
+        self.windows.desk(id) == desk || pressed.on == Some(id) || !pressed.among.contains(&id)
     }
 
     /// Whether the pointer may have hold of a window: it drags one, or a button is down, with

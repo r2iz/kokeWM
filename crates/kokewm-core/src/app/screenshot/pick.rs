@@ -384,20 +384,20 @@ impl State {
     /// fullscreen window, none under a top layer surface, else the first shown window whose
     /// frame holds it. A layer surface counts where its input region takes the pointer.
     fn pick_window_at(&self, at: Point<f64, GlobalLogical>) -> Option<WindowId> {
-        if self.layer_hit(SceneLayer::Overlay, at).is_some() {
+        let desk = self.outputs.desk_at(at);
+        if self.layer_hit(SceneLayer::Overlay, desk, at).is_some() {
             return None;
         }
         if let Some(Hit::Surface {
             target: FocusTarget::Window(id),
             ..
-        }) = self.fullscreen_hit(at)
+        }) = self.fullscreen_hit(desk, at)
         {
             return Some(id);
         }
-        if self.layer_hit(SceneLayer::Top, at).is_some() {
+        if self.layer_hit(SceneLayer::Top, desk, at).is_some() {
             return None;
         }
-        let desk = self.outputs.desk_at(at);
         self.windows.shown().map(|(id, _, _)| id).find(|&id| {
             self.windows.desk(id) == desk
                 && self

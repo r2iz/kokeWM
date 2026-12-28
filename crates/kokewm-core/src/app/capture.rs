@@ -712,7 +712,7 @@ impl State {
         match key {
             SourceKey::Output(id) => {
                 let frame = self.outputs.get(id)?.frame;
-                if !frame.logical_rect().to_f64().contains_point(at) {
+                if !self.shows_pointer(id) || !frame.logical_rect().to_f64().contains_point(at) {
                     return None;
                 }
                 // After the output's transform (the protocol's "transformed buffer pixel
@@ -722,7 +722,7 @@ impl State {
             }
             SourceKey::Toplevel(id) => {
                 let window = self.toplevel_list.window(id)?;
-                if self.windows.desk(window) != self.outputs.desk_at(at) {
+                if self.windows.desk(window) != self.pointer_desk() {
                     return None;
                 }
                 let frame = self.windows.shown_at(window)?;

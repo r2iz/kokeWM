@@ -245,7 +245,7 @@ impl PipeWire {
                     return;
                 }
                 let Some(pod) = pod else {
-                    shared.borrow_mut().retire_format();
+                    shared.borrow_mut().format_given_up();
                     return;
                 };
                 let params = shared.borrow_mut().format_taken(pod.as_bytes());
@@ -420,10 +420,10 @@ impl VideoStream {
         }
     }
 
-    /// The consumer negotiates again: its buffers are made again before it gets another frame.
-    /// (One queued into a buffer of now would reach it as an empty new one.) The stream ends if
-    /// PipeWire refuses.
-    fn make_buffers_again(&mut self) {
+    /// The consumer negotiates again: its buffers are made again before it gets another frame,
+    /// also those it kept. (One queued into a buffer of now would reach it as an empty new one.)
+    /// The stream ends if PipeWire refuses.
+    pub fn make_buffers_again(&mut self) {
         {
             let mut shared = self.shared.borrow_mut();
             // Without a format a new one is awaited, with buffers of its own.
@@ -734,6 +734,24 @@ impl Shared {
         }
     }
 
+    /// The consumer has no format any more. (It keeps what was set aside for its buffers while it
+    /// negotiates again.)
+    fn format_given_up(&mut self) {
+        let _nothing_is_there = self.allocator.reserve(0);
+        self.retire_format();
+    }
+
+    /// Has room set aside for the buffers of `format`, which the consumer takes; `None`: there is
+    /// not as much, and the stream ends.
+    fn make_room(&mut self, format: VideoFormat) -> Option<()> {
+        let Err(e) = self.allocator.reserve(format.buffer_bytes()) else {
+            return Some(());
+        };
+        self.retire_format();
+        self.events.push(StreamEvent::Ended(e.to_string()));
+        None
+    }
+
     fn offers_dmabufs(&self) -> bool {
         self.retry != Some(Retry::MemfdOnly) && self.allocator.makes_dmabufs()
     }
@@ -782,9 +800,13 @@ impl Shared {
                 if self.offers_dmabufs() && self.offered(format) =>
             {
                 self.retire_format();
+                self.make_room(format)?;
                 self.fixate(format, &modifiers)
             }
-            Some(Negotiated::Fixed(format)) if self.offered(format) => self.fixed_format(format),
+            Some(Negotiated::Fixed(format)) if self.offered(format) => {
+                self.make_room(format)?;
+                self.fixed_format(format)
+            }
             _ if self.offer.offers_hdr() && format::requests_hdr(pod, &self.offer) => {
                 self.reject(Rejection::InvalidHdr)
             }
@@ -969,6 +991,14 @@ mod tests {
     /// render compression first, whatever their order: the stream gives it one at a time.)
     struct DriverPicks {
         refused: Vec<u64>,
+        asked: Rc<RefCell<Asked>>,
+    }
+
+    /// What the allocator was asked for, and what it has.
+    struct Asked {
+        room: u64,
+        reserved: Vec<u64>,
+        made: usize,
     }
 
     impl BufferAllocator for DriverPicks {
@@ -983,6 +1013,7 @@ mod tests {
             _fourcc: u32,
             modifier: u64,
         ) -> Result<BufferMemory, crate::AllocError> {
+            self.asked.borrow_mut().made += 1;
             if self.refused.contains(&modifier) {
                 return Err(AllocError("no such modifier".into()));
             }
@@ -999,10 +1030,28 @@ mod tests {
         fn memfd(&mut self, _len: u64) -> Result<OwnedFd, crate::AllocError> {
             Err(AllocError("no memfd here".into()))
         }
+
+        fn reserve(&mut self, bytes: u64) -> Result<(), AllocError> {
+            let mut asked = self.asked.borrow_mut();
+            asked.reserved.push(bytes);
+            if bytes > asked.room {
+                return Err(AllocError("no room".into()));
+            }
+            Ok(())
+        }
     }
 
     fn shared(refused: &[u64]) -> Shared {
-        Shared {
+        shared_with_room(refused, u64::MAX).0
+    }
+
+    fn shared_with_room(refused: &[u64], room: u64) -> (Shared, Rc<RefCell<Asked>>) {
+        let asked = Rc::new(RefCell::new(Asked {
+            room,
+            reserved: Vec::new(),
+            made: 0,
+        }));
+        let shared = Shared {
             offer: StreamOffer {
                 width: 1920,
                 height: 1080,
@@ -1016,6 +1065,7 @@ mod tests {
             },
             allocator: Box::new(DriverPicks {
                 refused: refused.to_vec(),
+                asked: Rc::clone(&asked),
             }),
             format: None,
             fixed: None,
@@ -1027,7 +1077,8 @@ mod tests {
             node: None,
             streaming: false,
             flow: Flow::default(),
-        }
+        };
+        (shared, asked)
     }
 
     /// The consumer takes a format (again).
@@ -1524,6 +1575,37 @@ mod tests {
         let sdr = producer.format_taken(&unoffered).unwrap();
         assert!(!producer.offer.offers_hdr());
         assert_eq!(sdr, format::enum_formats(&producer.offer, true));
+    }
+
+    /// Nothing is made for a format there is no room for, not even to try a modifier: the
+    /// stream ends.
+    #[test]
+    fn a_format_without_room_ends_the_stream_before_anything_is_made() {
+        let any_modifier = format::enum_formats(&shared(&[]).offer, true).remove(0);
+        let fixed = shared(&[]).format_taken(&any_modifier).unwrap().remove(0);
+        for taken in [any_modifier, fixed] {
+            let (mut producer, asked) = shared_with_room(&[], 1920 * 1080 * 16 - 1);
+            assert_eq!(producer.format_taken(&taken), None);
+            assert_eq!(asked.borrow().made, 0);
+            assert_eq!(producer.format, None);
+            assert!(matches!(&producer.events[..], [StreamEvent::Ended(_)]));
+        }
+    }
+
+    /// Room is asked for again as the format is taken again, kept while the stream has its
+    /// consumer negotiate again, and given back by one that takes no format then either.
+    #[test]
+    fn a_stream_keeps_its_room_while_it_negotiates_again() {
+        let (mut producer, asked) = shared_with_room(&[], u64::MAX);
+        let formats = format::enum_formats(&producer.offer, false);
+        let bytes = 1920 * 1080 * 16;
+        for _ in 0..2 {
+            producer.format_taken(&formats[0]).expect("taken");
+        }
+        producer.retire_format();
+        assert_eq!(asked.borrow().reserved, [bytes, bytes]);
+        producer.format_given_up();
+        assert_eq!(asked.borrow().reserved, [bytes, bytes, 0]);
     }
 
     #[test]

@@ -159,9 +159,13 @@ impl State {
             .collect()
     }
 
-    /// What `at` is on among the input method's popups that show (by their input regions).
-    pub(crate) fn input_popup_hit(&self, at: Point<f64, GlobalLogical>) -> Option<Hit<WlSurface>> {
-        let desk = self.outputs.desk_at(at);
+    /// What `at` is on among the input method's popups that show on `desk` (by their input
+    /// regions).
+    pub(crate) fn input_popup_hit(
+        &self,
+        desk: Desk,
+        at: Point<f64, GlobalLogical>,
+    ) -> Option<Hit<WlSurface>> {
         self.ime.popups.0.iter().find_map(|entry| {
             let placement = entry.placement?;
             if self.outputs.desk_of(placement.output) != desk {

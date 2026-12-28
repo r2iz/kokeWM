@@ -626,6 +626,22 @@ fn a_move_of_the_window_ends_the_grab() {
     assert_eq!(world.windows[0].rect.origin(), Point::new(100.0, 50.0));
 }
 
+/// The grab a menu keeps after its click is no press that holds the window: its client moves it
+/// with that nowhere.
+#[test]
+fn a_grab_after_its_click_moves_no_window() {
+    let (mut fixture, mut client, toplevel, menu) = grabbing_menu();
+    client.request_move(toplevel).expect("a request");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert!(!fixture.state().interactive.is_active());
+    assert!(popup_owns_keyboard(&fixture));
+    assert_eq!(client.popups_done(), []);
+    fixture.pointer_at(105.0, 55.0);
+    let world = fixture.state().windows().world();
+    assert_eq!(world.windows[0].rect.origin(), Point::new(0.0, 0.0));
+    let _open = menu;
+}
+
 /// A window that kokeWM decorates keeps its popups on the output from its geometry, not
 /// from its frame: here a menu slid up to end at the output's bottom edge (800), from a
 /// window whose geometry is at (4, 28) inside its frame at the origin.

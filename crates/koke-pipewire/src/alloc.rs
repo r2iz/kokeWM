@@ -59,6 +59,14 @@ pub trait BufferAllocator {
     /// Whether it makes dmabufs: without, a stream offers memfd buffers only.
     fn makes_dmabufs(&self) -> bool;
 
+    /// Sets `bytes` aside for the stream's buffers, in place of what it had for them: asked for
+    /// each format a consumer takes, before any memory of it is made, and for none (0) once a
+    /// consumer gave its format up. A stream refused it ends.
+    ///
+    /// # Errors
+    /// There is not as much; what was set aside before still is.
+    fn reserve(&mut self, bytes: u64) -> Result<(), AllocError>;
+
     /// A dmabuf of `width` by `height` pixels of the DRM format `fourcc`, laid out with
     /// `modifier` (the stream tries its modifiers one at a time, in kokeWM's order: a
     /// driver given several picks its own favourite).

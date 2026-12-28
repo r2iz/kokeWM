@@ -307,16 +307,17 @@ impl State {
     }
 
     /// What the batches hold for the virtual outputs of `left`, with their rectangles until now,
-    /// goes with them, as their windows did.
+    /// goes with them, as their windows did, and so does the pointer, if it is on one.
     fn held_places_follow_virtual(&mut self, left: &[(Desk, Rect<f64, GlobalLogical>)]) {
         for &(desk, was) in left.iter().filter(|(desk, _)| *desk != Desk::Monitors) {
             let Some(&now) = self.output_areas_on(desk).first() else {
                 continue;
             };
+            let follows = |rect| followed(rect, Some((was, now)), &[]);
             self.held_places_follow(desk, |rect| {
-                let at = followed(rect, Some((was, now)), &[]);
-                Rect::new(at, rect.size()).unwrap_or(rect)
+                Rect::new(follows(rect), rect.size()).unwrap_or(rect)
             });
+            self.pointer_goes_along((desk, desk), follows);
         }
     }
 
@@ -382,7 +383,7 @@ impl State {
     /// stay where they are when none is left; off a virtual output, all of its own, wherever
     /// they lay, those no monitor reaches to where the windows wait for one when there is none.
     /// Each remembers where it was, unless that was a virtual output, and the policy is told.
-    /// What the batches hold for a virtual output goes with it.
+    /// What the batches hold for a virtual output goes with it, and so does a pointer on it.
     fn rehome_windows(&mut self, id: OutputId, gone: &OutputEntry) {
         let from = gone.frame.logical_rect().to_f64();
         let desk = if gone.is_virtual {
@@ -439,6 +440,7 @@ impl State {
             self.held_places_leave(desk, &ids, |rect| {
                 Rect::new(off_virtual(rect).0, rect.size()).unwrap_or(rect)
             });
+            self.pointer_goes_along((desk, Desk::Monitors), |rect| off_virtual(rect).0);
         }
     }
 

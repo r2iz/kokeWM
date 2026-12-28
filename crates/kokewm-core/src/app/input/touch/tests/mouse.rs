@@ -11,6 +11,7 @@ use crate::app::agent::Scope;
 use crate::app::input::repeat;
 use crate::testkit::client::{ClientPopup, PopupParent, PopupSpec, ShmContents};
 use crate::testkit::input_codes::{BTN_LEFT, BTN_RIGHT};
+use crate::wm::Desk;
 
 fn button(button: u32, pressed: bool) -> SeatEvent {
     SeatEvent::Button { button, pressed }
@@ -276,7 +277,8 @@ fn a_pointer_that_a_key_cannot_take_is_over_what_the_finger_left_it_on() {
     let from = f.state().pointer_location();
     assert!(f.state().input.touches.pointer_rests());
     assert!(f.state().seat.pointer.current_focus().is_none());
-    f.state_mut().take_cursor(Point::new(800.0, 600.0));
+    let there = Point::new(800.0, 600.0);
+    f.state_mut().take_cursor((there, Desk::Monitors));
     assert_eq!(f.state().pointer_location(), from, "the menu has it");
     assert!(!f.state().input.touches.pointer_rests(), "it is shown");
     assert!(f.state().seat.pointer.current_focus().is_some());

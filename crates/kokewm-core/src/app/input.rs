@@ -117,6 +117,7 @@ use crate::input::repeat::RepeatInfo;
 use crate::input::shortcut_keys::ShortcutKeys;
 use crate::input::table::BindingTable;
 use crate::input::{DeviceId, InputEvent, KeyInput, KeySource};
+use crate::wm::{Desk, WindowId};
 
 /// The source of the buttons that a tablet's tools hold, beside the virtual pointers' IDs. The
 /// button holds and the controls' captures both name a press by it, so that no other device's
@@ -130,6 +131,13 @@ const TOUCH: Option<u64> = Some(u64::MAX - 1);
 /// finger's.
 fn users_own(source: Option<u64>) -> bool {
     source.is_none() || source == TOOLS || source == TOUCH
+}
+
+/// What the user pressed on, and beside what: the windows that were mapped then.
+#[derive(Default)]
+struct Pressed {
+    on: Option<WindowId>,
+    among: Vec<WindowId>,
 }
 
 /// The input path's state: the key router, the input held for the policy's answer, the
@@ -158,6 +166,10 @@ pub(super) struct InputState {
     user_down: capture::UserDown,
     /// The pointer is on an output (it moved there and did not leave).
     pointer_inside: bool,
+    /// The desk that the motion the pointer went with last took it to ([`State::pointer_desk`]).
+    pointer_desk: Desk,
+    /// What the user holds since the first button went down.
+    pressed: Pressed,
     /// What is under the pointer may have changed where it could not be looked at then
     /// (`pointer::settle_pointer`).
     pointer_stale: bool,
@@ -202,6 +214,8 @@ impl Default for InputState {
             senders: Default::default(),
             user_down: Default::default(),
             pointer_inside: false,
+            pointer_desk: Desk::Monitors,
+            pressed: Pressed::default(),
             pointer_stale: false,
             pointer_given: None,
             turned_origin: None,

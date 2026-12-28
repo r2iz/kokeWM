@@ -324,6 +324,14 @@ impl Outputs {
         there.map_or(Desk::Monitors, |(id, _)| Desk::Virtual(id))
     }
 
+    /// `desk`, or the monitors' once its output is gone.
+    pub(crate) fn still(&self, desk: Desk) -> Desk {
+        match desk {
+            Desk::Virtual(id) => self.desk_of(id),
+            Desk::Monitors => desk,
+        }
+    }
+
     /// The monitor added first: where new windows are placed while nothing places them (M2
     /// stage 2, B1 and B3).
     pub(crate) fn first(&self) -> Option<&OutputEntry> {
