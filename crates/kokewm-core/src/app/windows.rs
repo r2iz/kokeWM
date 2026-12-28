@@ -476,6 +476,7 @@ impl State {
                     self.end_applied(applied);
                 }
                 if resized {
+                    self.keep_in_sight(id);
                     // The size may have moved it onto an output whose group hides it. The focus
                     // stays until it is next settled (a batch's end, the user's release): the
                     // policy, told `GeometryTaken`, may take it into the group shown there
@@ -486,6 +487,32 @@ impl State {
             }
             (false, false) => {}
         }
+    }
+
+    /// Window `id`, which took a size or was let go, may be on no output: the outputs changed
+    /// meanwhile, say. It goes where it is [in sight](Self::in_sight) then.
+    pub(super) fn keep_in_sight(&mut self, id: WindowId) {
+        let desk = self.windows.desk(id);
+        if let Some(rect) = self.windows.rect(id)
+            && let there = self.in_sight(desk, rect)
+            && there != rect
+        {
+            let _known = self.windows.apply(WmOp::PlaceOn(id, there, desk));
+        }
+    }
+
+    /// Where a window at `rect` on `desk` is seen: there if any of it is on an output of the
+    /// desk's, else on the nearest.
+    pub(super) fn in_sight(
+        &self,
+        desk: Desk,
+        rect: Rect<f64, GlobalLogical>,
+    ) -> Rect<f64, GlobalLogical> {
+        let mut areas = self.areas_of(desk).into_iter();
+        if areas.any(|area| rect.intersects(&area)) {
+            return rect;
+        }
+        self.within_reach(desk, rect)
     }
 
     /// The desk a new window `id` starts from: its parent's, else the monitors'.
@@ -1000,11 +1027,15 @@ impl State {
             .any(|(id, _, _)| self.windows.mode(id) == Some(WindowMode::Fullscreen))
     }
 
-    /// What `at` is on among the fullscreen windows in front on the output there (see
+    /// What `at` is on among the fullscreen windows in front on the output of `desk` there (see
     /// [`Self::front_fullscreen`]).
-    pub(super) fn fullscreen_hit(&self, at: Point<f64, GlobalLogical>) -> Option<Hit<WlSurface>> {
+    pub(super) fn fullscreen_hit(
+        &self,
+        desk: Desk,
+        at: Point<f64, GlobalLogical>,
+    ) -> Option<Hit<WlSurface>> {
         let dragged = self.dragged_window();
-        let (output, _) = (self.outputs.iter())
+        let (output, _) = (self.outputs.on_desk(desk))
             .find(|(_, entry)| entry.frame.logical_rect().to_f64().contains_point(at))?;
         let front = self.front_fullscreen(output).into_iter();
         front.filter(|&id| Some(id) != dragged).find_map(|id| {

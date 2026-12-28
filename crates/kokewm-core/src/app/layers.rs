@@ -57,7 +57,7 @@ use crate::elements::scene::{SceneLayer, SceneLayerSurface};
 use crate::fx::SurfaceKey;
 use crate::geom_bridge::output_rect_from_smithay;
 use crate::input::OutputId;
-use crate::wm::WindowId;
+use crate::wm::{Desk, WindowId};
 use koke_time::{Clock as _, MonoTime};
 
 /// The layers of the protocol, front to back.
@@ -180,18 +180,18 @@ impl State {
     }
 
     /// What `at` is on among the layer surfaces drawn in `layer` (a scene layer of the layer
-    /// shell) on the desk there: the frontmost surface there (a popup before its surface), by
-    /// its input region.
+    /// shell) on `desk`: the frontmost surface there (a popup before its surface), by its input
+    /// region.
     pub(super) fn layer_hit(
         &self,
         layer: SceneLayer,
+        desk: Desk,
         at: Point<f64, GlobalLogical>,
     ) -> Option<Hit<WlSurface>> {
         let layer = FRONT_TO_BACK
             .into_iter()
             .find(|&l| scene_layer(l) == layer)?;
-        let on_desk = self.outputs.on_desk(self.outputs.desk_at(at));
-        on_desk.into_iter().find_map(|(_, entry)| {
+        self.outputs.on_desk(desk).find_map(|(_, entry)| {
             let origin = entry.frame.origin().to_f64();
             let map = layer_map_for_output(&entry.output);
             live_on(&map, layer).find_map(|surface| {

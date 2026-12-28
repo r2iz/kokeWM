@@ -86,7 +86,7 @@ impl State {
         if above.iter().any(|&id| self.agent_window_drawn_at(id, at)) {
             return false;
         }
-        match self.scene_hit(at) {
+        match self.scene_hit(desk, at) {
             Some(
                 Hit::Surface {
                     target: FocusTarget::Window(id),

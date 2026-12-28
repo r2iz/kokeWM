@@ -1153,6 +1153,10 @@ impl State {
         for held in held {
             match held {
                 Held::Op(op) => {
+                    let op = match op {
+                        WmOp::PlaceOn(id, rect, desk) => self.placed_now(id, rect, desk),
+                        op => op,
+                    };
                     self.apply_now(op);
                     applied = true;
                 }
@@ -1370,8 +1374,26 @@ impl State {
             middle(area.top(), area.height(), size.h()),
         );
         if let Ok(rect) = Rect::new(at, size) {
-            self.apply_now(WmOp::PlaceOn(id, rect, desk));
+            self.apply_now(self.placed_now(id, rect, desk));
         }
+    }
+
+    /// The place of window `id` at `rect` on `desk`, decided when the outputs may have been
+    /// others: there if one of the desk's shows the window at the size it has now, else where the
+    /// window is, which went along as the outputs changed.
+    fn placed_now(&self, id: WindowId, rect: Rect<f64, GlobalLogical>, desk: Desk) -> WmOp {
+        let desk = self.outputs.still(desk);
+        let window = self.windows.get(id).map(|record| record.window());
+        let size = window.map_or(rect.size(), |window| self.frame_size(window));
+        let sized = |at, size| Rect::new(at, size).unwrap_or(rect);
+        let there = sized(rect.origin(), size);
+        let at = match self.windows.position(id) {
+            Some(at) if self.within_reach(desk, there) != there => {
+                self.within_reach(desk, sized(at, size)).origin()
+            }
+            _ => rect.origin(),
+        };
+        WmOp::PlaceOn(id, sized(at, rect.size()), desk)
     }
 
     /// Asks the client of window `id` for the size inside a frame of `size` if its frame has

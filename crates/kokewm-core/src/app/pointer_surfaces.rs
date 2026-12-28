@@ -44,7 +44,7 @@ impl State {
     /// Whether output `id` is one the pointer's picture shows on: those of the desk the pointer
     /// is on, for a client's cursor or icon may be as wide as the way to another.
     pub(super) fn shows_pointer(&self, id: OutputId) -> bool {
-        self.outputs.desk_of(id) == self.outputs.desk_at(self.pointer_location())
+        self.outputs.desk_of(id) == self.pointer_desk()
     }
 
     /// Puts the tree of `root`, whose bounds on the desktop are `bounds`, on the outputs it

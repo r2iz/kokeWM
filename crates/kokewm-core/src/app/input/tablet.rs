@@ -54,6 +54,7 @@ use crate::input::tablet::{
     Contact, TabletInfo, ToolAction, ToolAxes, ToolEvent, pointer_button, pressure_in,
 };
 use crate::input::{AxisFrame, AxisSource, DeviceId, DeviceInfo, InputEvent};
+use crate::wm::Desk;
 
 /// What tells a tool from the others: its descriptor, as [`identity`] makes it unique.
 type ToolId = TabletToolDescriptor;
@@ -295,7 +296,7 @@ fn goes(state: &mut State, tool: &ToolId, time_us: u64) {
 fn moved(state: &mut State, tool: &ToolId, event: &ToolEvent) {
     let time_us = event.time_us;
     let free = |near: &Near| near.down.is_empty() || near.laid.is_none();
-    let desktop = state.desktop();
+    let desktop = state.areas_of(Desk::Monitors);
     if state.input.tablets.near(tool).is_some_and(free) {
         let laid = laid(state, event.tablet, &desktop);
         if let Some(near) = state.input.tablets.near_mut(tool) {
@@ -306,7 +307,7 @@ fn moved(state: &mut State, tool: &ToolId, event: &ToolEvent) {
     // Where the pointer may not go along, a client's tool moves on by itself.
     let alone = state.pointer_constrained() || held_by_another(state, tool);
     let pressures = state.config().input.tablet.pressure_range;
-    let here = state.pointer_location();
+    let (here, desk) = (state.pointer_location(), state.pointer_desk());
     let leads = state.input.tablets.leads(tool);
     let by = |x: f64, y: f64| {
         let delta = Point::new(x, y);
@@ -334,8 +335,10 @@ fn moved(state: &mut State, tool: &ToolId, event: &ToolEvent) {
     let mut axes = event.axes.sane();
     axes.pressure = axes.pressure.map(|raw| pressure_in(raw, pressures));
     let axes = laid.turned(axes);
-    let to =
-        aimed.and_then(|(from, motion, to)| onto_desktop(to, &state.desktop_for(from, motion)));
+    let to = aimed.and_then(|(from, motion, to)| {
+        let desk = state.desk_for((from, desk), motion);
+        onto_desktop(to, &state.areas_of(desk))
+    });
     let Some(near) = state.input.tablets.near_mut(tool) else {
         return;
     };
@@ -580,13 +583,18 @@ fn press(state: &mut State, tool: &ToolId, contact: Contact, stage: Stage, time_
     send_contact(state, &handle, contact, true, serial, time_us);
 }
 
+/// What a tool at `at` is on.
+fn hit(state: &State, at: Point<f64, GlobalLogical>) -> Option<Hit<WlSurface>> {
+    state.hit_on(state.outputs.desk_at(at), at)
+}
+
 /// Whether `tool` touches a surface already, and is off it.
 fn strays(state: &State, tool: &ToolId) -> bool {
     let near = state.input.tablets.near(tool);
     let Some(near) = near.filter(|near| !near.down.is_empty()) else {
         return false;
     };
-    let hit = near.at.and_then(|at| state.hit(at));
+    let hit = near.at.and_then(|at| hit(state, at));
     let on = hit.as_ref().and_then(Hit::pointer_focus);
     let has = near.client.as_ref().map(|client| &client.surface);
     on.map(|(surface, _)| surface) != has
@@ -598,7 +606,7 @@ fn focus_there(state: &mut State, tool: &ToolId) {
     let Some(at) = state.input.tablets.near(tool).and_then(|near| near.at) else {
         return;
     };
-    let hit = state.hit(at);
+    let hit = hit(state, at);
     state.layers_pressed(hit.as_ref());
     if let Some(window) = hit.and_then(pointer::window_of) {
         state.focus_and_raise(window);
@@ -905,7 +913,7 @@ fn place(state: &State, tool: &ToolId, at: Point<f64, GlobalLogical>) -> Option<
     if state.session_locked() {
         return None;
     }
-    let hit = state.hit(at)?;
+    let hit = hit(state, at)?;
     let (surface, origin) = hit.pointer_focus()?;
     let takes_tools = known
         .handle

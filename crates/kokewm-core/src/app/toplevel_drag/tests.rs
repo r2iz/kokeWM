@@ -4,6 +4,7 @@
 //! the size modes, and every way the drag can end.
 
 mod aborts;
+mod shares;
 
 use koke_geom::{GlobalLogical, Point, Rect, Size};
 use koke_policy::contract::{

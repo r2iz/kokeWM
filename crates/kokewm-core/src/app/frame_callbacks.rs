@@ -1128,7 +1128,7 @@ impl State {
         }
         let at = self.pointer_location();
         self.outputs
-            .iter()
+            .on_desk(self.pointer_desk())
             .find(|(_, entry)| entry.frame.logical_rect().to_f64().contains_point(at))
             .map(|(id, _)| id)
     }

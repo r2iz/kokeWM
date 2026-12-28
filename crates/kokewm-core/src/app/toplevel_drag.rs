@@ -181,9 +181,9 @@ impl State {
         self.toplevel_drag.taken_up = None;
         let now = self.clock.now();
         if let Some(held) = self.held_by_drag() {
-            if !self.windows.is_mapped(held.window) {
+            let desk = self.pointer_desk();
+            if !self.windows.is_mapped(held.window) && self.may_go_along(held.window, desk) {
                 let until = now.checked_add(LANDS_WITHIN).unwrap_or(now);
-                let desk = self.outputs.desk_at(at);
                 self.toplevel_drag.landing = Some(Landing {
                     held,
                     at,
@@ -239,6 +239,7 @@ impl State {
         if self.windows.mode(id) == Some(WindowMode::Normal)
             && let Some(rect) = self.held_at(id, held.offset, pointer)
         {
+            let rect = self.in_sight(desk, rect);
             let _known = self.windows.apply(WmOp::PlaceOn(id, rect, desk));
         }
         // The one the policy named, or it was in before it unmapped, may hide it. A window
@@ -253,8 +254,8 @@ impl State {
     }
 
     /// How the pointer holds window `id`, which has not mapped, where, and among whose outputs:
-    /// with the drag in progress, or as its drag ended (if it is not too late, and an output of
-    /// those is there still).
+    /// with the drag in progress, if it [may go](Self::may_go_along) there, or as its drag ended
+    /// (if it is not too late, and an output of those is there still).
     fn held_unmapped(&self, id: WindowId) -> Option<(Held, Point<f64, GlobalLogical>, Desk)> {
         let ToplevelDrag {
             placed, landing, ..
@@ -270,10 +271,9 @@ impl State {
             (*placed == Some(held.window) || self.clock.now() < *until)
                 && outputs.any(|(_, entry)| entry.frame.logical_rect().to_f64().contains_point(*at))
         });
-        let dragged = self.held_by_drag().map(|held| {
-            let at = self.pointer_location();
-            (held, at, self.outputs.desk_at(at))
-        });
+        let dragged = self.held_by_drag();
+        let dragged = dragged.map(|held| (held, self.pointer_location(), self.pointer_desk()));
+        let dragged = dragged.filter(|&(_, _, desk)| self.may_go_along(id, desk));
         let landed = landing.map(|landing| (landing.held, landing.at, landing.desk));
         (dragged.into_iter().chain(landed)).find(|(held, ..)| held.window == id)
     }

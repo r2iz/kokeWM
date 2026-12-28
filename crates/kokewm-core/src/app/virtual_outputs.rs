@@ -17,6 +17,8 @@
 mod belonging_tests;
 #[cfg(all(test, feature = "testkit"))]
 mod desk_tests;
+#[cfg(all(test, feature = "testkit"))]
+mod random_tests;
 
 use std::collections::BTreeMap;
 

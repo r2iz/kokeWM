@@ -510,7 +510,7 @@ impl State {
         let on_target = match viewer.scope {
             Scope::Window(_) => current.covers(point),
             Scope::Desktop => matches!(
-                self.scene_hit(point),
+                self.scene_hit(self.outputs.desk_at(point), point),
                 Some(Hit::Surface {
                     target: FocusTarget::Window(_),
                     ..

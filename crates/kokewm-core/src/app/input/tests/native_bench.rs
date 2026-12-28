@@ -13,6 +13,7 @@ use super::{Fixture, InputEvent, Point, SeatEvent, TestClient, show_controls, tw
 use crate::app::agent::{Decision, Scope};
 use crate::app::input::{Origin, control, handle, pointer};
 use crate::input::constraint::{Gated, Motion, RelativeMotion};
+use crate::wm::Desk;
 
 const BATCH: usize = 64;
 const WARMUP: usize = 16 * BATCH;
@@ -193,7 +194,7 @@ fn probe_hooks(run: &mut Run) {
             black_box(&mut *state),
             Origin::Backend,
             at,
-            Motion::By(relative),
+            (Motion::By(relative), Desk::Monitors),
             &mut gated,
         );
         black_box(state.pointer_blocked());

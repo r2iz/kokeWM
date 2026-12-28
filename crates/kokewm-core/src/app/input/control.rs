@@ -13,8 +13,8 @@ use crate::app::agent::{Cue, Decision};
 use crate::app::focus::Hit;
 use crate::input::binding::{Action, ModKey, Mods};
 use crate::input::{InputEvent, KeyInput, KeySource, OutputId, emergency};
-use crate::wm::WindowId;
 use crate::wm::ops::WindowMode;
+use crate::wm::{Desk, WindowId};
 
 const LEFT: u32 = 0x110;
 type Button = (OutputId, u64, Decision);
@@ -28,6 +28,8 @@ pub(super) struct Control {
     #[cfg(test)]
     pub(super) panel_queries: std::cell::Cell<usize>,
     pub(super) physical: Option<Point<f64, GlobalLogical>>,
+    /// The desk of `physical`.
+    pub(super) physical_desk: Option<Desk>,
     pub(super) synthetic: bool,
     /// The physical press belongs to the compositor through release, even after reclaim.
     pub(super) moving: Option<WindowId>,
@@ -256,7 +258,8 @@ impl State {
         {
             return None;
         }
-        let id = super::pointer::window_of(self.scene_hit(self.pointer_location())?)?;
+        let hit = self.scene_hit(self.pointer_desk(), self.pointer_location())?;
+        let id = super::pointer::window_of(hit)?;
         (self.agent_blocked(id)
             && matches!(
                 self.windows.mode(id),

@@ -22,7 +22,7 @@ use crate::app::agent::Decision;
 use crate::app::ime::virtual_keyboard::Read;
 use crate::app::input_capture::CaptureEnd;
 use crate::input::binding::Mods;
-use crate::input::constraint::{Motion, onto_desktop};
+use crate::input::constraint::onto_desktop;
 use crate::input::own_keymap::SeatKeymap;
 use crate::input::{AxisFrame, AxisSource, InputEvent, KeySource, emergency};
 
@@ -197,7 +197,7 @@ impl State {
                 }
             }
             SenderInput::MotionTo(at) => {
-                let desktop = self.desktop_for(self.pointer_location(), Motion::To(at));
+                let desktop = self.areas_of(self.outputs.desk_at(at));
                 if let Some(motion) = self.motion_to(at, &desktop) {
                     self.sender_event(motion);
                 }
