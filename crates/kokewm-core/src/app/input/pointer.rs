@@ -140,7 +140,7 @@ pub(super) fn track_motion(
         state.input.control.synthetic_motion();
     } else if let Some(to) = gated.to {
         let control = &state.input.control;
-        let hand = control.physical_desk.unwrap_or(Desk::Monitors);
+        let hand = (state.outputs).still(control.physical_desk.unwrap_or(Desk::Monitors));
         // A physical delta resumes at the physical cursor, never at a remote warp.
         let resumes = matches!(motion, Motion::By(_))
             && (control.synthetic || control.physical.is_some_and(|p| p != at));
