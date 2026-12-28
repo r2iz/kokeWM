@@ -30,8 +30,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
-use koke_policy::contract::UiSlotId;
-use koke_policy::ui::UiDeclarations;
+use koke_policy::contract::{PolicyWindowId, UiSlotId};
+use koke_policy::ui::{PatchedWindow, ToldNotices, UiDeclarations};
 use koke_text::TextRequest;
 use koke_time::{Clock, MonoTime};
 use koke_ui::{
@@ -51,14 +51,16 @@ use super::layouts::job::{BuiltRevision, MAX_ESTIMATED_RUNS, RevisionJob};
 use super::layouts::{
     EntityKey, INSTALL_SHARE, LOOP_LAYOUT_TIME, Lane, LayoutRunner, LayoutToken, MAX_LOOP_LAYOUTS,
 };
-use super::places::{Places, WindowKind};
+use super::places::{DiffNames, Places, Synced, WindowKind};
 use super::playback::{Prepared, publication_work};
 use super::pointer::{Clicked, Declared, DecorationPointer, Drag, HitPoint};
 use super::rebuild::{ANSWER_WAIT, Notices, RebuildValues, Rebuilds};
 use super::revision::{HeldTree, UiRevisionId, UiSceneRevision};
 use super::tally::{ConfigureSettled, Configures, Declaration, DeclarationSettled, Switched};
 use super::ui_clock::{UiClock, UnitKind};
+use super::window_tree::WindowTree;
 use crate::app::policy::bridge;
+use crate::capture::SharedNames;
 use crate::wm::WindowId;
 
 /// How long a redeclared slot's window keeps drawing its previous tree for the answer to
@@ -140,7 +142,7 @@ pub(crate) struct UiCounts {
 
 #[derive(Clone, Debug)]
 struct Hold {
-    tree: HeldTree,
+    tree: WindowTree,
     declared: Declared,
     until: MonoTime,
 }
@@ -156,6 +158,7 @@ enum Seen {
         hovered: Vec<NodeId>,
         pressed: Vec<NodeId>,
         facts: OwnedFacts,
+        under: SharedNames,
         size: WindowSize,
         declared: Option<Declared>,
     },
@@ -293,7 +296,7 @@ impl<S: PartialOrd + Copy> UiWindow<S> {
 #[derive(Debug)]
 pub(crate) struct UiWindows<S> {
     places: Places,
-    own: Option<HeldTree>,
+    own: Option<WindowTree>,
     windows: BTreeMap<WindowId, UiWindow<S>>,
     rebuilds: Rebuilds,
     budget: UiBudget,
@@ -352,11 +355,22 @@ impl<S> UiWindows<S> {
     }
 }
 
+impl<S> ToldNotices for UiWindows<S> {
+    fn place_of(&self, slot: UiSlotId, window: PolicyWindowId, rebuild_id: u32) -> Option<u64> {
+        self.rebuilds
+            .place_of(slot, bridge::window(window), rebuild_id)
+    }
+
+    fn answered(&self, slot: UiSlotId, window: PolicyWindowId) -> Option<u64> {
+        self.rebuilds.last_answered(slot, bridge::window(window))
+    }
+}
+
 impl<S: PartialOrd + Copy> UiWindows<S> {
     /// kokeWM's own decoration for the windows no slot matches (the last good declaration's
     /// default stage, U10); none: the emergency frame.
     pub(crate) fn set_own(&mut self, tree: Option<Arc<Tree>>) {
-        self.own = tree.map(HeldTree::new);
+        self.own = tree.map(|tree| WindowTree::of_every_window(HeldTree::new(tree)));
         let unslotted: Vec<WindowId> = self
             .windows
             .iter()
@@ -373,28 +387,63 @@ impl<S: PartialOrd + Copy> UiWindows<S> {
         self.own.is_some()
     }
 
-    /// The policy's UI changed to `declared`, at `now`; whether that changed what the windows
-    /// take (a declaration's tally opens, or the open one takes it: `tally`).
+    /// The policy's UI is `declared` from `now` on, other declarations than a batch made of the
+    /// last ones ([`Self::batch`]); whether that changed what the windows take (a declaration's
+    /// tally opens, or the open one takes it: `tally`).
     pub(crate) fn declarations(&mut self, declared: &UiDeclarations, now: MonoTime) -> bool {
-        let before: BTreeMap<WindowId, (HeldTree, Declared)> = self
+        self.follow(now, |places| places.sync(declared))
+    }
+
+    /// [`Self::declarations`] of what a batch made of the last ones, the windows' patches
+    /// `patched` applied in this order.
+    pub(crate) fn batch(
+        &mut self,
+        declared: &UiDeclarations,
+        patched: &[PatchedWindow],
+        now: MonoTime,
+    ) -> bool {
+        let made = self.taken(patched);
+        self.follow(now, |places| places.sync_batch(declared, &made))
+    }
+
+    /// A batch applied the windows' patches `patched`, in this order, and the policy's UI is the
+    /// same: the windows' trees go by the names they were made under this time.
+    pub(crate) fn made_again(&mut self, patched: &[PatchedWindow]) {
+        for ((slot, window), under) in self.taken(patched) {
+            if self.places.made_again(slot, window, &under) {
+                let window = bridge::window(window);
+                self.touch(window);
+                self.note_inputs(window);
+            }
+        }
+    }
+
+    /// The names each window's last patch of `patched` was made under.
+    fn taken(&mut self, patched: &[PatchedWindow]) -> DiffNames {
+        let mut made = DiffNames::new();
+        for of in patched {
+            let window = bridge::window(of.window);
+            let under = self.rebuilds.taken(of.slot, window, of.rebuild_id);
+            made.insert((of.slot, of.window), under);
+        }
+        made
+    }
+
+    fn follow(&mut self, now: MonoTime, sync: impl FnOnce(&mut Places) -> Synced) -> bool {
+        let before: BTreeMap<WindowId, (WindowTree, Declared)> = self
             .windows
             .iter()
             .filter_map(|(id, w)| {
                 let slot = w.slot?;
-                let window = bridge::policy_window(*id);
-                if !self.places.has_diff(slot, window) {
-                    return None;
-                }
-                let place = self.places.get(slot)?;
-                let tree = HeldTree::new(Arc::clone(self.places.tree(slot, window)?));
+                let tree = self.places.diff(slot, bridge::policy_window(*id))?;
                 let declared = Declared {
                     slot,
-                    revision: place.revision,
+                    revision: self.places.get(slot)?.revision,
                 };
-                Some((*id, (tree, declared)))
+                Some((*id, (tree.clone(), declared)))
             })
             .collect();
-        let synced = self.places.sync(declared);
+        let synced = sync(&mut self.places);
         self.rebuilds.host_declared();
         if synced.is_empty() {
             return false;
@@ -437,11 +486,7 @@ impl<S: PartialOrd + Copy> UiWindows<S> {
                         });
                     }
                 }
-                let patched = synced.diffs.contains(&(slot, window));
-                if patched {
-                    self.rebuilds.patched(slot, id);
-                }
-                touched |= synced.patched.contains(&slot) || patched;
+                touched |= synced.patched.contains(&slot) || synced.diffs.contains(&(slot, window));
             }
             if touched {
                 self.touch(id);
@@ -527,24 +572,13 @@ impl<S: PartialOrd + Copy> UiWindows<S> {
         }
     }
 
-    /// `window`'s title is `title`.
-    pub(crate) fn set_title(&mut self, window: WindowId, title: &str) {
+    /// `window` is called `app_id` and `title` (it may take another slot).
+    pub(crate) fn set_names(&mut self, window: WindowId, app_id: &str, title: &str) {
         let Some(w) = self.windows.get_mut(&window) else {
             return;
         };
-        if w.atoms.set_title(title) {
-            w.matches.forget();
-            self.touch(window);
-            self.note_inputs(window);
-        }
-    }
-
-    /// `window`'s app id is `app_id` (it may take another slot).
-    pub(crate) fn set_app_id(&mut self, window: WindowId, app_id: &str) {
-        let Some(w) = self.windows.get_mut(&window) else {
-            return;
-        };
-        if !w.atoms.set_app_id(app_id) {
+        let titled = w.atoms.set_title(title);
+        if !w.atoms.set_app_id(app_id) && !titled {
             return;
         }
         w.matches.forget();
@@ -631,7 +665,7 @@ impl<S: PartialOrd + Copy> UiWindows<S> {
         let mut matches = w.matches.clone();
         aim(
             &self.places,
-            self.own.as_deref(),
+            self.own.as_ref(),
             window,
             w,
             &mut matches,
@@ -740,19 +774,15 @@ impl<S: PartialOrd + Copy> UiWindows<S> {
         action
     }
 
-    /// The host answered `window`'s notice `rebuild_id` of `slot`, its diff `applied` or
-    /// refused; whether that ended the notice in flight (else the answer is stale: of another
-    /// notice, or of one that ended).
+    /// The host answered `window`'s notice `rebuild_id` of `slot`, its diff applied or not;
+    /// whether that ended the notice in flight (else the answer is stale: of another notice, or
+    /// of one that ended).
     pub(crate) fn rebuild_answered(
         &mut self,
         slot: UiSlotId,
         window: WindowId,
         rebuild_id: u32,
-        applied: bool,
     ) -> bool {
-        if self.rebuilds.remade(slot, window, rebuild_id, applied) {
-            self.touch(window);
-        }
         if !self.rebuilds.answered(slot, window, rebuild_id) {
             return false;
         }
@@ -778,6 +808,11 @@ impl<S: PartialOrd + Copy> UiWindows<S> {
     /// windows are told again (as [`Self::declarations`] tells them of a change).
     pub(crate) fn host_declared(&mut self) {
         self.rebuilds.host_declared();
+    }
+
+    /// Another policy host was welcomed, after the last one went or for the first time.
+    pub(crate) fn host_welcomed(&mut self) {
+        self.rebuilds.host_welcomed();
     }
 
     /// The policy host went: its notices end, the windows keep what they draw, and the
@@ -1406,8 +1441,12 @@ impl<S: PartialOrd + Copy> UiWindows<S> {
         };
         if place.rebuild.is_empty() {
             // A declaration that rebuilds nothing ends the notices of the one before: else a
-            // later declaration of its revision's number (a next host's) is taken for it.
+            // later declaration of its revision's number (a next host's) is taken for it. No
+            // answer comes that the window would keep its previous tree for.
             self.rebuilds.forget(place.id, window);
+            if w.hold.take().is_some() {
+                self.touch(window);
+            }
             return;
         }
         let facts = w.atoms.facts(w.atoms.now());
@@ -1421,10 +1460,12 @@ impl<S: PartialOrd + Copy> UiWindows<S> {
             title: place.rebuild.title.then(|| facts.title().to_owned()),
             app_id: place.rebuild.app_id.then(|| facts.app_id.to_owned()),
         };
-        self.rebuilds.want(place.id, window, place.revision, values);
-        let app_id = place.rebuild.app_id.then_some(facts.app_id);
-        let title = place.rebuild.title.then_some(facts.title);
-        self.rebuilds.reads(place.id, window, app_id, title);
+        let called = (facts.app_id, facts.title);
+        self.rebuilds
+            .want(place.id, window, place.revision, values, called);
+        if let Some(diff) = self.places.diff(place.id, bridge::policy_window(window)) {
+            self.rebuilds.drawn(place.id, window, diff.under());
+        }
     }
 
     /// What laying `id` out again does, in order, on the lanes its change is for (the second
@@ -1434,8 +1475,7 @@ impl<S: PartialOrd + Copy> UiWindows<S> {
         let now_states = w.atoms.now();
         let now_target = target(
             &self.places,
-            &self.rebuilds,
-            self.own.as_deref(),
+            self.own.as_ref(),
             id,
             w,
             now_states,
@@ -1466,15 +1506,7 @@ impl<S: PartialOrd + Copy> UiWindows<S> {
             (false, Some(states), Some((decorated, size))) => (states, decorated, size),
             _ => (now_states, w.decorated, w.size),
         };
-        let configured = target(
-            &self.places,
-            &self.rebuilds,
-            self.own.as_deref(),
-            id,
-            w,
-            states,
-            decorated,
-        );
+        let configured = target(&self.places, self.own.as_ref(), id, w, states, decorated);
         // The now lane draws its tree until the configure ends: its selection is let go only
         // when neither lane draws one.
         if !now_laid && !configured.is_laid() {
@@ -1884,7 +1916,7 @@ enum Aim {
     Emergency,
     /// A tree in a combination.
     Tree {
-        tree: Arc<Tree>,
+        tree: WindowTree,
         declared: Option<Declared>,
         facts: OwnedFacts,
         combination: Combination,
@@ -1909,7 +1941,7 @@ impl Aim {
 /// combination of `states` (its matchers' values in `matches`), or the emergency frame.
 fn aim<S>(
     places: &Places,
-    own: Option<&Arc<Tree>>,
+    own: Option<&WindowTree>,
     id: WindowId,
     w: &UiWindow<S>,
     matches: &mut MatchCache,
@@ -1920,27 +1952,27 @@ fn aim<S>(
         return Aim::Bare;
     }
     let (tree, declared) = if let Some(hold) = &w.hold {
-        (Arc::clone(&hold.tree), Some(hold.declared))
+        (&hold.tree, Some(hold.declared))
     } else if let Some(place) = w.slot.and_then(|slot| places.get(slot)) {
         let tree = places
             .tree(place.id, bridge::policy_window(id))
             .unwrap_or(&place.tree);
         (
-            Arc::clone(tree),
+            tree,
             Some(Declared {
                 slot: place.id,
                 revision: place.revision,
             }),
         )
     } else if let Some(own) = own {
-        (Arc::clone(own), None)
+        (own, None)
     } else {
         return Aim::Emergency;
     };
     let facts = w.atoms.facts(states);
     let combination = matches.combination(tree.space(), &facts);
     Aim::Tree {
-        tree,
+        tree: tree.clone(),
         declared,
         facts: OwnedFacts::of(&facts),
         combination,
@@ -1949,12 +1981,10 @@ fn aim<S>(
 
 /// What `w` would show with `states`, decorated or not ([`aim`]): its tree in the combination,
 /// counted from its `present` markers alone (not selected: a large tree is selected by the
-/// worker; a kept count of the same tree and combination: `precount`). A tree the policy made
-/// for the window goes by the names it may have been made under too (`rebuilds`).
+/// worker; a kept count of the same tree and combination: `precount`).
 fn target<S>(
     places: &Places,
-    rebuilds: &Rebuilds,
-    own: Option<&Arc<Tree>>,
+    own: Option<&WindowTree>,
     id: WindowId,
     w: &mut UiWindow<S>,
     states: StateSet,
@@ -1969,23 +1999,15 @@ fn target<S>(
         Aim::Tree {
             tree,
             declared,
-            mut facts,
+            facts,
             combination,
-        } => {
-            if let Some(Declared { slot, .. }) = declared
-                && (w.hold.is_some() || places.has_diff(slot, bridge::policy_window(id)))
-            {
-                let now = (facts.app_id.as_str(), facts.title.as_str());
-                facts.told = rebuilds.made_under(slot, id, now);
-            }
-            Proposal::Laid {
-                presence: w.precount.of(&tree, combination),
-                tree: HeldTree::new(tree),
-                combination,
-                facts,
-                declared,
-            }
-        }
+        } => Proposal::Laid {
+            presence: w.precount.of(&tree, combination),
+            tree,
+            combination,
+            facts,
+            declared,
+        },
     }
 }
 
@@ -2014,6 +2036,7 @@ fn seen(proposal: &Proposal, size: WindowSize, pointer: &koke_ui::PointerState) 
             hovered: pointer.hovered.clone(),
             pressed: pointer.pressed.clone(),
             facts: facts.clone(),
+            under: Arc::clone(tree.under()),
             size,
             declared: *declared,
         },

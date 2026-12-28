@@ -11,18 +11,21 @@
 //! | a loop | at most [`MAX_NOTICES_PER_LOOP`] notices; the rest wait for the next loop, in order |
 //! | the end of a notice | its answer (the window's patch of its `rebuild_id`; applied or refused alike), [`ANSWER_WAIT`] without one, a new declaration of its slot (its answer would be stale) or the host's going; an answer of another id ends nothing |
 //! | the host's going | every notice ends, nothing is told until the next host declares; then every window is told again |
-//! | names said meanwhile | an answer that may have read other names than the window's now is asked for once more |
+//! | the order of the answers | an answer to a notice before the last one answered is not taken ([`ToldNotices`]); one past [`ANSWER_WAIT`] is, while no later one was |
+//! | a diff that may be of other names than the window's now | asked for once more, unless the last notice was told since the window is called so: at most a notice for each change of its names |
 //!
 //! The title and the app id are not in a notice (the host reads them in the world, which the
-//! app sends first); a change of either is a change of the inputs all the same. Each notice
-//! names what it tells anew ([`NoticeCause`]: kokewm's log, which S11's report reads).
+//! app sends first); a change of either that the slot reads is a change of the inputs all the
+//! same. Each notice names what it tells anew ([`NoticeCause`]: kokewm's log, which S11's report
+//! reads).
 //!
 //! What the host answers may hold a title or an app id as it read them: a window's diff goes by
-//! what the window said from the notice it answers until the answer came
-//! ([`Rebuilds::made_under`]; ADR-045), however late that is. A diff refused, a new declaration
-//! or the host's going leaves the window the diff it draws, and that one's names. A diff outlives
-//! what is kept here: a window that maps again, or takes its slot again, may draw one made under
-//! any name, until an answer.
+//! what the window was called as it may have been made ([`Rebuilds::taken`], the table of
+//! [`said`]; ADR-045), and keeps those names while it is drawn (`window_tree`).
+//!
+//! [`ToldNotices`]: koke_policy::ui::ToldNotices
+
+mod said;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -31,16 +34,15 @@ use std::time::Duration;
 use koke_policy::contract::UiSlotId;
 use koke_time::MonoTime;
 
-use crate::capture::Names;
+use said::Said;
+
+use crate::capture::{Names, SharedNames};
 use crate::wm::WindowId;
 
 /// The most notices a loop sends (m6-plan 4.11).
 pub(crate) const MAX_NOTICES_PER_LOOP: usize = 64;
 /// How long a notice waits for its answer (m6-plan 4.3a; inferred).
 pub(crate) const ANSWER_WAIT: Duration = Duration::from_secs(1);
-/// The most names kept of what one diff may have been made under: past them (a host that answers
-/// nothing for as many titles) it may have been made under any.
-const MAX_NAMES: usize = 64;
 
 /// Where notices go: the policy host (`State::tell_ui_state`).
 pub(crate) trait Notices {
@@ -68,7 +70,7 @@ pub(crate) enum NoticeCause {
         title: bool,
         app_id: bool,
     },
-    /// Nothing: the last answer may have read a title or an app id said between two of these.
+    /// Nothing: the window's diff may have been made while it was called something else.
     Again,
 }
 
@@ -121,110 +123,6 @@ pub(crate) struct RebuildValues {
 
 type Key = (UiSlotId, WindowId);
 
-/// What a slot reads of its window's names, whole; one it does not read is `None`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Read {
-    app_id: Option<String>,
-    title: Option<String>,
-}
-
-/// Each of what a diff may have been made of, once.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Reads {
-    kept: Vec<Read>,
-    /// There are others: more than [`MAX_NAMES`], or some from before this was kept.
-    lost: bool,
-}
-
-impl Reads {
-    fn add(&mut self, read: &Read) {
-        if self.kept.contains(read) {
-            return;
-        }
-        if self.kept.len() < MAX_NAMES {
-            self.kept.push(read.clone());
-        } else {
-            self.lost = true;
-        }
-    }
-
-    fn add_all(&mut self, reads: &Self) {
-        reads.kept.iter().for_each(|read| self.add(read));
-        self.lost |= reads.lost;
-    }
-}
-
-/// What a window's diff of a slot was made of, of what the slot reads of the window's names.
-#[derive(Clone, Debug)]
-struct MadeOf {
-    now: Read,
-    /// What the diff the window draws may have been made of.
-    drawn: Reads,
-    /// The latest notice, until it is answered (past [`ANSWER_WAIT`] too), and what the host may
-    /// have read since it was told.
-    asked: Option<(u32, Reads)>,
-}
-
-impl MadeOf {
-    /// Of a diff that may have been made before.
-    fn unknown() -> Self {
-        Self {
-            now: Read::default(),
-            drawn: Reads {
-                kept: Vec::new(),
-                lost: true,
-            },
-            asked: None,
-        }
-    }
-
-    fn reads(&mut self, app_id: Option<&str>, title: Option<&str>) {
-        if self.now.app_id.as_deref() == app_id && self.now.title.as_deref() == title {
-            return;
-        }
-        self.now = Read {
-            app_id: app_id.map(str::to_owned),
-            title: title.map(str::to_owned),
-        };
-        if let Some((_, since)) = &mut self.asked {
-            since.add(&self.now);
-        }
-    }
-
-    /// The notice `id` was told: an answer to the one before may still come.
-    fn told(&mut self, id: u32) {
-        let mut since = Reads::default();
-        since.add(&self.now);
-        if let Some((_, former)) = self.asked.replace((id, since)) {
-            self.drawn.add_all(&former);
-        }
-    }
-
-    /// The window draws another diff: an answer, or one the host made on its own.
-    fn patched(&mut self) {
-        if let Some((_, since)) = &self.asked {
-            self.drawn.add_all(since);
-        }
-        self.drawn.add(&self.now);
-    }
-
-    /// The host answered notice `id`: whether what the window draws is of other names than was
-    /// known. `None`: it draws what it drew (an answer to no notice, or one not `applied`).
-    fn answered(&mut self, id: u32, applied: bool) -> Option<bool> {
-        let (_, since) = self.asked.take_if(|(asked, _)| *asked == id)?;
-        let changed = applied && since != self.drawn;
-        if changed {
-            self.drawn = since;
-        }
-        applied.then_some(changed)
-    }
-
-    /// Whether the diff the window draws may have been made of something else than it says now.
-    fn may_be_behind(&self) -> bool {
-        self.drawn.lost || self.drawn.kept.iter().any(|read| *read != self.now)
-    }
-}
-
 #[derive(Clone, Debug)]
 struct Flight {
     revision: u32,
@@ -233,7 +131,7 @@ struct Flight {
     told: Option<RebuildValues>,
     in_flight: Option<(u32, MonoTime)>,
     queued: bool,
-    made_of: MadeOf,
+    said: Said,
     /// Told though its values are those told before ([`NoticeCause::Again`]).
     again: bool,
 }
@@ -248,13 +146,15 @@ pub(crate) struct Rebuilds {
 
 impl Rebuilds {
     /// `window` draws `slot` (declared at `revision`), whose rebuild inputs have `values`
-    /// now: it is told unless the host was told these values already.
+    /// now: it is told unless the host was told these values already. The window's app id and
+    /// title are `called` now, whole, whatever the slot reads of them.
     pub(crate) fn want(
         &mut self,
         slot: UiSlotId,
         window: WindowId,
         revision: u32,
         values: RebuildValues,
+        called: (&str, &str),
     ) {
         let key = (slot, window);
         let flight = self.flights.entry(key).or_insert_with(|| Flight {
@@ -263,15 +163,15 @@ impl Rebuilds {
             told: None,
             in_flight: None,
             queued: false,
-            made_of: MadeOf::unknown(),
+            said: Said::new(called),
             again: false,
         });
+        flight.said.is_called(called);
         if flight.revision != revision {
             // A notice of the old declaration has no answer to wait for: its patch is stale.
             flight.revision = revision;
             flight.told = None;
             flight.in_flight = None;
-            flight.made_of.asked = None;
         }
         flight.latest = values;
         if flight.told.as_ref() != Some(&flight.latest) && !flight.queued {
@@ -280,48 +180,43 @@ impl Rebuilds {
         }
     }
 
-    /// What `window`, whose values [`Self::want`] took, says now of its app id and its title,
-    /// whole, that `slot` reads (`None`: it does not read it).
-    pub(crate) fn reads(
+    /// The host's diff of `slot` for `window` is taken, the answer to notice `answers` (`None`: to
+    /// none): the names the window was called as it may have been made. Any
+    /// ([`Names::lost`]) for a window that does not draw the slot.
+    pub(crate) fn taken(
         &mut self,
         slot: UiSlotId,
         window: WindowId,
-        app_id: Option<&str>,
-        title: Option<&str>,
-    ) {
-        if let Some(flight) = self.flights.get_mut(&(slot, window)) {
-            flight.made_of.reads(app_id, title);
+        answers: Option<u32>,
+    ) -> SharedNames {
+        match self.flights.get_mut(&(slot, window)) {
+            Some(flight) => flight.said.taken(answers),
+            None => [Arc::new(Names::lost())].into(),
         }
     }
 
-    /// The host gave `window` another diff of `slot`, answering a notice ([`Self::remade`]
-    /// comes after) or not.
-    pub(crate) fn patched(&mut self, slot: UiSlotId, window: WindowId) {
-        if let Some(flight) = self.flights.get_mut(&(slot, window)) {
-            flight.made_of.patched();
+    /// `window` draws a diff of `slot` made `under` these names: the host is asked for it once
+    /// more if it may be of another than the window's now and the last notice does not see to it.
+    pub(crate) fn drawn(&mut self, slot: UiSlotId, window: WindowId, under: &SharedNames) {
+        let key = (slot, window);
+        if let Some(flight) = self.flights.get_mut(&key) {
+            flight.again = flight.said.needs_another(under);
+            if flight.again && !std::mem::replace(&mut flight.queued, true) {
+                self.queue.push_back(key);
+            }
         }
     }
 
-    /// The names `window`'s diff of `slot` may show, if the slot reads one; those it does not
-    /// read are the window's `app_id` and `title` now. Any ([`Names::lost`]) until the first
-    /// answer.
-    pub(crate) fn made_under(
-        &self,
-        slot: UiSlotId,
-        window: WindowId,
-        (app_id, title): (&str, &str),
-    ) -> Vec<Arc<Names>> {
-        let Some(flight) = self.flights.get(&(slot, window)) else {
-            return Vec::new();
-        };
-        let MadeOf { now, drawn, .. } = &flight.made_of;
-        let reads = |read: &&Read| read.app_id.is_some() || read.title.is_some();
-        let names = drawn.kept.iter().filter(reads).map(|read| {
-            let app_id = read.app_id.as_deref().unwrap_or(app_id);
-            Names::new(app_id, read.title.as_deref().unwrap_or(title))
-        });
-        let lost = drawn.lost && drawn.kept.iter().chain([now]).any(|read| reads(&read));
-        names.chain(lost.then(Names::lost)).map(Arc::new).collect()
+    /// Where notice `rebuild_id` of `window` and `slot` is among those told
+    /// ([`ToldNotices::place_of`](koke_policy::ui::ToldNotices::place_of)).
+    pub(crate) fn place_of(&self, slot: UiSlotId, window: WindowId, id: u32) -> Option<u64> {
+        self.flights.get(&(slot, window))?.said.place_of(id)
+    }
+
+    /// The place of the last notice whose answer `window` took
+    /// ([`ToldNotices::answered`](koke_policy::ui::ToldNotices::answered)).
+    pub(crate) fn last_answered(&self, slot: UiSlotId, window: WindowId) -> Option<u64> {
+        self.flights.get(&(slot, window))?.said.answered()
     }
 
     /// Sends the notices that wait, at most [`MAX_NOTICES_PER_LOOP`], skipping those whose
@@ -368,38 +263,12 @@ impl Rebuilds {
             if let Some(id) = id {
                 let deadline = now.checked_add(ANSWER_WAIT).unwrap_or(now);
                 flight.in_flight = Some((id, deadline));
-                flight.made_of.told(id);
+                flight.said.was_told(id);
             }
         }
         held.extend(self.queue.drain(..));
         self.queue = held;
         sent
-    }
-
-    /// The host answered `window`'s notice `rebuild_id` of `slot`, however late, its patch
-    /// `applied` or refused; whether [`Self::made_under`] changed. To call before
-    /// [`Self::answered`].
-    pub(crate) fn remade(
-        &mut self,
-        slot: UiSlotId,
-        window: WindowId,
-        rebuild_id: u32,
-        applied: bool,
-    ) -> bool {
-        let key = (slot, window);
-        let Some(flight) = self.flights.get_mut(&key) else {
-            return false;
-        };
-        let Some(changed) = flight.made_of.answered(rebuild_id, applied) else {
-            return false;
-        };
-        if flight.made_of.may_be_behind() {
-            flight.again = true;
-            if !std::mem::replace(&mut flight.queued, true) {
-                self.queue.push_back(key);
-            }
-        }
-        changed
     }
 
     /// The host answered `window`'s notice `rebuild_id` of `slot` (its patch applied or
@@ -450,7 +319,14 @@ impl Rebuilds {
             flight.in_flight = None;
             flight.told = None;
             flight.queued = false;
-            flight.made_of.asked = None;
+        }
+    }
+
+    /// Another host was welcomed. What the one before it sent is taken by now, after it went too:
+    /// until here the names of before count.
+    pub(crate) fn host_welcomed(&mut self) {
+        for flight in self.flights.values_mut() {
+            flight.said.next_host();
         }
     }
 

@@ -2915,6 +2915,7 @@ mod loop_audit;
 mod loop_budget;
 mod motion_outputs;
 mod motion_target;
+mod names;
 mod rounded_input;
 #[cfg(feature = "gpu-tests")]
 mod rounded_input_gpu;

@@ -2,7 +2,9 @@
 //! A title a rule hides in the title bar kokeWM draws: the bar shows it until the next one's
 //! raster is up, after the client's own contents have changed. No capture shows it meanwhile,
 //! while the screen goes on showing it, and the captures show the window again once the bar
-//! does.
+//! does. A title the policy wrote: `written`.
+
+mod written;
 
 use super::*;
 use crate::app::headless::gpu_tests::losses::{Cube, Midway, Untimed, groups_on_a_row, input};

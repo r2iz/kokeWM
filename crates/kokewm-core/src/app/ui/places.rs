@@ -10,6 +10,7 @@
 //! | a window's tree | its diff's, if it has one, else its slot's |
 //! | a sync | slots and diffs follow the declarations; an unchanged slot or diff keeps its tree (shared); a new revision is a redeclaration, a new tree of the same revision a patch |
 //! | windows with a diff | at most [`MAX_DIFF_WINDOWS`] (m6-plan 4.11); a window past them stays on its slot's tree (warned once, counted) |
+//! | the names a diff goes by (`window_tree`) | those the batch that made it says, made as it was or not; a diff no window's patch made keeps its own; any, of a diff that came otherwise. None of a diff made for a slot that reads none for a rebuild |
 //! | a tree koke-ui refuses | its slot or diff is left out (warned; the policy's checks make it unreachable) |
 //! | a backdrop's `under_client` on a node other than the root | dropped (`convert`); warned when its tree is made, not at each sync that keeps it (J-4480) |
 
@@ -23,6 +24,8 @@ use koke_ui::{Atom, Decoration, Tree, TreeError};
 
 use super::convert;
 use super::revision::{HeldTree, drop_off_loop};
+use super::window_tree::WindowTree;
+use crate::capture::{Names, SharedNames};
 
 /// The most windows that draw a diff of their own (m6-plan 4.11, the rebuild's row).
 pub(crate) const MAX_DIFF_WINDOWS: usize = 1024;
@@ -41,7 +44,12 @@ pub(crate) struct RebuildInputs {
 impl RebuildInputs {
     /// Whether nothing asks for a rebuild.
     pub(crate) fn is_empty(&self) -> bool {
-        self.atoms.is_empty() && !self.title && !self.app_id
+        self.atoms.is_empty() && !self.reads_names()
+    }
+
+    /// Whether a window's names ask for one: what the policy makes for it may hold them.
+    pub(crate) fn reads_names(&self) -> bool {
+        self.title || self.app_id
     }
 
     fn of(inputs: Option<&UiRebuildInputs>) -> Self {
@@ -61,7 +69,7 @@ pub(crate) struct Place {
     /// The host's revision of its declaration.
     pub(crate) revision: u32,
     /// Its tree.
-    pub(crate) tree: HeldTree,
+    pub(crate) tree: WindowTree,
     /// What asks for its windows' rebuilds.
     pub(crate) rebuild: RebuildInputs,
     window_match: Option<WindowMatch>,
@@ -81,13 +89,13 @@ pub(crate) struct WindowKind<'a> {
 pub(crate) struct Synced {
     /// Slots declared anew (a new revision, or a new slot).
     pub(crate) redeclared: Vec<UiSlotId>,
-    /// Slots of the same revision with another tree (a slot's patch).
+    /// Slots of the same revision with another tree (a slot's patch) or other rebuild inputs.
     pub(crate) patched: Vec<UiSlotId>,
     /// Slots forgotten.
     pub(crate) gone: Vec<UiSlotId>,
     /// Whether the slots' order or matches may choose otherwise for some window.
     pub(crate) reordered: bool,
-    /// The windows whose diff of a slot came, changed or went.
+    /// The windows whose diff of a slot came, changed, went or goes by other names.
     pub(crate) diffs: Vec<(UiSlotId, PolicyWindowId)>,
     /// Trees koke-ui refused (left out).
     pub(crate) refused: Vec<(UiSlotId, TreeError)>,
@@ -100,12 +108,15 @@ impl Synced {
     }
 }
 
+/// The names of the windows' diffs a batch made.
+pub(crate) type DiffNames = BTreeMap<(UiSlotId, PolicyWindowId), SharedNames>;
+
 /// The slots in order and the windows' diffs (the table of
 /// [`self`](crate::app::ui::places)).
 #[derive(Clone, Debug)]
 pub(crate) struct Places {
     slots: Vec<Place>,
-    diffs: BTreeMap<(UiSlotId, PolicyWindowId), HeldTree>,
+    diffs: BTreeMap<(UiSlotId, PolicyWindowId), WindowTree>,
     diff_cap: usize,
     over_cap: u64,
     warned: bool,
@@ -129,16 +140,30 @@ impl Places {
         }
     }
 
-    /// Follows `declared`.
+    /// Follows `declared`, which take the place of the last ones: a diff that differs was made
+    /// under names nothing tells of.
     pub(crate) fn sync(&mut self, declared: &UiDeclarations) -> Synced {
+        self.follow(declared, None)
+    }
+
+    /// Follows `declared`, the last ones after a batch that made the diffs of `made`.
+    pub(crate) fn sync_batch(&mut self, declared: &UiDeclarations, made: &DiffNames) -> Synced {
+        self.follow(declared, Some(made))
+    }
+
+    fn follow(&mut self, declared: &UiDeclarations, made_by: Option<&DiffNames>) -> Synced {
         let mut synced = Synced::default();
         let mut slots = Vec::new();
         for (id, revision, decoration) in declared.slots() {
             let old = self.slots.iter().find(|p| p.id == id);
             let made = convert::decoration(decoration);
+            let rebuild = RebuildInputs::of(decoration.rebuild_on.as_ref());
             let tree = match old {
                 Some(old) if old.revision == revision && *old.tree.decoration() == made => {
                     drop_off_loop(made);
+                    if old.rebuild != rebuild {
+                        synced.patched.push(id);
+                    }
                     old.tree.clone()
                 }
                 _ => match Tree::new(warned_made(made, decoration)) {
@@ -147,7 +172,7 @@ impl Places {
                             Some(old) if old.revision == revision => synced.patched.push(id),
                             _ => synced.redeclared.push(id),
                         }
-                        HeldTree::new(Arc::new(tree))
+                        WindowTree::of_every_window(HeldTree::new(Arc::new(tree)))
                     }
                     Err(why) => {
                         tracing::warn!(?id, %why, "kokeWM cannot lay out a declared slot");
@@ -160,7 +185,7 @@ impl Places {
                 id,
                 revision,
                 tree,
-                rebuild: RebuildInputs::of(decoration.rebuild_on.as_ref()),
+                rebuild,
                 window_match: decoration.window_match.clone(),
             });
         }
@@ -178,11 +203,20 @@ impl Places {
         };
         synced.reordered = order(&self.slots) != order(&slots);
         self.slots = slots;
-        self.sync_diffs(declared, &mut synced);
+        self.sync_diffs(declared, made_by, &mut synced);
         synced
     }
 
-    fn sync_diffs(&mut self, declared: &UiDeclarations, synced: &mut Synced) {
+    fn sync_diffs(
+        &mut self,
+        declared: &UiDeclarations,
+        made_by: Option<&DiffNames>,
+        synced: &mut Synced,
+    ) {
+        let read_names: BTreeSet<UiSlotId> = (self.slots.iter())
+            .filter(|p| p.rebuild.reads_names())
+            .map(|p| p.id)
+            .collect();
         let mut diffs = BTreeMap::new();
         let mut windows: BTreeSet<PolicyWindowId> = BTreeSet::new();
         // The windows that had a diff keep their place under the cap before new ones.
@@ -208,12 +242,23 @@ impl Places {
                 continue;
             };
             let made = convert::decoration(instance);
-            let tree = match self.diffs.get(&(slot, window)) {
-                Some(old) if *old.decoration() == made => {
+            let old = self.diffs.get(&(slot, window));
+            let same = old.filter(|old| *old.decoration() == made);
+            let made_now = made_by.and_then(|made_by| made_by.get(&(slot, window)));
+            // A diff none of the batch's patches made is the one of before, on its slot's tree.
+            let kept = same.or(old.filter(|_| made_by.is_some() && made_now.is_none()));
+            let under = match (made_now, kept) {
+                (Some(under), _) if read_names.contains(&slot) => Arc::clone(under),
+                (_, Some(kept)) => Arc::clone(kept.under()),
+                (None, None) if read_names.contains(&slot) => [Arc::new(Names::lost())].into(),
+                _ => Arc::default(),
+            };
+            let tree = match same {
+                Some(old) => {
                     drop_off_loop(made);
-                    old.clone()
+                    HeldTree::clone(old)
                 }
-                _ => match Tree::new(warned_made(made, instance)) {
+                None => match Tree::new(warned_made(made, instance)) {
                     Ok(tree) => HeldTree::new(Arc::new(tree)),
                     Err(why) => {
                         tracing::warn!(?slot, %why, "kokeWM cannot lay out a window's diff");
@@ -223,14 +268,12 @@ impl Places {
                 },
             };
             windows.insert(window);
-            diffs.insert((slot, window), tree);
+            diffs.insert((slot, window), WindowTree::made_under(tree, under));
         }
         for (key, tree) in &diffs {
-            if self
-                .diffs
-                .get(key)
-                .is_none_or(|old| !Arc::ptr_eq(old.arc(), tree.arc()))
-            {
+            if self.diffs.get(key).is_none_or(|old| {
+                !Arc::ptr_eq(old.arc(), tree.arc()) || old.under() != tree.under()
+            }) {
                 synced.diffs.push(*key);
             }
         }
@@ -241,6 +284,26 @@ impl Places {
         }
         synced.diffs.sort();
         self.diffs = diffs;
+    }
+
+    /// The host made `window`'s diff of `slot` once more as it was, `under` these names; whether
+    /// it goes by others now.
+    pub(crate) fn made_again(
+        &mut self,
+        slot: UiSlotId,
+        window: PolicyWindowId,
+        under: &SharedNames,
+    ) -> bool {
+        if !self.get(slot).is_some_and(|p| p.rebuild.reads_names()) {
+            return false;
+        }
+        match self.diffs.get_mut(&(slot, window)) {
+            Some(diff) if diff.under() != under => {
+                *diff = WindowTree::made_under(HeldTree::clone(diff), Arc::clone(under));
+                true
+            }
+            _ => false,
+        }
     }
 
     /// The slot `window` takes: the first whose match holds.
@@ -264,16 +327,14 @@ impl Places {
     }
 
     /// The tree `window` draws of `slot`: its diff's, else the slot's.
-    pub(crate) fn tree(&self, slot: UiSlotId, window: PolicyWindowId) -> Option<&Arc<Tree>> {
-        self.diffs
-            .get(&(slot, window))
-            .map(HeldTree::arc)
-            .or_else(|| self.get(slot).map(|p| p.tree.arc()))
+    pub(crate) fn tree(&self, slot: UiSlotId, window: PolicyWindowId) -> Option<&WindowTree> {
+        self.diff(slot, window)
+            .or_else(|| self.get(slot).map(|p| &p.tree))
     }
 
-    /// Whether `window` draws a diff of its own of `slot`.
-    pub(crate) fn has_diff(&self, slot: UiSlotId, window: PolicyWindowId) -> bool {
-        self.diffs.contains_key(&(slot, window))
+    /// The diff `window` draws of `slot`, if it has one.
+    pub(crate) fn diff(&self, slot: UiSlotId, window: PolicyWindowId) -> Option<&WindowTree> {
+        self.diffs.get(&(slot, window))
     }
 
     /// How many times a window's diff was left out for the cap.

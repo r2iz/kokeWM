@@ -318,7 +318,8 @@ impl UiSceneRevision {
             looks,
         } = built;
         let names = Arc::new(Names::new(facts.app_id, facts.title));
-        let names = std::iter::once(names).chain(told.iter().cloned()).collect();
+        let former = told.iter().filter(|told| **told != names).cloned();
+        let names = former.chain([Arc::clone(&names)]).collect();
         let facts = OwnedFacts {
             states: facts.states,
             title: facts.title().to_owned(),

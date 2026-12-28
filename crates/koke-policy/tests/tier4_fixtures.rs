@@ -454,7 +454,7 @@ impl Reader {
         let checked = bundle::check(commands, &world(), self.version);
         let applied = self
             .ui
-            .apply(&checked.declared.ui, &world(), &|_: &[u8]| false);
+            .apply(&checked.declared.ui, &world(), &|_: &[u8]| false, &());
         let refused: Vec<Value> = checked
             .declarations_refused()
             .iter()

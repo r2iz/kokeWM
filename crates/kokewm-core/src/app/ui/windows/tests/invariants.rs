@@ -54,7 +54,7 @@ fn a_large_tree_s_held_previous_tree_goes_after_a_second() {
     assert_eq!(settle(&mut app), [window(1)]);
     app.flush();
     app.batch(&[patch(1, 1, Some(1), Some(1), vec![opaque_bar()])]);
-    app.ui.rebuild_answered(UiSlotId(1), window(1), 1, true);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 1);
     assert_eq!(settle(&mut app), [window(1)], "the window's diff");
     app.batch(&[declare(1, 2, Some(wide_rebuilt(300, 20)))]);
     settle(&mut app);
@@ -78,11 +78,11 @@ fn a_large_tree_s_rebuild_answer_is_built_on_the_worker() {
     settle(&mut app);
     assert_eq!(app.flush(), 1, "the notice of its first build");
     app.ui.focus(window(1), true);
-    app.ui.rebuild_answered(UiSlotId(1), window(1), 1, true);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 1);
     assert_eq!(app.flush(), 1, "the focus's notice");
     let before = worker_layouts(&app);
     app.batch(&[patch(1, 1, Some(1), Some(2), vec![opaque_bar()])]);
-    app.ui.rebuild_answered(UiSlotId(1), window(1), 2, true);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 2);
     let ran = app.run();
     assert_eq!(ran.published, [], "the answer waits for the worker");
     app.worker.finish();
@@ -204,11 +204,7 @@ fn the_revision_shown_keeps_the_hover_layer_at_every_loop_in_between() {
         ("the hovered revision", |_| {}, false),
         ("a configure", |app| app.configure(1, SNAPPED, 5), false),
         ("its tree on its way", |_| {}, true),
-        (
-            "a title",
-            |app| app.ui.set_title(window(1), "another"),
-            true,
-        ),
+        ("a title", |app| app.set_title(1, "another"), true),
         ("the commit", |app| app.ui.committed(window(1), 5), false),
         ("asked again", |_| {}, true),
         (

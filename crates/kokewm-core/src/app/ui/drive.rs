@@ -47,7 +47,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use koke_policy::ui::RebuildAnswer;
+use koke_policy::ui::{PatchedWindow, RebuildAnswer, ToldNotices, UiDeclarations};
 use koke_time::{Clock, MonoTime};
 use koke_ui::{Edges, Tree, UiPoint, WindowSize};
 use smithay::desktop::Window;
@@ -301,6 +301,11 @@ impl crate::app::ui::paint::frames::UiMotions for MotionsAt<'_> {
 }
 
 impl UiDrive {
+    /// The rebuild notices the host was told of.
+    pub(crate) fn notices(&self) -> &impl ToldNotices {
+        &self.windows
+    }
+
     /// How many revisions released on the loop's thread wait for a loop to let go of them.
     #[cfg(test)]
     pub(crate) fn released_kept(&self) -> usize {
@@ -401,8 +406,7 @@ impl State {
     /// The window manager knows what window `id`'s client calls it now: so does its decoration.
     pub(crate) fn decoration_follows_names(&mut self, id: WindowId) {
         if let Some(facts) = self.windows.facts(id) {
-            self.ui.windows.set_title(id, &facts.title);
-            self.ui.windows.set_app_id(id, &facts.app_id);
+            (self.ui.windows).set_names(id, &facts.app_id, &facts.title);
         }
     }
 
@@ -583,14 +587,33 @@ impl State {
         self.ui.windows.set_own(tree);
     }
 
-    /// The policy's UI changed (a batch, a welcome, a handover, GiveUp): logged when the
-    /// windows take something new of it.
+    /// The policy's UI changed but for a batch (a welcome, a handover, GiveUp, kokeWM's copy
+    /// read): logged when the windows take something new of it.
     pub(crate) fn decorations_declared(&mut self) {
         let now = self.clock.now();
         let declared = self.policy_ui().clone();
-        if !self.ui.windows.declarations(&declared, now) {
-            return;
+        if self.ui.windows.declarations(&declared, now) {
+            self.log_declared(&declared);
         }
+    }
+
+    /// [`Self::decorations_declared`] of a batch that applied the windows' patches `patched`, in
+    /// this order.
+    pub(crate) fn decorations_batch(&mut self, patched: &[PatchedWindow]) {
+        let now = self.clock.now();
+        let declared = self.policy_ui().clone();
+        if self.ui.windows.batch(&declared, patched, now) {
+            self.log_declared(&declared);
+        }
+    }
+
+    /// A batch applied the windows' patches `patched`, in this order, and the policy's UI is as
+    /// it was.
+    pub(crate) fn decorations_made_again(&mut self, patched: &[PatchedWindow]) {
+        self.ui.windows.made_again(patched);
+    }
+
+    fn log_declared(&self, declared: &UiDeclarations) {
         let slots: Vec<String> = declared
             .slots()
             .map(|(slot, revision, _)| format!("{}@{revision}", slot.0))
@@ -703,12 +726,8 @@ impl State {
         let now = self.clock.now();
         for answer in answers {
             if let Some(window) = self.window_of_policy(answer.window) {
-                let taken = self.ui.windows.rebuild_answered(
-                    answer.slot,
-                    window,
-                    answer.rebuild_id,
-                    answer.applied,
-                );
+                let taken =
+                    (self.ui.windows).rebuild_answered(answer.slot, window, answer.rebuild_id);
                 let line = self.ui.answer_lines.0.line(window, taken, now);
                 if let Some(held) = &line.held {
                     tell_answers_held(window, held);
@@ -733,6 +752,11 @@ impl State {
         for (window, held) in self.ui.answer_lines.0.forget_all() {
             tell_answers_held(window, &held);
         }
+    }
+
+    /// A policy host was welcomed: the trees it makes are of what it reads from now on.
+    pub(crate) fn decorations_host_welcomed(&mut self) {
+        self.ui.windows.host_welcomed();
     }
 
     /// A policy host declared its UI, the same as kokeWM held: after a host's going, the

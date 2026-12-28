@@ -26,9 +26,7 @@ use crate::app::ui::places::Places;
 use crate::app::ui::pointer::{Clicked, CustomClick, Declared};
 use crate::app::ui::rebuild::Notices;
 use crate::app::ui::revision::RevisionAudit;
-use crate::app::ui::test_support::{
-    apply, bar, bar_for, declare, node, patch, rebuilt_bar, window,
-};
+use crate::app::ui::test_support::{bar, bar_for, declare, node, patch, rebuilt_bar, window};
 use crate::app::ui::text_cache::measure::{LayoutMeasure, MeasureEpoch, MeasureFeed};
 use crate::app::ui::ui_clock::UiClock;
 use crate::app::ui::ui_clock::fake::TickingCpu;
@@ -319,9 +317,21 @@ impl App {
 
     /// The policy's batch of UI `changes`.
     fn batch(&mut self, changes: &[koke_policy::ui::UiChange]) {
-        self.declared = apply(&self.declared, changes, &self.windows);
+        let world = crate::app::ui::test_support::world(&self.windows);
+        let applied = (self.declared).apply(changes, &world, &|_: &[u8]| true, &self.ui);
+        assert_eq!(applied.refused, [], "every change is taken");
         let now = self.now();
-        self.ui.declarations(&self.declared, now);
+        if applied.declarations == self.declared {
+            self.ui.made_again(&applied.patched);
+        } else {
+            self.declared = applied.declarations;
+            self.ui.batch(&self.declared, &applied.patched, now);
+        }
+    }
+
+    fn set_title(&mut self, n: u32, title: &str) {
+        let app_id = self.ui.windows[&window(n)].atoms.app_id().to_owned();
+        self.ui.set_names(window(n), &app_id, title);
     }
 
     fn map_as(&mut self, n: u32, app_id: &str, decorated: bool) {
@@ -869,7 +879,7 @@ fn a_new_app_id_takes_another_slot() {
         _ => None,
     };
     assert_eq!(slot(&app), Some(UiSlotId(2)));
-    app.ui.set_app_id(window(1), "org.a");
+    app.ui.set_names(window(1), "org.a", "t");
     assert_eq!(app.run().published, [window(1)]);
     assert_eq!(slot(&app), Some(UiSlotId(1)));
 }
@@ -883,15 +893,15 @@ fn a_rebuild_is_asked_for_its_inputs_once_in_flight() {
     assert_eq!(app.flush(), 1, "it takes the slot");
     assert_eq!(app.host.told, [(UiSlotId(1), window(1), vec![false])]);
     app.ui.focus(window(1), true);
-    app.ui.set_title(window(1), "new title");
+    app.set_title(1, "new title");
     assert_eq!(app.flush(), 0, "one in flight");
-    app.ui.rebuild_answered(UiSlotId(1), window(1), 1, true);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 1);
     assert_eq!(app.flush(), 1);
     assert_eq!(app.host.told[1], (UiSlotId(1), window(1), vec![true]));
-    app.ui.set_title(window(1), "newer title");
-    app.ui.rebuild_answered(UiSlotId(1), window(1), 2, true);
+    app.set_title(1, "newer title");
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 2);
     assert_eq!(app.flush(), 1, "the title is an input too");
-    app.ui.rebuild_answered(UiSlotId(1), window(1), 3, true);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 3);
     app.ui.set_moving(window(1), true);
     assert_eq!(app.flush(), 0, "moving is not an input of this slot");
 }
@@ -940,8 +950,8 @@ fn a_redeclared_slot_s_windows_with_a_diff_keep_it_until_their_answer() {
     app.run();
     app.flush();
     app.batch(&[patch(1, 1, Some(1), Some(1), vec![opaque_bar()])]);
-    app.ui.rebuild_answered(UiSlotId(1), window(1), 1, true);
-    app.ui.rebuild_answered(UiSlotId(1), window(2), 2, true);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 1);
+    app.ui.rebuild_answered(UiSlotId(1), window(2), 2);
     app.run();
     assert_eq!(bar_opacity(&app, 1), Some(1.0), "its diff");
     assert_eq!(bar_opacity(&app, 2), None);
@@ -976,7 +986,7 @@ fn a_redeclared_slot_s_windows_with_a_diff_keep_it_until_their_answer() {
         .rposition(|(_, w, _)| *w == window(1))
         .expect("told") as u32
         + 1;
-    app.ui.rebuild_answered(UiSlotId(1), window(1), id, true);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), id);
     app.run();
     assert_eq!(bar_opacity(&app, 1), Some(0.25), "the answer came");
 }
@@ -989,7 +999,7 @@ fn a_held_previous_tree_goes_after_a_second() {
     app.run();
     app.flush();
     app.batch(&[patch(1, 1, Some(1), Some(1), vec![opaque_bar()])]);
-    app.ui.rebuild_answered(UiSlotId(1), window(1), 1, true);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 1);
     app.run();
     app.batch(&[declare(1, 2, Some(rebuilt_bar(20)))]);
     app.run();
@@ -1017,46 +1027,46 @@ fn a_diff_goes_by_the_titles_from_its_notice_to_its_answer() {
     app.run();
     app.flush();
     app.batch(&[patch(1, 1, Some(1), Some(1), vec![opaque_bar()])]);
-    app.ui.rebuild_answered(UiSlotId(1), window(1), 1, true);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 1);
     app.run();
-    assert_eq!(goes_by(&app, 1), ["t", "t"], "made as it is now");
+    assert_eq!(goes_by(&app, 1), ["t"], "made as it is now");
 
-    app.ui.set_title(window(1), "new title");
+    app.set_title(1, "new title");
     app.run();
-    assert_eq!(goes_by(&app, 1), ["new title", "t"], "not rebuilt yet");
+    assert_eq!(goes_by(&app, 1), ["t", "new title"], "not rebuilt yet");
     assert_eq!(app.flush(), 1);
     app.run();
-    assert_eq!(goes_by(&app, 1), ["new title", "t"], "nor answered");
+    assert_eq!(goes_by(&app, 1), ["t", "new title"], "nor answered");
     app.batch(&[patch(1, 1, Some(1), Some(2), vec![opaque_bar()])]);
-    app.ui.rebuild_answered(UiSlotId(1), window(1), 2, true);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 2);
     app.run();
-    assert_eq!(goes_by(&app, 1), ["new title", "new title"]);
+    assert_eq!(goes_by(&app, 1), ["new title"], "the same diff, made now");
 }
 
-/// The policy's diffs of a window outlive its mapping, and what kokeWM kept of their names.
+/// The policy's diffs of a window outlive its mapping, and so do their names.
 #[test]
-fn a_window_that_maps_again_draws_a_diff_that_may_be_of_any_title() {
+fn a_window_that_maps_again_draws_a_diff_of_the_title_it_was_made_under() {
     let mut app = App::new();
     app.batch(&[declare(1, 1, Some(rebuilt_bar(20)))]);
     app.map(1);
     app.run();
     app.flush();
+    app.set_title(1, "bank");
     app.batch(&[patch(1, 1, Some(1), Some(1), vec![opaque_bar()])]);
-    app.ui.rebuild_answered(UiSlotId(1), window(1), 1, true);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 1);
     app.run();
+    assert_eq!(goes_by(&app, 1), ["t", "bank"]);
     app.ui.unmap(window(1), &app.worker);
     app.map(1);
     app.run();
     assert_eq!(bar_opacity(&app, 1), Some(1.0), "the diff of before");
-    let revision = app.ui.revision(window(1)).expect("shown");
-    let lost = revision.names().iter().any(|names| names.are_lost());
-    assert!(lost, "made under any title");
+    assert_eq!(goes_by(&app, 1), ["bank", "t"]);
 
     assert_eq!(app.flush(), 1);
     app.batch(&[patch(1, 1, Some(1), Some(2), vec![opaque_bar()])]);
-    app.ui.rebuild_answered(UiSlotId(1), window(1), 2, true);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 2);
     app.run();
-    assert_eq!(goes_by(&app, 1), ["t", "t"], "made as it is now");
+    assert_eq!(goes_by(&app, 1), ["t"], "made as it is now");
 }
 
 /// The previous tree a window keeps for its answer is a diff of its own too.
@@ -1068,13 +1078,13 @@ fn a_held_previous_tree_goes_by_the_title_it_was_made_under() {
     app.run();
     app.flush();
     app.batch(&[patch(1, 1, Some(1), Some(1), vec![opaque_bar()])]);
-    app.ui.rebuild_answered(UiSlotId(1), window(1), 1, true);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 1);
     app.run();
     app.batch(&[declare(1, 2, Some(rebuilt_bar(20)))]);
-    app.ui.set_title(window(1), "new title");
+    app.set_title(1, "new title");
     app.run();
     assert_eq!(bar_opacity(&app, 1), Some(1.0), "held");
-    assert_eq!(goes_by(&app, 1), ["new title", "t"]);
+    assert_eq!(goes_by(&app, 1), ["t", "new title"]);
     app.clock.advance(Duration::from_secs(1));
     app.run();
     assert_eq!(bar_opacity(&app, 1), None, "the tree of every window");
@@ -1090,7 +1100,7 @@ fn a_decoration_goes_by_the_title_it_was_laid_out_with() {
     app.run();
     app.worker.finish();
     app.run();
-    app.ui.set_title(window(1), "new title");
+    app.set_title(1, "new title");
     app.run();
     assert_eq!(app.worker.requests(), 1, "laid out on the worker");
     assert_eq!(goes_by(&app, 1), ["t"]);
@@ -1616,7 +1626,7 @@ fn with_no_worker_running_the_emergency_frame_s_configure_is_asked_once() {
         assert_eq!(ran.configures, [], "commit {serial}: asked once");
         assert!(matches!(app.ui.shown(window(1)), Some(Shown::Emergency)));
         assert!(!ran.busy);
-        app.ui.set_title(window(1), &format!("t{serial}"));
+        app.set_title(1, &format!("t{serial}"));
         assert_eq!(
             app.run().configures,
             [],
@@ -1961,7 +1971,7 @@ fn past_the_budget_the_emergency_frame_s_insets_are_configured_and_the_tree_come
     assert_eq!(app.run().configures, [], "asked once");
 
     app.ui.unmap(window(1), &app.worker);
-    app.ui.set_title(window(3), "room again");
+    app.set_title(3, "room again");
     let ran = app.run();
     assert_eq!(
         ran.configures,

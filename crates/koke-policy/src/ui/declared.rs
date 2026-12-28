@@ -8,7 +8,7 @@ use std::sync::Arc;
 use super::check::{self, CheckedDecoration};
 use super::limits::{BUDGET, MAX_SLOTS, UiCounts};
 use super::patch::{self, Target};
-use super::{InvalidUi, KnownImages, UiChange, UiRefusal};
+use super::{InvalidUi, KnownImages, ToldNotices, UiChange, UiRefusal};
 use crate::contract::ui::{UiDecoration, UiOp, UiSlotKind};
 use crate::contract::{PolicyWindowId, RefusedDeclaration, UiDeclare, UiPatch, UiSlotId, World};
 
@@ -59,6 +59,8 @@ pub enum DroppedWhy {
     Stale,
     /// The window is not in the world.
     UnknownWindow,
+    /// It answers a notice told before the last one whose answer the window took.
+    Superseded,
     /// A slot's patch changed the tree and the window's diff no longer applies to it.
     NoLongerApplies,
 }
@@ -76,6 +78,17 @@ pub struct RebuildAnswer {
     pub applied: bool,
 }
 
+/// A window's patch kokeWM applied: the window's diff is of it until the next one.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct PatchedWindow {
+    /// The slot.
+    pub slot: UiSlotId,
+    /// The window.
+    pub window: PolicyWindowId,
+    /// The notice it answers; `None`: the policy made it on its own.
+    pub rebuild_id: Option<u32>,
+}
+
 /// What a batch's UI commands make of the declarations.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiApplied {
@@ -88,6 +101,8 @@ pub struct UiApplied {
     pub dropped: Vec<DroppedPatch>,
     /// The windows' patches that answer notices.
     pub answers: Vec<RebuildAnswer>,
+    /// The windows' patches applied, in their order, one that changed nothing too.
+    pub patched: Vec<PatchedWindow>,
 }
 
 /// What one batch did so far.
@@ -96,6 +111,9 @@ struct Report {
     refused: Vec<RefusedDeclaration>,
     dropped: Vec<DroppedPatch>,
     answers: Vec<RebuildAnswer>,
+    patched: Vec<PatchedWindow>,
+    /// The place of the last notice whose answer the batch applied ([`ToldNotices`]).
+    answered: BTreeMap<(UiSlotId, PolicyWindowId), u64>,
     /// The commands applied, by their place and slot.
     taken: Vec<(u32, UiSlotId)>,
 }
@@ -170,12 +188,13 @@ impl UiDeclarations {
     }
 
     /// What `changes`, a batch's UI commands in its order, make of these declarations, with
-    /// `world` as kokeWM shows it and the images `images` holds.
+    /// `world` as kokeWM shows it, the images `images` holds and the notices `notices` told.
     pub fn apply(
         &self,
         changes: &[UiChange],
         world: &World,
         images: &impl KnownImages,
+        notices: &impl ToldNotices,
     ) -> UiApplied {
         let mut next = self.clone();
         let mut report = Report::default();
@@ -201,7 +220,9 @@ impl UiDeclarations {
                         }
                     }
                     Some(window) => {
-                        next.patch_window(*index, patch.clone(), window, world, images, &mut report)
+                        let patch = patch.clone();
+                        let known = (world, images, notices);
+                        next.patch_window(*index, patch, window, known, &mut report)
                     }
                 },
             }
@@ -213,6 +234,7 @@ impl UiDeclarations {
                 refused: report.refused,
                 dropped: report.dropped,
                 answers: report.answers,
+                patched: report.patched,
             },
             Some(what) => {
                 let mut refused = report.refused;
@@ -245,6 +267,7 @@ impl UiDeclarations {
                             ..answer
                         })
                         .collect(),
+                    patched: Vec::new(),
                 }
             }
         }
@@ -341,8 +364,7 @@ impl UiDeclarations {
         index: u32,
         patch: UiPatch,
         window: PolicyWindowId,
-        world: &World,
-        images: &impl KnownImages,
+        (world, images, notices): (&World, &impl KnownImages, &impl ToldNotices),
         report: &mut Report,
     ) {
         let UiPatch {
@@ -370,20 +392,38 @@ impl UiDeclarations {
             report.dropped.push(dropped(DroppedWhy::UnknownWindow));
             return;
         }
-        let applied = match window_tree(&declared.decoration, &ops, images) {
-            Ok(instance) => {
-                if ops.is_empty() {
-                    self.windows.remove(&(slot, window));
-                } else {
-                    self.windows
-                        .insert((slot, window), WindowDiff { ops, instance });
+        let key = (slot, window);
+        let place = rebuild_id.and_then(|id| notices.place_of(slot, window, id));
+        let answered = report.answered.get(&key).copied();
+        let answered = answered.or_else(|| notices.answered(slot, window));
+        // A notice kokeWM knows of no more was told before the ones it does.
+        let superseded = rebuild_id.is_some() && place < answered;
+        let applied = if superseded {
+            report.dropped.push(dropped(DroppedWhy::Superseded));
+            false
+        } else {
+            match window_tree(&declared.decoration, &ops, images) {
+                Ok(instance) => {
+                    if ops.is_empty() {
+                        self.windows.remove(&key);
+                    } else {
+                        self.windows.insert(key, WindowDiff { ops, instance });
+                    }
+                    report.taken.push((index, slot));
+                    report.patched.push(PatchedWindow {
+                        slot,
+                        window,
+                        rebuild_id,
+                    });
+                    if let Some(place) = place {
+                        report.answered.insert(key, place);
+                    }
+                    true
                 }
-                report.taken.push((index, slot));
-                true
-            }
-            Err(why) => {
-                report.refused.push(why.told(index, slot));
-                false
+                Err(why) => {
+                    report.refused.push(why.told(index, slot));
+                    false
+                }
             }
         };
         if let Some(rebuild_id) = rebuild_id {

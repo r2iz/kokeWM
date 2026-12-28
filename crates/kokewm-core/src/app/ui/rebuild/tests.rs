@@ -2,17 +2,17 @@
 //! L0: `app::ui::rebuild` (m6-plan 3.59, 4.3a the rebuild, 4.11): one notice in flight a
 //! window and slot, the latest values once after its answer, 64 a loop, the end by its
 //! answer, a second's silence, a new declaration or the host's going, and every window told
-//! again by the next host; and the names a window's diff goes by, from the notice it answers.
+//! again by the next host; and the diff that may be of other names asked for once more (what the
+//! names are: `said`).
 
 use std::time::Duration;
 
 use koke_policy::contract::UiSlotId;
 use koke_time::MonoTime;
 
-use super::{
-    ANSWER_WAIT, MAX_NAMES, MAX_NOTICES_PER_LOOP, NoticeCause, Notices, RebuildValues, Rebuilds,
-};
+use super::{ANSWER_WAIT, MAX_NOTICES_PER_LOOP, NoticeCause, Notices, RebuildValues, Rebuilds};
 use crate::app::ui::test_support::window;
+use crate::capture::SharedNames;
 use crate::wm::WindowId;
 
 /// A host that numbers its notices from 1 and records them.
@@ -57,6 +57,7 @@ fn values(focused: bool) -> RebuildValues {
 }
 
 const SLOT: UiSlotId = UiSlotId(7);
+const CALLED: (&str, &str) = ("app", "t");
 
 fn t(ms: u64) -> MonoTime {
     MonoTime::from_since_origin(Duration::from_millis(ms))
@@ -66,15 +67,15 @@ fn t(ms: u64) -> MonoTime {
 fn one_notice_in_flight_and_the_latest_values_once_after_its_answer() {
     let mut rebuilds = Rebuilds::default();
     let mut host = speaking();
-    rebuilds.want(SLOT, window(1), 1, values(false));
+    rebuilds.want(SLOT, window(1), 1, values(false), CALLED);
     assert_eq!(rebuilds.flush(t(0), &mut host), 1);
     assert_eq!(host.told, [(SLOT, window(1), vec![false], 1)]);
-    rebuilds.want(SLOT, window(1), 1, values(false));
+    rebuilds.want(SLOT, window(1), 1, values(false), CALLED);
     assert_eq!(rebuilds.flush(t(1), &mut host), 0, "told already");
 
-    rebuilds.want(SLOT, window(1), 1, values(true));
-    rebuilds.want(SLOT, window(1), 1, values(false));
-    rebuilds.want(SLOT, window(1), 1, values(true));
+    rebuilds.want(SLOT, window(1), 1, values(true), CALLED);
+    rebuilds.want(SLOT, window(1), 1, values(false), CALLED);
+    rebuilds.want(SLOT, window(1), 1, values(true), CALLED);
     assert_eq!(rebuilds.flush(t(2), &mut host), 0, "one in flight");
     assert!(
         !rebuilds.answered(SLOT, window(1), 9),
@@ -92,7 +93,7 @@ fn one_notice_in_flight_and_the_latest_values_once_after_its_answer() {
 fn an_answer_with_the_values_unchanged_ends_the_notice_and_tells_nothing() {
     let mut rebuilds = Rebuilds::default();
     let mut host = speaking();
-    rebuilds.want(SLOT, window(1), 1, values(false));
+    rebuilds.want(SLOT, window(1), 1, values(false), CALLED);
     rebuilds.flush(t(0), &mut host);
     assert!(rebuilds.answered(SLOT, window(1), 1));
     assert_eq!(rebuilds.in_flight(SLOT, window(1)), None);
@@ -104,7 +105,7 @@ fn at_most_64_notices_a_loop() {
     let mut rebuilds = Rebuilds::default();
     let mut host = speaking();
     for n in 0..70 {
-        rebuilds.want(SLOT, window(n), 1, values(false));
+        rebuilds.want(SLOT, window(n), 1, values(false), CALLED);
     }
     assert_eq!(rebuilds.flush(t(0), &mut host), MAX_NOTICES_PER_LOOP);
     assert!(rebuilds.waiting());
@@ -117,11 +118,11 @@ fn at_most_64_notices_a_loop() {
 fn a_second_without_an_answer_ends_the_notice() {
     let mut rebuilds = Rebuilds::default();
     let mut host = speaking();
-    rebuilds.want(SLOT, window(1), 1, values(false));
-    rebuilds.want(SLOT, window(2), 1, values(false));
+    rebuilds.want(SLOT, window(1), 1, values(false), CALLED);
+    rebuilds.want(SLOT, window(2), 1, values(false), CALLED);
     rebuilds.flush(t(0), &mut host);
     assert_eq!(rebuilds.deadline(), t(0).checked_add(ANSWER_WAIT));
-    rebuilds.want(SLOT, window(1), 1, values(true));
+    rebuilds.want(SLOT, window(1), 1, values(true), CALLED);
     assert!(rebuilds.due(t(999)).is_empty());
     let ended = rebuilds.due(t(1000));
     assert_eq!(ended, [(SLOT, window(1)), (SLOT, window(2))]);
@@ -142,9 +143,9 @@ fn a_second_without_an_answer_ends_the_notice() {
 fn a_new_declaration_tells_again_and_ends_the_stale_notice() {
     let mut rebuilds = Rebuilds::default();
     let mut host = speaking();
-    rebuilds.want(SLOT, window(1), 1, values(false));
+    rebuilds.want(SLOT, window(1), 1, values(false), CALLED);
     rebuilds.flush(t(0), &mut host);
-    rebuilds.want(SLOT, window(1), 2, values(false));
+    rebuilds.want(SLOT, window(1), 2, values(false), CALLED);
     assert_eq!(rebuilds.in_flight(SLOT, window(1)), None);
     assert_eq!(
         rebuilds.flush(t(1), &mut host),
@@ -157,13 +158,13 @@ fn a_new_declaration_tells_again_and_ends_the_stale_notice() {
 fn the_host_s_going_ends_every_notice_and_the_next_host_is_told_all_again() {
     let mut rebuilds = Rebuilds::default();
     let mut host = speaking();
-    rebuilds.want(SLOT, window(1), 1, values(false));
-    rebuilds.want(SLOT, window(2), 1, values(true));
+    rebuilds.want(SLOT, window(1), 1, values(false), CALLED);
+    rebuilds.want(SLOT, window(2), 1, values(true), CALLED);
     rebuilds.flush(t(0), &mut host);
     rebuilds.host_gone();
     assert_eq!(rebuilds.in_flight(SLOT, window(1)), None);
     assert_eq!(rebuilds.deadline(), None);
-    rebuilds.want(SLOT, window(1), 1, values(true));
+    rebuilds.want(SLOT, window(1), 1, values(true), CALLED);
     assert_eq!(rebuilds.flush(t(1), &mut host), 0, "no host");
     rebuilds.host_declared();
     let mut next = speaking();
@@ -181,12 +182,12 @@ fn the_host_s_going_ends_every_notice_and_the_next_host_is_told_all_again() {
 fn a_notice_not_told_has_nothing_in_flight_and_a_forgotten_window_nothing_at_all() {
     let mut rebuilds = Rebuilds::default();
     let mut undeclared = Host::default();
-    rebuilds.want(SLOT, window(1), 1, values(false));
+    rebuilds.want(SLOT, window(1), 1, values(false), CALLED);
     assert_eq!(rebuilds.flush(t(0), &mut undeclared), 1);
     assert_eq!(rebuilds.in_flight(SLOT, window(1)), None);
-    rebuilds.want(SLOT, window(2), 1, values(false));
+    rebuilds.want(SLOT, window(2), 1, values(false), CALLED);
     rebuilds.forget_window(window(2));
-    rebuilds.want(SLOT, window(3), 1, values(false));
+    rebuilds.want(SLOT, window(3), 1, values(false), CALLED);
     rebuilds.forget(SLOT, window(3));
     let mut host = speaking();
     assert_eq!(rebuilds.flush(t(1), &mut host), 0);
@@ -198,14 +199,14 @@ fn a_notice_not_told_has_nothing_in_flight_and_a_forgotten_window_nothing_at_all
 fn a_notice_names_what_it_tells_anew() {
     let mut rebuilds = Rebuilds::default();
     let mut host = speaking();
-    rebuilds.want(SLOT, window(1), 1, values(false));
+    rebuilds.want(SLOT, window(1), 1, values(false), CALLED);
     rebuilds.flush(t(0), &mut host);
     assert!(rebuilds.answered(SLOT, window(1), 1));
     let titled = RebuildValues {
         title: Some("u".into()),
         ..values(false)
     };
-    rebuilds.want(SLOT, window(1), 1, titled.clone());
+    rebuilds.want(SLOT, window(1), 1, titled.clone(), CALLED);
     rebuilds.flush(t(1), &mut host);
     assert!(rebuilds.answered(SLOT, window(1), 2));
     rebuilds.want(
@@ -216,6 +217,7 @@ fn a_notice_names_what_it_tells_anew() {
             atoms: vec![true],
             ..titled.clone()
         },
+        CALLED,
     );
     rebuilds.flush(t(2), &mut host);
     assert!(rebuilds.answered(SLOT, window(1), 3));
@@ -228,9 +230,10 @@ fn a_notice_names_what_it_tells_anew() {
             title: Some("v".into()),
             app_id: None,
         },
+        CALLED,
     );
     rebuilds.flush(t(3), &mut host);
-    rebuilds.want(SLOT, window(1), 2, values(false));
+    rebuilds.want(SLOT, window(1), 2, values(false), CALLED);
     rebuilds.flush(t(4), &mut host);
     let changed = |atoms, title| NoticeCause::Changed {
         atoms,
@@ -251,186 +254,135 @@ fn a_notice_names_what_it_tells_anew() {
     assert_eq!(host.causes[0].to_string(), "first");
 }
 
-/// What a slot that reads its windows' titles is told: `rebuilds`' window says `title`.
-fn says(rebuilds: &mut Rebuilds, title: &str) {
-    let values = RebuildValues {
-        title: Some(title.into()),
-        ..RebuildValues::default()
-    };
-    rebuilds.want(SLOT, window(1), 1, values);
-    rebuilds.reads(SLOT, window(1), None, Some(title));
+/// A window whose slot reads its title, with the host's diff it draws.
+struct Drawn {
+    rebuilds: Rebuilds,
+    host: Host,
+    now: u64,
+    diff: Option<SharedNames>,
 }
 
-/// The names the window's diff may show, as `APP_ID/TITLE`, while the window says `bank/now`.
-fn made_under(rebuilds: &Rebuilds) -> Vec<String> {
-    let names = rebuilds.made_under(SLOT, window(1), ("bank", "now"));
-    (names.iter())
-        .map(|names| match names.are_lost() {
-            true => "lost".to_owned(),
-            false => format!("{}/{}", names.app_id, names.title),
-        })
-        .collect()
-}
+impl Drawn {
+    /// Called `app_id` and `title`, the host asked for its first diff.
+    fn new(app_id: &str, title: &str) -> Self {
+        let mut drawn = Self {
+            rebuilds: Rebuilds::default(),
+            host: speaking(),
+            now: 0,
+            diff: None,
+        };
+        drawn.is_called(app_id, title);
+        assert_eq!(drawn.asked(), ["first"]);
+        drawn
+    }
 
-/// The host gives the window a diff, its answer to notice `id`.
-fn answers(rebuilds: &mut Rebuilds, id: u32) -> bool {
-    rebuilds.patched(SLOT, window(1));
-    let changed = rebuilds.remade(SLOT, window(1), id, true);
-    rebuilds.answered(SLOT, window(1), id);
-    changed
-}
+    fn is_called(&mut self, app_id: &str, title: &str) {
+        let values = RebuildValues {
+            title: Some(title.into()),
+            ..RebuildValues::default()
+        };
+        let called = (app_id, title);
+        self.rebuilds.want(SLOT, window(1), 1, values, called);
+        self.follow();
+    }
 
-#[test]
-fn a_diff_goes_by_what_the_window_said_from_its_notice_to_its_answer() {
-    let mut rebuilds = Rebuilds::default();
-    let mut host = speaking();
-    says(&mut rebuilds, "first");
-    rebuilds.flush(t(0), &mut host);
-    assert_eq!(made_under(&rebuilds), ["lost"], "one from before");
-    says(&mut rebuilds, "second");
-    answers(&mut rebuilds, 1);
-    assert_eq!(made_under(&rebuilds), ["bank/first", "bank/second"]);
+    /// The host's diff comes, the answer to notice `id`.
+    fn takes(&mut self, id: Option<u32>) {
+        self.diff = Some(self.rebuilds.taken(SLOT, window(1), id));
+        self.follow();
+        if let Some(id) = id {
+            self.rebuilds.answered(SLOT, window(1), id);
+        }
+    }
 
-    rebuilds.flush(t(1), &mut host);
-    says(&mut rebuilds, "third");
-    assert_eq!(
-        made_under(&rebuilds),
-        ["bank/first", "bank/second"],
-        "drawn still"
-    );
-    assert!(answers(&mut rebuilds, 2));
-    assert_eq!(made_under(&rebuilds), ["bank/second", "bank/third"]);
-}
+    fn follow(&mut self) {
+        if let Some(diff) = &self.diff {
+            self.rebuilds.drawn(SLOT, window(1), diff);
+        }
+    }
 
-/// A window would stay hidden for a title nothing draws any more, had the answer to be in time.
-#[test]
-fn an_answer_past_the_wait_still_tells_what_the_diff_goes_by() {
-    let mut rebuilds = Rebuilds::default();
-    let mut host = speaking();
-    says(&mut rebuilds, "old");
-    rebuilds.flush(t(0), &mut host);
-    answers(&mut rebuilds, 1);
-    says(&mut rebuilds, "new");
-    rebuilds.flush(t(1), &mut host);
-    rebuilds.due(t(2000));
-    assert_eq!(rebuilds.in_flight(SLOT, window(1)), None, "timed out");
-    assert_eq!(made_under(&rebuilds), ["bank/old"]);
-    assert!(answers(&mut rebuilds, 2));
-    assert_eq!(made_under(&rebuilds), ["bank/new"]);
-}
+    /// Why the host is asked now, each a loop of its own.
+    fn asked(&mut self) -> Vec<String> {
+        let before = self.host.causes.len();
+        for _ in 0..3 {
+            self.now += 1;
+            self.rebuilds.flush(t(self.now), &mut self.host);
+        }
+        let causes = self.host.causes[before..].iter();
+        causes.map(NoticeCause::to_string).collect()
+    }
 
-#[test]
-fn a_refused_answer_leaves_the_names_of_the_diff_still_drawn() {
-    let mut rebuilds = Rebuilds::default();
-    let mut host = speaking();
-    says(&mut rebuilds, "old");
-    rebuilds.flush(t(0), &mut host);
-    answers(&mut rebuilds, 1);
-    says(&mut rebuilds, "new");
-    rebuilds.flush(t(1), &mut host);
-    assert!(!rebuilds.remade(SLOT, window(1), 2, false));
-    assert_eq!(made_under(&rebuilds), ["bank/old"]);
-}
+    fn times_out(&mut self) {
+        self.now += 1000;
+        self.rebuilds.due(t(self.now));
+    }
 
-/// The answer to a notice that timed out may come after the next notice was told: the diff is of
-/// what was said since the first one, until the next answer.
-#[test]
-fn a_diff_between_two_notices_goes_by_the_names_since_the_first() {
-    let mut rebuilds = Rebuilds::default();
-    let mut host = speaking();
-    says(&mut rebuilds, "old");
-    rebuilds.flush(t(0), &mut host);
-    rebuilds.due(t(1000));
-    says(&mut rebuilds, "new");
-    rebuilds.flush(t(2000), &mut host);
-    answers(&mut rebuilds, 2);
-    assert_eq!(made_under(&rebuilds), ["bank/new"]);
-
-    says(&mut rebuilds, "newer");
-    rebuilds.flush(t(3000), &mut host);
-    rebuilds.due(t(4000));
-    says(&mut rebuilds, "newest");
-    rebuilds.flush(t(5000), &mut host);
-    assert!(!answers(&mut rebuilds, 3), "not the last notice's");
-    assert_eq!(
-        made_under(&rebuilds),
-        ["bank/new", "bank/newer", "bank/newest"]
-    );
-    assert!(answers(&mut rebuilds, 4));
-    assert_eq!(made_under(&rebuilds), ["bank/newest"]);
+    fn titles(&self) -> Vec<&str> {
+        let diff = self.diff.as_ref().expect("a diff");
+        diff.iter().map(|names| names.title.as_str()).collect()
+    }
 }
 
 /// The host reads the title in the world, which may have shown another between its notice and
 /// its answer: what it made of that is asked for again, once.
 #[test]
 fn a_title_said_and_taken_back_while_a_notice_is_in_flight_is_asked_for_again() {
-    let mut rebuilds = Rebuilds::default();
-    let mut host = speaking();
-    says(&mut rebuilds, "news");
-    rebuilds.flush(t(0), &mut host);
-    says(&mut rebuilds, "bank");
-    says(&mut rebuilds, "news");
-    answers(&mut rebuilds, 1);
-    assert_eq!(made_under(&rebuilds), ["bank/news", "bank/bank"]);
-    assert_eq!(rebuilds.flush(t(1), &mut host), 1);
-    assert_eq!(host.causes[1].to_string(), "again");
-    assert!(answers(&mut rebuilds, 2));
-    assert_eq!(made_under(&rebuilds), ["bank/news"]);
-    assert_eq!(rebuilds.flush(t(2), &mut host), 0, "once");
+    let mut w = Drawn::new("app", "news");
+    w.is_called("app", "bank");
+    w.is_called("app", "news");
+    w.takes(Some(1));
+    assert_eq!(w.titles(), ["bank", "news"]);
+    assert_eq!(w.asked(), ["again"]);
+    w.takes(Some(2));
+    assert_eq!(w.titles(), ["news"]);
+    assert_eq!(w.asked(), [""; 0], "once");
 }
 
-/// Names that ask for no notice would hide a window until one of its inputs changes.
+/// The host makes its diffs again and again without a notice, each time from what it may have
+/// read before: it is asked once for each name the window gets.
 #[test]
-fn a_name_the_slot_does_not_read_is_the_windows_own_now() {
-    let mut rebuilds = Rebuilds::default();
-    let mut host = speaking();
-    let values = RebuildValues {
-        app_id: Some("bank".into()),
-        ..RebuildValues::default()
-    };
-    rebuilds.want(SLOT, window(1), 1, values);
-    rebuilds.reads(SLOT, window(1), Some("browser"), None);
-    rebuilds.flush(t(0), &mut host);
-    answers(&mut rebuilds, 1);
-    assert_eq!(made_under(&rebuilds), ["browser/now"]);
-
-    rebuilds.want(SLOT, window(2), 1, values_of_atoms());
-    rebuilds.reads(SLOT, window(2), None, None);
-    rebuilds.flush(t(1), &mut host);
-    rebuilds.patched(SLOT, window(2));
-    let none = rebuilds.made_under(SLOT, window(2), ("bank", "now"));
-    assert!(none.is_empty(), "it reads neither");
-}
-
-fn values_of_atoms() -> RebuildValues {
-    RebuildValues {
-        atoms: vec![true],
-        ..RebuildValues::default()
+fn diffs_of_no_notice_are_asked_for_once_for_each_name() {
+    let mut w = Drawn::new("app", "news");
+    w.takes(Some(1));
+    for (n, app_id) in ["bank", "post", "bank"].into_iter().enumerate() {
+        w.is_called(app_id, "news");
+        assert_eq!(w.asked(), ["again"], "a name the slot does not read");
+        for _ in 0..5 {
+            w.takes(None);
+            assert_eq!(w.asked(), [""; 0], "asked already");
+        }
+        w.takes(Some(n as u32 + 2));
+        for _ in 0..5 {
+            w.takes(None);
+            assert_eq!(w.asked(), [""; 0], "of its own name");
+        }
     }
 }
 
+/// Where the host refuses to answer, or says nothing, nothing asks it over and over.
 #[test]
-fn a_diff_of_more_names_than_are_kept_may_be_of_any() {
-    let mut rebuilds = Rebuilds::default();
-    let mut host = speaking();
-    says(&mut rebuilds, "first");
-    rebuilds.flush(t(0), &mut host);
-    for n in 1..MAX_NAMES {
-        says(&mut rebuilds, &format!("title {n}"));
-    }
-    answers(&mut rebuilds, 1);
-    assert_eq!(made_under(&rebuilds).len(), MAX_NAMES);
-    rebuilds.flush(t(1), &mut host);
-    for n in 0..=MAX_NAMES {
-        says(&mut rebuilds, &format!("another {n}"));
-    }
-    answers(&mut rebuilds, 2);
-    let names = made_under(&rebuilds);
-    assert_eq!(names.len(), MAX_NAMES + 1);
-    assert_eq!(names.last().map(String::as_str), Some("lost"));
+fn a_notice_without_an_answer_is_not_told_again() {
+    let mut w = Drawn::new("app", "news");
+    w.takes(Some(1));
+    w.is_called("app", "bank");
+    assert_eq!(w.asked(), ["title"]);
+    w.times_out();
+    w.follow();
+    assert_eq!(w.asked(), [""; 0], "it said nothing");
+    assert_eq!(w.titles(), ["news"]);
+    w.is_called("app", "post");
+    assert_eq!(w.asked(), ["title"]);
+    w.rebuilds.answered(SLOT, window(1), 3);
+    w.follow();
+    assert_eq!(w.asked(), [""; 0], "its patch was refused");
+    w.takes(Some(3));
+    assert_eq!(w.titles(), ["post"], "late");
+}
 
-    rebuilds.flush(t(2), &mut host);
-    answers(&mut rebuilds, 3);
-    let last = format!("bank/another {MAX_NAMES}");
-    assert_eq!(made_under(&rebuilds), [last], "known again");
+/// A diff of a window that does not draw the slot is of names nobody kept.
+#[test]
+fn a_diff_for_no_window_of_the_slot_may_be_of_any_name() {
+    let mut rebuilds = Rebuilds::default();
+    let names = rebuilds.taken(SLOT, window(1), None);
+    assert!(names.iter().all(|names| names.are_lost()) && names.len() == 1);
 }

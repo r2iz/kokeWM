@@ -962,6 +962,7 @@ impl State {
         // The notices told before this host (to the one that went, though a batch it sent
         // before its end was applied after it, or to none) end: it is told once it declares.
         self.policy_host_gone();
+        self.decorations_host_welcomed();
         tracing::info!(
             version,
             connections = self.policy.connections,
@@ -1569,7 +1570,13 @@ impl State {
         // as a UI fill's are refused before the UI takes the batch.
         let (ui_changes, fills_refused) = declarations::ui::fills_known(&declared.ui, &*shaders);
         refused.extend(fills_refused);
-        let ui = declarations.take_ui(&ui_changes, &world, images, self.clock.now());
+        let ui = declarations.take_ui(
+            &ui_changes,
+            &world,
+            images,
+            self.ui.notices(),
+            self.clock.now(),
+        );
         let cursors = declarations.take_cursors(&declared.cursors, images);
         let effects = declarations.take_effects(
             &declared.effects,
@@ -1593,7 +1600,7 @@ impl State {
                 // stays pinned (CP-M6-R R5-1).
                 self.follow_held_policy_ui();
             }
-            self.decorations_declared();
+            self.decorations_batch(&ui.patched);
             self.decorations_batch_changed();
         } else if declared
             .ui
@@ -1603,6 +1610,9 @@ impl State {
             // The same declarations again (a next host's): it declared all the same. Patches
             // alone declare nothing (J-4778 (1)).
             self.decorations_host_declared();
+        }
+        if !ui.changed {
+            self.decorations_made_again(&ui.patched);
         }
         self.decorations_answered(&ui.answers);
         if cursors.changed {
