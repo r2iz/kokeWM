@@ -511,3 +511,65 @@ fn what_is_under_way_counts_the_ghosts_crossfades_and_wobbles() {
     );
 }
 }
+
+on_both_paths! {
+/// A close that moves, scales and fades a window where it is asks nothing of the output beside.
+#[test]
+fn a_ghost_that_stays_asks_nothing_of_the_output_beside() {
+    let image: Image = Rc::new("snapshot");
+    let zap = TransitionChoice::Animate(TransitionSpec {
+        effect: EffectKind::Zap,
+        duration: Duration::from_millis(250),
+        curve: Curve::wf_linear(),
+        params: None,
+    });
+    for choice in [fade(250), zoom(250), zap] {
+        for rotation in [0.0, 0.4] {
+            let mut fx = quiet_desktop();
+            fx.set_rotation(window(1), rotation);
+            let now = at_ms(10_000);
+            closed(&mut fx, &choice, now, &image);
+            assert_eq!(frame_of(&mut fx, LEFT, now).len(), 1);
+            assert!(frame_of(&mut fx, RIGHT, now).is_empty());
+            assert!(!fx.needs_frame(RIGHT), "{choice:?}, turned by {rotation}");
+        }
+    }
+}
+}
+
+on_both_paths! {
+/// A window minimized into the other output's taskbar and closed there comes back over its own
+/// output, where none of it is yet: that output draws on for it.
+#[test]
+fn a_ghost_that_comes_back_from_a_taskbar_is_drawn_on_the_output_it_comes_to() {
+    let image: Image = Rc::new("snapshot");
+    let now = at_ms(10_000);
+    let mut fx = quiet_desktop();
+    let into = TransitionChoice::Animate(TransitionSpec {
+        effect: EffectKind::Squeezimize,
+        duration: Duration::from_millis(250),
+        curve: Curve::wf_linear(),
+        params: Some(EffectParams::Squeezimize {
+            target: Some(rect(2500.0, 1040.0, 60.0, 40.0)),
+        }),
+    });
+    fx.hide(window(1), &into, now);
+    let mid = after(now, 249);
+    assert!(frame_of(&mut fx, LEFT, mid).is_empty());
+    closed(&mut fx, &fade(250), mid, &image);
+    let there = frame_of(&mut fx, RIGHT, mid).len();
+    let here = frame_of(&mut fx, LEFT, mid).len();
+    assert_eq!((there, here), (1, 0), "all of it in the taskbar");
+    let mut came = 0;
+    for ms in (16..400).step_by(16) {
+        for output in [LEFT, RIGHT] {
+            if fx.needs_frame(output) {
+                let drawn = frame_of(&mut fx, output, after(mid, ms)).len();
+                came += if output == LEFT { drawn } else { 0 };
+            }
+        }
+    }
+    assert!(came > 4, "it came back: {came}");
+    assert!(!fx.needs_frame(LEFT) && !fx.needs_frame(RIGHT), "and ended");
+}
+}

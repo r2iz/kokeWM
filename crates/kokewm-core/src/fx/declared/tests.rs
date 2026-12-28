@@ -26,6 +26,7 @@ use crate::input::OutputId;
 use crate::testkit::log_capture::capture;
 use crate::wm::WindowId;
 
+mod awaited_ghosts;
 mod squeezed_ghosts;
 mod turned_ghosts;
 
