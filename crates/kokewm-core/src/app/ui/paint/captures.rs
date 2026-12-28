@@ -34,6 +34,7 @@ use crate::app::State;
 use crate::app::color::planned_colors;
 use crate::app::policy::images::ImageStore;
 use crate::app::ui::text_cache::{TextViewer, UiTextureStore};
+use crate::capture::Audience;
 use crate::elements::effect::Radii;
 use crate::elements::ui::{UiOps, UiPlace};
 use crate::input::OutputId;
@@ -295,6 +296,25 @@ impl State {
                 .map(|(pieces, _)| pieces)
             })
         })
+    }
+
+    /// Whether the rules hide a text that the shares of `window` at `scale` are dressed in this
+    /// loop ([`Self::share_dressing`]): a former title in it may still match one (ADR-045).
+    pub(crate) fn share_hides_texts<S>(
+        &mut self,
+        shares: &mut SharePieces<VkTexture>,
+        window: WindowId,
+        scale: Scale120,
+        store: &S,
+    ) -> bool
+    where
+        S: UiTextureStore<Texture = VkTexture>,
+    {
+        if self.config().capture.hide.is_empty() {
+            return false;
+        }
+        let made = self.share_dressing(shares, window, scale, store);
+        made.is_ok_and(|made| self.texts_hidden_from(made.pieces(), Audience::Share))
     }
 }
 

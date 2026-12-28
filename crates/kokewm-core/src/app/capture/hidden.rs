@@ -179,6 +179,7 @@ impl State {
     /// more. All of them are drawn again, the windows' own too.
     pub(in crate::app) fn capture_rules_changed(&mut self) {
         self.withdraw_shares();
+        self.shares_wait_for_a_frame();
         self.capture.redacted_waits.clear();
         self.redraw_scene();
     }

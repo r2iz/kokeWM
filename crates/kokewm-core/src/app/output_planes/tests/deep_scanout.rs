@@ -594,7 +594,11 @@ fn deep_scanout_unchanged_pq_video_enters_and_leaves_an_xr30_pipewire_cast() {
         drawer.set_hdr(true);
         drawer.frame(koke_render::EncodeDamage::Full);
         assert_eq!(drawer.draw(captures), 1);
-        for job in rig.fixture.state_mut().offscreen_captures() {
+        for job in rig
+            .fixture
+            .state_mut()
+            .offscreen_captures(&mut |_, _, _| false)
+        {
             drawer.draw(job.captures);
         }
         drawer.complete();

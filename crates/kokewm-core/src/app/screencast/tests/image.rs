@@ -456,7 +456,7 @@ fn a_still_trees_picture_at_a_window_casts_own_scale_is_rastered_once() {
     for x in [10.0, 20.0, 30.0] {
         fixture.pointer_at(x, 20.0);
         let _ = fixture.state_mut().scene_for(output);
-        for job in fixture.state_mut().offscreen_captures() {
+        for job in fixture.state_mut().offscreen_captures(&mut |_, _, _| false) {
             if let CaptureContent::PolicyCursor { picture, .. } = &job.content {
                 assert_eq!(job.scale, scale(120), "{x}: the cast's own scale");
                 pictures.push(Rc::clone(&picture.picture.pixels));

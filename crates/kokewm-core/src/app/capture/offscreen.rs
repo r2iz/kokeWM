@@ -108,17 +108,6 @@ pub(crate) struct OffscreenCapture {
     pub(crate) captures: Vec<CaptureEncode>,
 }
 
-impl OffscreenCapture {
-    /// The same frames, of a window its captures are not shown.
-    pub(crate) fn withheld(self) -> Self {
-        Self {
-            content: CaptureContent::Withheld,
-            frame: None,
-            ..self
-        }
-    }
-}
-
 /// A share of a window's frame (judgment-log 144.3): the window, and where the buffer lies from
 /// its geometry's corner as the capture snaps it (physical pixels; `app::capture::area`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

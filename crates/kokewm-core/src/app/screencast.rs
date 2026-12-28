@@ -66,6 +66,7 @@ use koke_pipewire::{
 use koke_resource::census::{Census, Tracked};
 use koke_time::{Clock as _, MonoTime};
 use smithay::backend::allocator::Fourcc;
+use smithay::utils::{Buffer as BufferCoords, Point as SmithayPoint};
 
 use self::allocator::CastAllocator;
 use self::sink::{CastNews, CastSink, Ride};
@@ -74,7 +75,8 @@ pub(crate) use self::stream::CastStream;
 pub(crate) use self::stream::{CastStreams, PipeWireStreams};
 use super::State;
 use super::capture::{
-    CaptureColor, CaptureMark, OffscreenCapture, OffscreenKey, Paced, SourceKey, WindowView,
+    CaptureColor, CaptureMark, HidesTexts, OffscreenCapture, OffscreenKey, Paced, SourceKey,
+    WindowView,
 };
 use super::census_keys::SCREENCAST_CASTS;
 use super::env_import::SessionKind;
@@ -523,7 +525,8 @@ impl State {
     }
 
     /// The encode of the cast whose sink is `sink` for its frame `due` at `now`, encoded with
-    /// `color`, if the sink is a cast's and a buffer is free (a missed frame otherwise); a cast
+    /// `color`, if the sink is a cast's and a buffer is free (a missed frame otherwise), with the
+    /// cursor's hotspot at `cursor` in it (`None`: elsewhere); a cast
     /// that tells the cursor draws it into the frame instead if `embeds` (an output's frame
     /// whose scene shows the policy's cursor, under `[capture] policy_cursor = "embed"`). The
     /// frame is told its source's transform as it rides (W8-R1#1: an output turned in this
@@ -531,9 +534,9 @@ impl State {
     pub(super) fn ride_cast(
         &mut self,
         sink: SinkId,
-        due: Due,
-        now: MonoTime,
+        (due, now): (Due, MonoTime),
         color: CaptureColor,
+        cursor: Option<SmithayPoint<i32, BufferCoords>>,
         embeds: bool,
     ) -> Option<CaptureEncode> {
         let generation = self.screencast.generation;
@@ -542,15 +545,11 @@ impl State {
             .casts
             .iter()
             .position(|c| c.sink.id == sink)?;
-        let (key, scale) = (
-            self.screencast.casts[index].key,
-            self.screencast.casts[index].scale,
-        );
-        let place = self.cursor_position(key, scale).map(|p| (p.x, p.y));
+        let key = self.screencast.casts[index].key;
         let hidden = self.plain_cursor_hidden();
         let transform = self.cast_transform(key);
         let cast = &mut self.screencast.casts[index];
-        cast.sink.place_cursor(place, hidden);
+        cast.sink.place_cursor(cursor.map(|p| (p.x, p.y)), hidden);
         cast.sink.set_transform(transform);
         match cast
             .sink
@@ -722,10 +721,11 @@ impl State {
         &mut self,
         now: MonoTime,
         changes: u64,
+        hides: &mut HidesTexts<'_>,
     ) -> Vec<OffscreenCapture> {
         let mut jobs = Vec::new();
         for index in 0..self.screencast.casts.len() {
-            jobs.extend(self.cast_window_job(index, now, changes));
+            jobs.extend(self.cast_window_job(index, (now, changes), hides));
             let cast = &self.screencast.casts[index];
             if !cast.sink.wants_cursor_image(changes) {
                 continue;
@@ -773,15 +773,15 @@ impl State {
     fn cast_window_job(
         &mut self,
         index: usize,
-        now: MonoTime,
-        changes: u64,
+        (now, changes): (MonoTime, u64),
+        hides: &mut HidesTexts<'_>,
     ) -> Option<OffscreenCapture> {
         let cast = &self.screencast.casts[index];
-        let (key, scale, asked, sink) = (cast.key, cast.scale, cast.asked, cast.sink.id);
+        let (key, fixed, asked, sink) = (cast.key, cast.scale, cast.asked, cast.sink.id);
         let offscreen = cast.offscreen.clone()?;
         let window = self.source_window(key)?;
-        let size = self.source_size(key, scale)?;
-        let scale = self.session_scale(key, scale)?;
+        let size = self.source_size(key, fixed)?;
+        let scale = self.session_scale(key, fixed)?;
         if cast.sink.size() != Some(size) {
             // Its new size is not taken yet.
             return None;
@@ -799,13 +799,17 @@ impl State {
         if due == Due::Changed && asked == Some(changes) {
             return None;
         }
+        let view = self.dressed_view(window, scale, now, hides)?;
+        let black = view.is_black();
         let WindowView {
             content,
             frame,
             color,
-        } = self.window_view(window, scale, now)?;
+        } = view;
+        let cursor = (!black).then(|| self.cursor_on(key, fixed)).flatten();
         // A window's offscreen has no cursor tile: its metadata cast keeps the plain cursor.
-        let encode = self.ride_cast(sink, due, now, color, false)?;
+        let encode = self.ride_cast(sink, (due, now), color, cursor, false)?;
+        self.share_drawn(window, scale, black);
         self.screencast.casts[index].asked = Some(changes);
         Some(OffscreenCapture {
             key: offscreen,

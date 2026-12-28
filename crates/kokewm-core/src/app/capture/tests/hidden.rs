@@ -682,44 +682,106 @@ fn a_reload_withdraws_the_frames_on_their_way() {
     assert_eq!(h.scene().redacted.len(), 1);
 }
 
+/// The capture of the only window alone, and of the cursor over it.
+struct OwnCapture {
+    lister: TestClient,
+    capture: ClientCapture,
+    cursor: ClientCapture,
+    frame: Option<ClientCaptureFrame>,
+    drawer: FakeCaptureDrawer,
+}
+
+impl OwnCapture {
+    /// With the cursor over the window, a frame of each asked for.
+    fn new(h: &mut Hiding, app: &mut TestClient) -> Self {
+        fake_cursor(&mut h.fixture, 24);
+        let mut lister = h.fixture.connect().expect("a client");
+        lister.bind_toplevel_list().expect("the list");
+        settle(&mut h.fixture, &mut [app, &mut lister]);
+        let capture = lister.capture_foreign_toplevel(0).expect("a session");
+        let cursor = lister
+            .capture_foreign_toplevel_cursor(0)
+            .expect("a session");
+        h.fixture.pointer_at(10.0, 10.0);
+        settle(&mut h.fixture, &mut [app, &mut lister]);
+        lister.capture_frame(cursor, 24, 24).expect("a frame");
+        let mut own = Self {
+            lister,
+            capture,
+            cursor,
+            frame: None,
+            drawer: FakeCaptureDrawer::new(),
+        };
+        own.asks(h, app);
+        own
+    }
+
+    /// Asks for the window's next frame.
+    fn asks(&mut self, h: &mut Hiding, app: &mut TestClient) {
+        if let Some(frame) = self.frame.take() {
+            self.lister.destroy_capture_frame(frame);
+        }
+        let frame = self.lister.capture_frame(self.capture, 64, 48);
+        self.frame = Some(frame.expect("a frame"));
+        self.settle(h, app);
+    }
+
+    /// What the frames asked for are drawn of.
+    fn drawn(&mut self, h: &mut Hiding, app: &mut TestClient) -> Vec<&'static str> {
+        let drawn = draw_offscreens(&mut h.fixture, &mut self.drawer, true);
+        self.drawer.complete();
+        self.settle(h, app);
+        drawn.into_iter().map(|(_, _, content)| content).collect()
+    }
+
+    fn settle(&mut self, h: &mut Hiding, app: &mut TestClient) {
+        settle(&mut h.fixture, &mut [app, &mut self.lister]);
+    }
+
+    /// Whether it is told that the cursor is over the window.
+    fn told(&self) -> bool {
+        let told = self.lister.cursor_capture_told(self.cursor);
+        told.expect("told").on
+    }
+}
+
 /// The capture of a hidden window alone is black and told no cursor, and goes on with the
 /// window once no rule matches it.
 #[test]
 fn a_hidden_windows_own_capture_is_black() {
     let mut h = Hiding::new(HIDE_SECRET);
-    fake_cursor(&mut h.fixture, 24);
-    let mut drawer = FakeCaptureDrawer::new();
     let mut app = h.fixture.connect().expect("a client");
     h.window(&mut app, SECRET);
-    let mut lister = h.fixture.connect().expect("a client");
-    lister.bind_toplevel_list().expect("the list");
-    settle(&mut h.fixture, &mut [&mut app, &mut lister]);
-    let capture = lister.capture_foreign_toplevel(0).expect("a session");
-    let cursor = lister
-        .capture_foreign_toplevel_cursor(0)
-        .expect("a session");
-    h.fixture.pointer_at(10.0, 10.0);
-    settle(&mut h.fixture, &mut [&mut app, &mut lister]);
-    let frame = lister.capture_frame(capture, 64, 48).expect("a frame");
-    lister.capture_frame(cursor, 24, 24).expect("a frame");
-    settle(&mut h.fixture, &mut [&mut app, &mut lister]);
-    let content = |drawn: Vec<(_, _, &'static str)>| -> Vec<&str> {
-        drawn.into_iter().map(|(_, _, content)| content).collect()
-    };
-    let drawn = draw_offscreens(&mut h.fixture, &mut drawer, true);
-    assert_eq!(content(drawn), ["withheld"]);
-    drawer.complete();
-    settle(&mut h.fixture, &mut [&mut app, &mut lister]);
-    assert!(!lister.cursor_capture_told(cursor).expect("told").on);
+    let mut own = OwnCapture::new(&mut h, &mut app);
+    assert_eq!(own.drawn(&mut h, &mut app), ["withheld"]);
+    assert!(!own.told());
 
-    lister.destroy_capture_frame(frame);
-    lister.capture_frame(capture, 64, 48).expect("a frame");
-    settle(&mut h.fixture, &mut [&mut app, &mut lister]);
+    own.asks(&mut h, &mut app);
     h.reload("");
-    settle(&mut h.fixture, &mut [&mut app, &mut lister]);
-    let drawn = draw_offscreens(&mut h.fixture, &mut drawer, true);
-    assert_eq!(content(drawn), ["window", "cursor image"]);
-    assert!(lister.cursor_capture_told(cursor).expect("told").on);
+    own.settle(&mut h, &mut app);
+    assert!(!own.told(), "its last frame is black");
+    assert_eq!(own.drawn(&mut h, &mut app), ["window", "cursor image"]);
+    assert!(own.told());
+}
+
+/// A window in no decoration of kokeWM's, whose title no rule names any more.
+#[test]
+fn the_cursor_comes_back_to_a_windows_own_capture_with_its_picture() {
+    let mut h = Hiding::new(HIDE_BANK);
+    let mut app = h.fixture.connect().expect("a client");
+    let toplevel = h.bank(&mut app);
+    let mut own = OwnCapture::new(&mut h, &mut app);
+    assert_eq!(own.drawn(&mut h, &mut app), ["withheld"]);
+    assert!(!own.told());
+
+    own.asks(&mut h, &mut app);
+    h.says(&mut app, toplevel, "News");
+    h.draws(&mut app, toplevel);
+    assert!(!h.hides());
+    own.settle(&mut h, &mut app);
+    assert!(!own.told(), "its last frame is black");
+    assert_eq!(own.drawn(&mut h, &mut app), ["window", "cursor image"]);
+    assert!(own.told());
 }
 
 /// The thumbnail of `key` for a window that rests at `rest`.

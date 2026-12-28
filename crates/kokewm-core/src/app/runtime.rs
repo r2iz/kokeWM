@@ -77,7 +77,6 @@ use super::windows::crossfade::sample_crossfade_layers;
 use super::xwayland::{self, X11Sockets, XSocketPlace};
 use super::{InsertClientError, State};
 use crate::app::effects::OutputGlasses;
-use crate::capture::Audience;
 use crate::config::{ModContext, PolicyConfig, PolicySource};
 use crate::elements::scene::SceneSnapshot;
 use crate::input::OutputId;
@@ -1121,29 +1120,25 @@ impl Runtime {
             .follow_frame_shares(&self.state.frame_shares());
         self.layers.sweep();
         self.follow_dropped_draws();
-        let jobs = self.state.offscreen_captures();
+        // The pieces the shares of windows' frames are dressed in, made once a loop for each
+        // window and scale (judgment-log 144.3).
+        let mut shares = SharePieces::default();
+        let vk = &self.vk;
+        let jobs = self.state.offscreen_captures(&mut |state, window, scale| {
+            state.share_hides_texts(&mut shares, window, scale, vk)
+        });
         let shots = self.state.window_shot_jobs();
         if jobs.is_empty() && shots.is_empty() {
             return self.take_offscreen_inputs();
         }
         let mut holds = Vec::with_capacity(jobs.len());
         let mut skipped = false;
-        // The pieces the shares of windows' frames are dressed in, made once a loop for each
-        // window and scale (judgment-log 144.3).
-        let mut shares = SharePieces::default();
         for job in jobs {
             self.follow_dropped_draws();
             let dressing = job.frame.map(|frame| {
                 self.state
                     .share_dressing(&mut shares, frame.window, job.scale, &self.vk)
             });
-            // A former title in it may still match a rule (ADR-045).
-            let (job, dressing) = match dressing {
-                Some(Ok(made)) if self.state.texts_hidden_from(made.pieces(), Audience::Share) => {
-                    (job.withheld(), None)
-                }
-                dressing => (job, dressing),
-            };
             let fallback_radii = match (&dressing, &job.frame) {
                 (Some(Ok(pieces)), _) => pieces.client_radii(),
                 (Some(Err(_)), Some(frame)) => {

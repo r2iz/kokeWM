@@ -545,7 +545,7 @@ fn draw_offscreens(
     drawer: &mut FakeCaptureDrawer,
     changed: bool,
 ) -> Vec<(Size<i32, Framebuffer>, Scale120, &'static str)> {
-    let jobs = fixture.state_mut().offscreen_captures();
+    let jobs = fixture.state_mut().offscreen_captures(&mut |_, _, _| false);
     jobs.into_iter()
         .map(|job| {
             if changed {
@@ -896,7 +896,7 @@ fn a_decorated_windows_cast_offers_its_frame() {
     };
     placed(&mut fixture, &stream, reply, format, 4);
 
-    let jobs = fixture.state_mut().offscreen_captures();
+    let jobs = fixture.state_mut().offscreen_captures(&mut |_, _, _| false);
     let windows: Vec<_> = jobs.iter().filter(|job| job.frame.is_some()).collect();
     let [job] = &windows[..] else {
         panic!("one window's job: {jobs:?}");
@@ -989,7 +989,7 @@ fn a_window_cast_under_none_offers_the_geometry() {
         ..FORMAT
     };
     placed(&mut fixture, &stream, reply, format, 4);
-    let jobs = fixture.state_mut().offscreen_captures();
+    let jobs = fixture.state_mut().offscreen_captures(&mut |_, _, _| false);
     assert_eq!(jobs.len(), 1, "{jobs:?}");
     assert_eq!(jobs[0].size, Size::new(96, 72).unwrap());
     assert_eq!(jobs[0].frame, None);

@@ -191,7 +191,7 @@ fn a_window_frame_asked_for_before_the_lock_is_not_delivered_after_it() {
     let mut locker = Locker::connect(&mut fixture);
     let mut share = Shared::new(&mut fixture);
     let frame = share.ask(&mut fixture);
-    let asked = fixture.state_mut().offscreen_captures();
+    let asked = fixture.state_mut().offscreen_captures(&mut |_, _, _| false);
     assert_eq!(asked.len(), 1);
 
     locker.lock(&mut fixture);

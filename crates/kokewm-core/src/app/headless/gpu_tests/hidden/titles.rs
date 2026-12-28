@@ -16,7 +16,7 @@ use crate::app::overview::Phase;
 use crate::app::overview::open::Opening;
 use crate::app::ui::paint::testing::decoration_for;
 use crate::input::InputEvent;
-use crate::testkit::client::{CaptureFrameState, ClientSubsurface, DecorationMode};
+use crate::testkit::client::{CaptureFrameState, ClientSubsurface, CursorEvent, DecorationMode};
 
 /// A title [`HIDE_BANK`] hides, and two it does not. The raster of a title drawn once is kept a
 /// while, and up at once: what is to wait for one takes a title no bar showed.
@@ -446,6 +446,78 @@ fn a_windows_own_share_goes_by_the_title_its_bar_shows() {
     assert!(shown != bank, "its own title is up");
     settle(&mut s, &mut client);
     assert!(shown == frame(&mut s, &mut client), "and stays");
+    drop(client);
+    s.end();
+    env.finish();
+}
+
+/// The pointer is over the window as its own share is black for its bar's former title: the share
+/// is told of no cursor on it, until it shows the window.
+#[test]
+fn a_windows_own_share_is_told_no_cursor_while_it_is_black() {
+    let env = GpuTestEnv::new("a_windows_own_share_is_told_no_cursor_while_it_is_black");
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut s = Session::start(&env, &[]);
+    let mut client = s.connect();
+    let window = Titled::map(&mut s, &mut client, BANK);
+    let capture = capture_first_toplevel(&mut s, &mut client);
+    let cursor = client
+        .capture_foreign_toplevel_cursor(0)
+        .expect("a session");
+    let mut moves = 0;
+    let mut move_in = |s: &mut Session, client: &mut TestClient| {
+        moves += 1;
+        let to = InputEvent::PointerMotionAbsolute {
+            output: first_output(s),
+            at: Point::new(
+                f64::from(FRAME_AT.0 + 50 + moves),
+                f64::from(FRAME_AT.1 + 50),
+            ),
+            time_us: 1000 * u64::from(moves.unsigned_abs()),
+        };
+        input(s, to);
+        settle(s, client);
+    };
+    let opaque = |s: &mut Session, client: &mut TestClient| {
+        let begun = capture_first_toplevel(s, client);
+        let pixels = frame_sized(s, client, begun, FRAME).0;
+        client.destroy_capture(begun);
+        settle(s, client);
+        white_and_clear(&pixels).0
+    };
+    let on = |client: &TestClient| client.cursor_capture_told(cursor).expect("told").on;
+    // Its texts are asked for by the first frame that is dressed in them.
+    frame_sized(&mut s, &mut client, capture, FRAME);
+    settle(&mut s, &mut client);
+    assert!(opaque(&mut s, &mut client) > 10_000, "the setup");
+    move_in(&mut s, &mut client);
+    assert!(on(&client), "over the window");
+
+    configure(&mut s, &dir, HIDE_BANK);
+    settle(&mut s, &mut client);
+    assert_eq!(opaque(&mut s, &mut client), 0, "called what the rule names");
+    assert!(!on(&client), "called what the rule names");
+    hold_texts(&mut s, true);
+    let told = |client: &TestClient| {
+        let told = client.cursor_capture_told(cursor).expect("told");
+        told.events.clone()
+    };
+    let before = told(&client).len();
+    window.becomes(&mut s, &mut client, NEWS);
+    for _ in 0..3 {
+        move_in(&mut s, &mut client);
+        assert!(!on(&client), "its bar shows the former title");
+    }
+    assert_eq!(opaque(&mut s, &mut client), 0, "black still");
+    assert!(!on(&client), "black still");
+    let events = &told(&client)[before..];
+    assert!(!events.contains(&CursorEvent::Enter), "{events:?}");
+
+    hold_texts(&mut s, false);
+    settle(&mut s, &mut client);
+    assert!(opaque(&mut s, &mut client) > 10_000, "its own title is up");
+    settle(&mut s, &mut client);
+    assert!(on(&client), "its own title is up");
     drop(client);
     s.end();
     env.finish();

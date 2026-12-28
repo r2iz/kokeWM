@@ -380,7 +380,7 @@ fn an_offscreen_pass_looks_at_each_sink_once() {
     assert_eq!(fixture.state_mut().capture_sessions().len(), 100);
 
     fixture.state().take_capture_sink_visits();
-    let jobs = fixture.state_mut().offscreen_captures();
+    let jobs = fixture.state_mut().offscreen_captures(&mut |_, _, _| false);
 
     assert!(jobs.is_empty(), "no session asked for a frame");
     assert_eq!(fixture.state().take_capture_sink_visits(), 100);
@@ -1134,7 +1134,7 @@ fn draw_offscreens(
     drawer: &mut FakeCaptureDrawer,
     changed: bool,
 ) -> Vec<(Size<i32, Framebuffer>, Scale120, &'static str)> {
-    let jobs = fixture.state_mut().offscreen_captures();
+    let jobs = fixture.state_mut().offscreen_captures(&mut |_, _, _| false);
     jobs.into_iter()
         .map(|job| {
             if changed {
@@ -1849,7 +1849,7 @@ fn a_frame_after_one_the_renderer_refused_is_drawn_at_once() {
     config.capture.window_decoration = WindowDecorationCapture::Frame;
     fixture.state_mut().use_config(config);
     settle(&mut fixture, &mut [&mut app, &mut lister]);
-    let jobs = fixture.state_mut().offscreen_captures();
+    let jobs = fixture.state_mut().offscreen_captures(&mut |_, _, _| false);
     let [job] = &jobs[..] else {
         panic!("the waiting frame's job: {jobs:?}");
     };
@@ -1898,7 +1898,7 @@ fn a_frame_refused_at_the_sources_size_leaves_the_next_waiting_for_a_change() {
     let second = lister.capture_frame(capture, 64, 48).unwrap();
     app.rewrite(toplevel, [0, 0, 8, 8]).unwrap();
     settle(&mut fixture, &mut [&mut app, &mut lister]);
-    let jobs = fixture.state_mut().offscreen_captures();
+    let jobs = fixture.state_mut().offscreen_captures(&mut |_, _, _| false);
     let [job] = &jobs[..] else {
         panic!("the changed window's job: {jobs:?}");
     };
@@ -1938,7 +1938,7 @@ fn a_frame_sessions_job_asks_for_the_frame() {
     lister.capture_frame(capture, 106, 119).unwrap();
     settle(&mut fixture, &mut [&mut app, &mut lister]);
     let window = only_window(&fixture);
-    let jobs = fixture.state_mut().offscreen_captures();
+    let jobs = fixture.state_mut().offscreen_captures(&mut |_, _, _| false);
     let [job] = &jobs[..] else {
         panic!("one job: {jobs:?}");
     };
@@ -1962,7 +1962,7 @@ fn a_client_side_windows_job_asks_for_no_frame() {
     settle(&mut fixture, &mut [&mut app, &mut lister]);
     lister.capture_frame(capture, 96, 72).unwrap();
     settle(&mut fixture, &mut [&mut app, &mut lister]);
-    let jobs = fixture.state_mut().offscreen_captures();
+    let jobs = fixture.state_mut().offscreen_captures(&mut |_, _, _| false);
     let [job] = &jobs[..] else {
         panic!("one job: {jobs:?}");
     };

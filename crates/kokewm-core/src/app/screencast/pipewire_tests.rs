@@ -251,7 +251,7 @@ fn cast_to_a_reader(
         drawer.frame(EncodeDamage::Full);
         let captures = fixture.state_mut().scene_for(id).captures;
         drawer.draw(captures);
-        for job in fixture.state_mut().offscreen_captures() {
+        for job in fixture.state_mut().offscreen_captures(&mut |_, _, _| false) {
             images.paint_blank(job.size);
             images.draw(job.captures);
         }
