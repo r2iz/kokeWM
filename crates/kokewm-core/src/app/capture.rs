@@ -693,7 +693,7 @@ impl State {
         key: SourceKey,
         scale: Option<Scale120>,
     ) -> Option<SmithayPoint<i32, BufferCoords>> {
-        if self.cursor_withheld(key, scale) {
+        if self.cursor_withheld(key) {
             return None;
         }
         self.cursor_on(key, scale)
@@ -1274,7 +1274,7 @@ impl State {
         self.capture.sessions = sessions;
         let mut sessions = std::mem::take(&mut self.capture.cursor_sessions);
         for held in &mut sessions {
-            if self.cursor_withheld(held.key, held.scale) {
+            if self.cursor_withheld(held.key) {
                 continue;
             }
             let Some(scale) = self.session_scale(held.key, held.scale) else {

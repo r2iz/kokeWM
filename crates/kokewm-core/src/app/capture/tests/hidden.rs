@@ -50,8 +50,12 @@ struct Hiding {
 
 impl Hiding {
     fn new(rules: &str) -> Self {
+        Self::on(Fixture::new().expect("a fixture"), rules)
+    }
+
+    fn on(fixture: Fixture, rules: &str) -> Self {
         let mut hiding = Self {
-            fixture: Fixture::new().expect("a fixture"),
+            fixture,
             dir: tempfile::tempdir().expect("a directory"),
         };
         hiding.write(rules);
@@ -695,17 +699,30 @@ struct OwnCapture {
 impl OwnCapture {
     /// With the cursor over the window, a frame of each asked for.
     fn new(h: &mut Hiding, app: &mut TestClient) -> Self {
+        Self::moved(h, app, 24, |_| ())
+    }
+
+    /// The same with a window that `moves` between the beginnings of the two sessions, its cursor
+    /// then of `px` pixels.
+    fn moved(
+        h: &mut Hiding,
+        app: &mut TestClient,
+        px: i32,
+        moves: impl FnOnce(&mut Hiding),
+    ) -> Self {
         fake_cursor(&mut h.fixture, 24);
         let mut lister = h.fixture.connect().expect("a client");
         lister.bind_toplevel_list().expect("the list");
         settle(&mut h.fixture, &mut [app, &mut lister]);
         let capture = lister.capture_foreign_toplevel(0).expect("a session");
+        settle(&mut h.fixture, &mut [app, &mut lister]);
+        moves(h);
         let cursor = lister
             .capture_foreign_toplevel_cursor(0)
             .expect("a session");
         h.fixture.pointer_at(10.0, 10.0);
         settle(&mut h.fixture, &mut [app, &mut lister]);
-        lister.capture_frame(cursor, 24, 24).expect("a frame");
+        lister.capture_frame(cursor, px, px).expect("a frame");
         let mut own = Self {
             lister,
             capture,
@@ -801,6 +818,36 @@ fn the_cursor_comes_back_to_a_windows_own_capture_with_its_picture() {
     own.come(&mut h, &mut app);
     assert!(own.told());
     assert_eq!(own.drawn(&mut h, &mut app), ["cursor image"]);
+}
+
+/// The window went to an output of another scale between the two sessions, which keep theirs: the
+/// cursor is of the picture all the same.
+#[test]
+fn the_cursor_at_another_scale_comes_back_with_the_picture_too() {
+    let two = Fixture::two_outputs().expect("a fixture");
+    let mut h = Hiding::on(two, HIDE_BANK);
+    let mut app = h.fixture.connect().expect("a client");
+    let toplevel = h.bank(&mut app);
+    let window = only_window(&h.fixture);
+    let place = |h: &mut Hiding, x: f64| {
+        let size = Size::new(64.0, 48.0).expect("a size");
+        let place = WmOp::Place(window, Rect::new(Point::new(x, 0.0), size).expect("a rect"));
+        h.fixture.state_mut().apply_effect(Effect::Wm(place));
+    };
+    place(&mut h, 1300.0);
+    let mut own = OwnCapture::moved(&mut h, &mut app, 36, |h| place(h, 0.0));
+    assert_eq!(own.drawn(&mut h, &mut app), ["withheld"]);
+    assert!(!own.told());
+
+    own.asks(&mut h, &mut app);
+    h.says(&mut app, toplevel, "News");
+    h.draws(&mut app, toplevel);
+    own.settle(&mut h, &mut app);
+    assert!(!own.told(), "its last frame is black");
+    assert_eq!(own.draws(&mut h, &mut app), ["window"]);
+    assert!(!own.told(), "its next one is on its way");
+    own.come(&mut h, &mut app);
+    assert!(own.told());
 }
 
 /// A frame that shows the window again and never comes gives no cursor back: one that failed to

@@ -70,8 +70,9 @@ impl BlackShares {
         self.since.is_empty()
     }
 
-    fn contains(&self, share: &Share) -> bool {
-        self.since.contains_key(share)
+    /// Whether one of `window` is, at any scale.
+    fn any_of(&self, window: WindowId) -> bool {
+        self.since.keys().any(|(black, _)| *black == window)
     }
 
     /// `shares` are black from now on.
@@ -175,21 +176,16 @@ impl State {
         self.capture.black_shares.turn(shares);
     }
 
-    /// Whether the captures of `source`, a window's at `scale` (its own if none), are kept from
-    /// its cursor: while they are black. They are told that it is elsewhere, and not drawn its
+    /// Whether the captures of `source`, a window, are kept from its cursor: while any share of the
+    /// window is black, at whatever scale (a capture of the cursor may have begun at another than
+    /// that of the picture it goes with). They are told that it is elsewhere, and not drawn its
     /// image.
-    pub(in crate::app) fn cursor_withheld(
-        &self,
-        source: SourceKey,
-        scale: Option<Scale120>,
-    ) -> bool {
+    pub(in crate::app) fn cursor_withheld(&self, source: SourceKey) -> bool {
         let SourceKey::Toplevel(id) = source else {
             return false;
         };
         (self.toplevel_list.window(id)).is_none_or(|window| {
-            let share = (self.session_scale(source, scale)).map(|scale| (window, scale));
-            self.window_withheld(window)
-                || share.is_some_and(|share| self.capture.black_shares.contains(&share))
+            self.window_withheld(window) || self.capture.black_shares.any_of(window)
         })
     }
 
