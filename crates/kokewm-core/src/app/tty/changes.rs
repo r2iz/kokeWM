@@ -303,22 +303,17 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             self.last_lit
                 .lit(self.configured.heads(), &configured.shown);
         }
-        if let Err(ConfigureOutputsError::Modes(ControlError::Configure(refused))) = &configured {
-            match refused {
-                ConfigureError::RollbackFailed { off, .. } => {
-                    for &head in off {
-                        if let Some(mut output) = self.shown.get(head).copied() {
-                            output.enabled = false;
-                            self.shown.set(head, output);
-                        }
-                    }
-                    self.show_heads_as_driven();
+        if let Err(error) = &configured {
+            let configure = match error {
+                ConfigureOutputsError::Modes(ControlError::Configure(error)) => Some(error),
+                _ => None,
+            };
+            if let Some(ConfigureError::RollbackFailed { off, .. }) = configure {
+                for &head in off {
+                    self.shown.disable(head);
                 }
-                ConfigureError::Refused { .. } | ConfigureError::NotYet { .. } => {
-                    self.show_heads_as_driven();
-                }
-                _ => {}
             }
+            self.show_heads_as_driven();
         }
         configured
     }
@@ -331,16 +326,17 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         }
     }
 
-    /// Shows each driven head's power and color as it is driven, after a configuration's
-    /// rollback drove heads again in the modes they had: a head made anew is on (a modeset
-    /// makes a head on), and shows SDR where KMS refused the color the app wanted of it then
-    /// (its start color fell back). Its mode, position, scale and transform are those shown,
-    /// which the rollback read.
+    /// Shows each head that is driven as enabled, and its power and color as it is driven, after a
+    /// configuration that failed. Its rollback may have driven heads again in the modes they had: a
+    /// head made anew is on (a modeset makes a head on), and shows SDR where KMS refused the color
+    /// the app wanted of it then (its start color fell back). Its mode, position, scale and
+    /// transform are those shown, which the rollback read.
     fn show_heads_as_driven(&mut self) {
         for (head, h) in self.heads.iter() {
             let Some(mut output) = self.shown.get(head).copied() else {
                 continue;
             };
+            output.enabled = true;
             output.power = match h.power {
                 HeadPower::On => Power::On,
                 HeadPower::TurningOff | HeadPower::Off => Power::Off,

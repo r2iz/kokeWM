@@ -639,7 +639,7 @@ impl FakeDesk {
     fn settle(&mut self) {
         for _ in 0..=3 * self.monitors.len() {
             let mut light = std::mem::take(&mut self.light);
-            let is_user_there = light.follow(self, self.lid, self.now);
+            let is_user_there = light.follow(self, self.lid);
             self.light = light;
             if is_user_there {
                 self.resting = Resting::default();
@@ -687,6 +687,10 @@ fn off(output: DesiredOutput) -> DesiredOutput {
 }
 
 impl Desk for FakeDesk {
+    fn now(&self) -> MonoTime {
+        self.now
+    }
+
     fn heads(&self) -> &[Head] {
         &self.connected
     }
@@ -733,7 +737,23 @@ impl Desk for FakeDesk {
     }
 
     fn want_alone(&mut self, wishes: OutputWishes, lit: HeadId) {
-        let _ = self.want(wishes, &[lit]);
+        let was = self.shown.enabled(lit).copied();
+        let is_lit = |monitor: &&Monitor| monitor.head.id == lit;
+        let monitor = self.monitors.iter().find(is_lit).expect("it is there");
+        let is_plugged = monitor.plugged;
+        let was = was.filter(|_| self.wishes.is_refused(&monitor.head.identity));
+        if was.is_some() {
+            self.shown.disable(lit);
+        }
+        if self.want(wishes, &[lit]).is_err()
+            && let Some(was) = was
+        {
+            if is_plugged {
+                self.shown.set(lit, was);
+            } else {
+                self.lost.insert(lit);
+            }
+        }
     }
 
     fn ask_on(&mut self, asks: &[(HeadIdentity, PowerAsk)]) {

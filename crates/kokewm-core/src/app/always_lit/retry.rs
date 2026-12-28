@@ -23,8 +23,9 @@ pub(crate) struct Retry {
     /// They are to be asked again once they may be.
     pub(super) is_owed: bool,
     pub(super) refused_at: Option<MonoTime>,
-    /// The last resorts KMS refused, since something changed or the user was active.
-    pub(super) tried: Vec<Resort>,
+    /// What was tried since something changed or the user was active: the last resorts KMS
+    /// refused, and none of them for the heads as they are wanted, waited for in vain.
+    pub(super) tried: Vec<Option<Resort>>,
 }
 
 impl Default for Retry {
@@ -54,6 +55,23 @@ impl Retry {
     /// KMS refused a head at `now`, or to light it.
     pub(crate) fn refused(&mut self, now: MonoTime) {
         self.refused_at = Some(now);
+    }
+
+    /// What kept heads off for now is over (`app::tty::fd_retry`). The light was left to that.
+    pub(crate) fn waited(&mut self) {
+        self.is_owed = true;
+    }
+
+    /// It was not over by `now`, long after: the light is to come from elsewhere.
+    pub(crate) fn waited_in_vain(&mut self, now: MonoTime) {
+        self.refused(now);
+        self.is_owed = true;
+        self.tried.push(None);
+    }
+
+    /// Whether heads may be waited for: not again, once they were in vain.
+    pub(crate) fn may_wait(&self) -> bool {
+        !self.tried.contains(&None)
     }
 
     /// As much time passes as they are left alone.

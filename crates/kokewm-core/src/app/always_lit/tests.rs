@@ -106,6 +106,10 @@ impl Asked {
                 self.maybe_off.extend(panel);
             }
             Event::Client(nth, Power::Off) => {
+                // Asked anew, each that is off with all others is put off by itself.
+                if self.all_off == AllOff::AtOnce {
+                    self.off.extend(&driven);
+                }
                 self.off.insert(nth);
                 let has_an_output = |other: &&usize| before.has_an_output(**other);
                 let mut others = driven.iter().filter(has_an_output);
@@ -412,7 +416,8 @@ impl Asked {
         }
         let can_light = |nth: usize| {
             let monitor = &desk.monitors[nth];
-            let takes = monitor.takes != Takes::Nothing && !monitor.stays_off;
+            // One it does not power on is made anew.
+            let takes = monitor.takes != Takes::Nothing;
             let there = monitor.plugged && monitor.enabled && desk.knows(nth);
             let may = !self.stays_off(nth, desk) && !self.maybe_off.contains(&nth);
             takes && there && !self.mended.contains(&nth) && may && !follows_another(desk, nth)
