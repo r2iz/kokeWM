@@ -83,6 +83,27 @@ pub(super) fn send(fixture: &mut Fixture, id: WindowId) {
     state.send_window(id, None, Some(&name)).expect("sent");
 }
 
+/// The policy declares the workspaces `own` of the monitor and `shared` of the next virtual output.
+pub(super) fn declare_workspaces(fixture: &mut Fixture, own: [GroupId; 2], shared: GroupId) {
+    let of = |id: GroupId, connector: &str| GroupDecl {
+        id: contract::GroupId(id.0),
+        name: String::new(),
+        output: Some(HeadIdentity {
+            make: String::new(),
+            model: String::new(),
+            serial: String::new(),
+            connector: connector.into(),
+        }),
+        cell: None,
+    };
+    let own = own.map(|id| of(id, "fixture-1"));
+    let groups = own.into_iter().chain([of(shared, NAME)]).collect();
+    let declare = vec![Command::DeclareGroups(groups)];
+    fixture
+        .state_mut()
+        .apply_commands(declare, PROTOCOL_VERSION);
+}
+
 fn monitors(fixture: &Fixture) -> Vec<(OutputId, OutputFrame)> {
     let monitors = fixture.state().outputs.monitors();
     monitors.map(|(id, entry)| (id, entry.frame)).collect()
@@ -127,26 +148,8 @@ fn a_window_comes_back_into_the_workspace_that_shows() {
     let mut fixture = Fixture::new().expect("a fixture");
     let (_app, window) = window_at(&mut fixture, 100.0, 100.0);
     let monitor = fixture.output_id();
-    let own = |id: GroupId, connector: &str| GroupDecl {
-        id: contract::GroupId(id.0),
-        name: String::new(),
-        output: Some(HeadIdentity {
-            make: String::new(),
-            model: String::new(),
-            serial: String::new(),
-            connector: connector.into(),
-        }),
-        cell: None,
-    };
     let [first, second, virtual_one] = [1, 2, 9].map(GroupId);
-    let groups = vec![
-        own(first, "fixture-1"),
-        own(second, "fixture-1"),
-        own(virtual_one, NAME),
-    ];
-    fixture
-        .state_mut()
-        .apply_commands(vec![Command::DeclareGroups(groups)], PROTOCOL_VERSION);
+    declare_workspaces(&mut fixture, [first, second], virtual_one);
     let wm = |fixture: &mut Fixture, op| fixture.state_mut().apply_effect(Effect::Wm(op));
     wm(&mut fixture, WmOp::SetGroup(window, Some(first)));
     wm(&mut fixture, WmOp::ShowGroup(monitor, Some(first)));

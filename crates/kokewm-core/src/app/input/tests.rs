@@ -2622,6 +2622,45 @@ fn a_programs_button_takes_nothing_along_with_the_users_mouse() {
     }
 }
 
+/// Where a share that ended had the user's pointer is no side of its own: the mouse goes on from
+/// the monitors, and answers what an agent asks for, whatever a program holds down meanwhile.
+#[test]
+fn a_programs_button_does_not_keep_the_mouse_on_a_share_that_ended() {
+    use crate::app::agent::{Decision, Scope};
+    use wayland_client::protocol::wl_pointer::ButtonState::Pressed;
+    let mut f = Fixture::new().unwrap();
+    let mut app = f.connect().unwrap();
+    f.map_toplevel(&mut app).unwrap();
+    let id = f.state().windows().focus().unwrap();
+    let mut remote = f.connect().unwrap();
+    let p = remote.virtual_pointer(None).unwrap();
+    let mode = virtual_outputs::mode(1280, 720, 60).unwrap();
+    let share = f.state_mut().want_virtual_output(mode).unwrap();
+    let made = *f.follow_virtual_outputs().last().unwrap();
+    f.inject(InputEvent::PointerMotionAbsolute {
+        output: made,
+        at: Point::new(600., 400.),
+        time_us: 1,
+    });
+    let there = Point::new(900., 700.);
+    f.state_mut().warp_cursor(there);
+    f.state_mut().drop_virtual_output(share);
+    f.follow_virtual_outputs();
+    assert_eq!(f.state().pointer_location(), there);
+    agent_request(&mut f, Scope::Window(id));
+    p.button(0, BTN_RIGHT, Pressed);
+    f.roundtrip(&mut remote).unwrap();
+
+    f.pointer_by(1., 0.);
+    assert!(f.state().physical_pointer_here());
+    let (deny, at) = (control_at(&f, Decision::Deny), f.state().pointer_location());
+    f.pointer_by(deny.x() - at.x(), deny.y() - at.y());
+    assert_eq!(f.state().pointer_location(), deny);
+    f.button(BTN_LEFT, true);
+    f.button(BTN_LEFT, false);
+    assert!(f.state().agent_panel().pending.is_none(), "answered");
+}
+
 #[test]
 fn native_input_bypasses_interception_without_controls() {
     let (mut f, mut client, _, _) = two_windows();

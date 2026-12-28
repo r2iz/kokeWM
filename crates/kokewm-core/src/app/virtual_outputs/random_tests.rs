@@ -11,11 +11,16 @@
 //! as the outputs change), whether one the policy placed meanwhile is back in the hand, and
 //! whether a new size or a change of the outputs put one off its virtual output. It takes a side
 //! to the pointer's or to the monitors, and lets no window onto a virtual output that the user
-//! has no hold of.
+//! has no hold of. Whether a dialog opens beside its window or on the monitors is read too: it may
+//! open on a virtual output only with a window that is there by the steps, the one that it is of,
+//! or the last it was of since it first showed, unless the user took it there itself since. So is on
+//! which output a window is that is sent with its dialogs, which go along from that one alone; and
+//! on which side one that does not show is while it waits to go to another.
 //!
 //! Some of what is left open (docs/design/open-items.md) is kept out of the steps: the user
 //! resizes by the right and lower edges only, to no less than [`SEEN`], and moves the pointer onto
-//! an output before letting go.
+//! an output before letting go; no monitor goes while a dialog that was placed there is yet to
+//! show; and the client hides no window that the user moved, which may be over an edge.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -135,12 +140,30 @@ fn at_least_seen(app: &mut TestClient, window: ClientToplevel) {
     taken.expect("a request");
 }
 
+type Toplevel = (ClientToplevel, WindowId);
+
+/// A dialog that was made and has not shown, or a window that its client hid.
+#[derive(Copy, Clone, Debug)]
+struct Opening {
+    window: Toplevel,
+    /// The client made its first commit, which has the policy place it.
+    placed: bool,
+    hid: bool,
+}
+
 struct Desktop {
     fixture: Fixture,
     app: TestClient,
-    windows: Vec<(ClientToplevel, WindowId)>,
+    windows: Vec<Toplevel>,
+    opening: Vec<Opening>,
+    /// The window that each dialog is one of, which may be yet to show itself.
+    parents: BTreeMap<WindowId, WindowId>,
+    /// The last window that each was a dialog of since it first showed, unless it was taken or sent
+    /// to another side since.
+    came_with: BTreeMap<WindowId, WindowId>,
+    minimized: BTreeSet<WindowId>,
     /// Tabs that were made and not shown yet.
-    unmapped: Vec<(ClientToplevel, WindowId)>,
+    unmapped: Vec<Toplevel>,
     monitors: Vec<OutputId>,
     shares: Vec<(VirtualId, OutputId)>,
     plugged: u32,
@@ -149,6 +172,8 @@ struct Desktop {
     drag: Option<ClientToplevelDrag>,
     /// What the user pressed on last, unless it was sent to the other side since.
     pressed: Option<WindowId>,
+    /// The windows that showed as the user pressed, and those sent to the other side since.
+    showed: BTreeSet<WindowId>,
     /// The virtual outputs that windows were last taken or sent to. Any other is on the monitors.
     on: BTreeMap<WindowId, OutputId>,
     /// The sides that a window was on before, where it may show until its client answers.
@@ -183,6 +208,10 @@ impl Desktop {
             fixture,
             app,
             windows: vec![(toplevel, first)],
+            opening: Vec::new(),
+            parents: BTreeMap::new(),
+            came_with: BTreeMap::new(),
+            minimized: BTreeSet::new(),
             unmapped: Vec::new(),
             monitors,
             shares: Vec::new(),
@@ -190,6 +219,7 @@ impl Desktop {
             held: None,
             drag: None,
             pressed: None,
+            showed: BTreeSet::new(),
             on: BTreeMap::new(),
             before: Vec::new(),
             pointer_on: MONITORS,
@@ -214,7 +244,7 @@ impl Desktop {
         self.fixture.settle(&mut [&mut self.app]).expect("settled");
     }
 
-    fn new_tab(&mut self) -> (ClientToplevel, WindowId) {
+    fn new_tab(&mut self) -> Toplevel {
         let ids = |fixture: &Fixture| -> BTreeSet<WindowId> {
             let windows = fixture.state().windows();
             windows.iter().map(|(id, _)| id).collect()
@@ -227,7 +257,7 @@ impl Desktop {
         (tab, new.expect("its window"))
     }
 
-    fn map(&mut self, tab: (ClientToplevel, WindowId)) {
+    fn map(&mut self, tab: Toplevel) {
         at_least_seen(&mut self.app, tab.0);
         self.app.commit(tab.0).expect("the first commit");
         self.settle();
@@ -252,7 +282,7 @@ impl Desktop {
         // One that took its own size in the user's hand stays in it.
         let in_hand = |grab: Grab| grab.id == id && !grab.own && !grab.waits;
         if self.carried().is_some_and(in_hand) {
-            self.pressed.take_if(|on| *on == id);
+            self.lets_go(id);
         } else if !stays {
             self.sent(id, MONITORS);
         }
@@ -295,6 +325,9 @@ impl Desktop {
             Some(on) => self.on.insert(id, on),
             None => self.on.remove(&id),
         };
+        if was != side {
+            self.came_with.remove(&id);
+        }
         if at_once {
             self.before.retain(|before| before.0 != id);
         } else if was != side {
@@ -306,8 +339,14 @@ impl Desktop {
     fn sent(&mut self, id: WindowId, side: Side) {
         if self.side(id) != side {
             self.goes(id, side, false);
-            self.pressed.take_if(|on| *on == id);
+            self.lets_go(id);
         }
+    }
+
+    /// The press from before does not take window `id` along.
+    fn lets_go(&mut self, id: WindowId) {
+        self.pressed.take_if(|on| *on == id);
+        self.showed.insert(id);
     }
 
     /// The user takes hold of window `id`, here.
@@ -414,7 +453,7 @@ impl Desktop {
     }
 
     /// The user presses on a window, if one shows; which.
-    fn press(&mut self, random: &mut Random) -> Option<(ClientToplevel, WindowId)> {
+    fn press(&mut self, random: &mut Random) -> Option<Toplevel> {
         let (_, id) = self.some_window(random);
         let rect = rect_of(&self.fixture, id);
         let at = Point::new(rect.left() + GRIP, rect.top() + GRIP);
@@ -430,6 +469,7 @@ impl Desktop {
         self.fixture.button(BTN_LEFT, true);
         self.settle();
         (self.pressed, self.last) = (Some(hit), Some(hit));
+        self.showed = self.windows.iter().map(|&(_, id)| id).collect();
         (self.windows.iter().copied()).find(|&(_, id)| id == hit)
     }
 
@@ -478,7 +518,7 @@ impl Desktop {
     }
 
     /// A window, more often than not that of the last step.
-    fn some_window(&mut self, random: &mut Random) -> (ClientToplevel, WindowId) {
+    fn some_window(&mut self, random: &mut Random) -> Toplevel {
         let last = self.last.filter(|_| random.below(2) == 0);
         let last = (self.windows.iter().copied()).find(|&(_, id)| Some(id) == last);
         let window = last.or_else(|| random.of(&self.windows)).expect("one");
@@ -523,7 +563,7 @@ impl Desktop {
                 self.share_went(gone);
             }
             // Under the pointer more often than not.
-            2 | 3 if !self.monitors.is_empty() => {
+            2 | 3 if !self.monitors.is_empty() && !self.opens_on_a_monitor() => {
                 let under = self.fixture.state().pointer_output();
                 let at = self.monitors.iter().position(|&id| Some(id) == under);
                 let at = at.unwrap_or_else(|| random.below(self.monitors.len()));
@@ -621,7 +661,10 @@ impl Desktop {
                 self.note(format!("answers: {answers}"));
                 if answers {
                     self.answer();
-                } else {
+                    self.settle();
+                }
+                // Those sent with one that its client hid wait for it, which answers nothing.
+                if !answers || self.opening.iter().any(|opening| opening.hid) {
                     let state = self.fixture.state_mut();
                     let later = state.clock.now().checked_add(Duration::from_secs(1));
                     state.apply_due_batches(later.expect("a time"));
@@ -630,6 +673,56 @@ impl Desktop {
                 self.answered();
             }
         }
+        self.stepped();
+    }
+
+    /// What a client does with its dialogs, and what becomes of their windows meanwhile.
+    fn dialog_step(&mut self, random: &mut Random) {
+        let what = random.below(19);
+        self.done.push(format!("d{what}:"));
+        match what {
+            0..=3 if self.windows.len() + self.opening.len() < 8 => self.new_dialog(random),
+            4 | 5 => {
+                if self.shares.is_empty() {
+                    let made = come(&mut self.fixture);
+                    self.shares.push(made);
+                }
+                let (_, on) = random.of(&self.shares).expect("one");
+                let (_, id) = self.some_window(random);
+                self.send(id, on, Some(on));
+            }
+            6 | 7 => {
+                if let Some(on) = random.of(&self.monitors) {
+                    let (_, id) = self.parent_in_wait(random);
+                    self.send(id, on, MONITORS);
+                }
+            }
+            8 => {
+                if let Some(opening) = random.of(&self.opening)
+                    && opening.placed
+                {
+                    self.ask(random, opening.window);
+                }
+            }
+            9..=12 => self.show(random),
+            13 => self.change_parent(random),
+            14 => self.close(random),
+            15 => self.minimize(random),
+            16 | 17 => self.hide(random),
+            _ => {
+                if let Some((of, gone)) = self.shares.pop() {
+                    self.note(format!("go {gone:?}, and another comes there"));
+                    go(&mut self.fixture, of);
+                    self.share_went(gone);
+                    let made = come(&mut self.fixture);
+                    self.shares.push(made);
+                }
+            }
+        }
+        self.stepped();
+    }
+
+    fn stepped(&mut self) {
         self.settle();
         self.let_go();
         // What the policy placed while the user has it in hand may come back to the hand.
@@ -713,16 +806,318 @@ impl Desktop {
         self.done.push(what);
     }
 
-    /// The user sends window `id` to output `on`, of `side`.
+    /// The user sends window `id` to output `on`, of `side`, with the dialogs and the windows they
+    /// are of that are on the same output.
     fn send(&mut self, id: WindowId, on: OutputId, side: Side) {
         self.note(format!("send {id:?} to {on:?}"));
+        let family = self.family(id);
         let state = self.fixture.state_mut();
         let name = state.outputs.get(on).expect("there").output.name();
         if state.send_window(id, None, Some(&name)).is_ok() {
-            self.sent(id, side);
-            // One that is on that very output keeps its place there.
-            self.put(id, Hand::Another);
+            for id in family {
+                self.sent(id, side);
+                // One that is on that very output keeps its place there.
+                self.put(id, Hand::Another);
+            }
         }
+    }
+
+    fn family(&self, id: WindowId) -> Vec<WindowId> {
+        let state = self.fixture.state();
+        let here = state.going_output(id);
+        let shown = self.windows.iter().map(|&(_, id)| id);
+        let there: BTreeSet<_> = shown.filter(|&w| state.going_output(w) == here).collect();
+        let parent = |w: &WindowId| self.parents.get(w).copied().filter(|p| there.contains(p));
+        let head = |w: WindowId| std::iter::successors(Some(w), parent).last();
+        let kin = |&w: &WindowId| w == id || head(w) == head(id);
+        there.iter().copied().filter(kin).collect()
+    }
+
+    /// The window that window `id` is a dialog of, or came to its side with.
+    fn company(&self, id: WindowId) -> Option<WindowId> {
+        let came_with = || self.came_with.get(&id);
+        self.parents.get(&id).or_else(came_with).copied()
+    }
+
+    fn is_hid(&self, id: WindowId) -> bool {
+        let hid = |opening: &Opening| opening.hid && opening.window.1 == id;
+        self.opening.iter().any(hid)
+    }
+
+    /// The side that window `id`, which does not show, may open on beside the monitors: that of the
+    /// window it is a dialog of, or came with; for one that its client hid and that came with none,
+    /// the one it was on. And whether it does open there: kokeWM placed any that is yet to show.
+    fn may_open_on(&self, id: WindowId) -> (Side, bool) {
+        let mut certain = self.is_hid(id);
+        if certain && self.company(id).is_none() {
+            return (self.side(id), true);
+        }
+        let mut of = id;
+        // Those that came with each other end nowhere.
+        for _ in 0..STEPS {
+            let Some(up) = self.company(of) else {
+                break;
+            };
+            let hid = self.is_hid(up);
+            // One that does not show takes none along.
+            if self.windows.iter().any(|(_, shown)| *shown == up) || hid && self.side(up).is_none()
+            {
+                return (self.side(up), certain);
+            }
+            certain &= hid;
+            of = up;
+        }
+        (MONITORS, certain)
+    }
+
+    /// A window that a dialog which does not show is one of, or came with, more often than not.
+    fn parent_in_wait(&mut self, random: &mut Random) -> Toplevel {
+        let of = |opening: &Opening| self.company(opening.window.1);
+        let awaited: BTreeSet<_> = self.opening.iter().filter_map(of).collect();
+        let awaited = |window: &&Toplevel| awaited.contains(&window.1);
+        let awaited: Vec<_> = self.windows.iter().filter(awaited).copied().collect();
+        let parent = random.of(&awaited).filter(|_| random.below(4) > 0);
+        parent.unwrap_or_else(|| self.some_window(random))
+    }
+
+    fn opens_on_a_monitor(&self) -> bool {
+        let windows = self.fixture.state().windows();
+        let placed =
+            |opening: &Opening| opening.placed && windows.desk(opening.window.1) == Desk::Monitors;
+        self.opening.iter().any(placed)
+    }
+
+    /// The client makes a dialog, of a window or of a dialog that is yet to show.
+    fn new_dialog(&mut self, random: &mut Random) {
+        let opening = random.of(&self.opening).map(|opening| opening.window);
+        let shared = |window: &&Toplevel| self.side(window.1).is_some();
+        let shared: Vec<_> = self.windows.iter().filter(shared).copied().collect();
+        let of = match random.below(4) {
+            0 => opening,
+            1 | 2 => random.of(&shared),
+            _ => None,
+        };
+        let of = of.unwrap_or_else(|| self.some_window(random));
+        let window = self.new_tab();
+        self.is_of(window, Some(of));
+        let placed = random.below(4) > 0;
+        if placed {
+            self.app.commit(window.0).expect("the first commit");
+            self.note("placed".into());
+        }
+        self.opening.push(Opening {
+            window,
+            placed,
+            hid: false,
+        });
+        self.last = Some(of.1);
+    }
+
+    /// The client asks for a size mode of a dialog that has not shown.
+    fn ask(&mut self, random: &mut Random, (toplevel, id): Toplevel) {
+        let what = random.below(4);
+        self.note(format!("{id:?} asks {what}"));
+        let asked = match what {
+            0 => self.app.set_maximized(toplevel),
+            1 => self.app.set_fullscreen(toplevel),
+            2 => self.app.unset_maximized(toplevel),
+            _ => self.app.unset_fullscreen(toplevel),
+        };
+        asked.expect("a request");
+    }
+
+    /// The client shows a dialog, or a window it hid, maybe before it read what it was asked for
+    /// last.
+    fn show(&mut self, random: &mut Random) {
+        let Some(opening) = random.of(&self.opening) else {
+            return;
+        };
+        let (toplevel, id) = opening.window;
+        at_least_seen(&mut self.app, toplevel);
+        if !opening.placed {
+            self.app.commit(toplevel).expect("the first commit");
+            self.settle();
+        }
+        if random.below(3) == 0 {
+            self.ask(random, opening.window);
+        }
+        self.note(format!("show {id:?}"));
+        let buffer = self.app.ack_configure_and_attach(toplevel);
+        buffer.expect("configured");
+        self.settle();
+        self.opened(id);
+        self.opening.retain(|other| other.window.1 != id);
+        self.windows.push(opening.window);
+        self.last = Some(id);
+    }
+
+    /// Window `id` opened, in no hand: beside the window it is a dialog of, or on the monitors, where
+    /// it stays if it was there.
+    fn opened(&mut self, id: WindowId) {
+        let beside = self.fixture.state().desk_bound_for(id) != Desk::Monitors;
+        let (side, certain) = self.may_open_on(id);
+        let was_there = self.side(id).is_some();
+        let side = side.filter(|_| beside || certain && was_there);
+        let came_with = self.came_with.get(&id).copied();
+        self.goes(id, side, false);
+        // The user did not take it to where that one is.
+        if let Some(of) = came_with.filter(|_| side.is_some()) {
+            self.came_with.insert(id, of);
+        }
+    }
+
+    /// The client makes a window a dialog of another one, or of none.
+    fn change_parent(&mut self, random: &mut Random) {
+        let mut all = self.windows.clone();
+        all.extend(self.opening.iter().map(|opening| opening.window));
+        all.extend(&self.unmapped);
+        let (dialog, of) = (
+            random.of(&all).expect("one"),
+            random.of(&all).filter(|_| random.below(3) > 0),
+        );
+        let of_it = |of: &Toplevel| {
+            let up = std::iter::successors(Some(of.1), |w| self.parents.get(w).copied());
+            { up }.any(|w| w == dialog.1)
+        };
+        // None is its own.
+        let of = of.filter(|of| !of_it(of));
+        self.is_of(dialog, of);
+    }
+
+    fn is_of(&mut self, dialog: Toplevel, of: Option<Toplevel>) {
+        self.note(format!("{:?} is of {:?}", dialog.1, of.map(|of| of.1)));
+        self.leaves_parent(dialog.1);
+        let set = match of {
+            Some(of) => {
+                self.parents.insert(dialog.1, of.1);
+                self.app.set_parent(dialog.0, of.0)
+            }
+            None => {
+                self.parents.remove(&dialog.1);
+                self.app.unset_parent(dialog.0)
+            }
+        };
+        set.expect("a parent");
+    }
+
+    /// The client closes a window that the user has no hold of, or a dialog that does not show.
+    fn close(&mut self, random: &mut Random) {
+        let opening = random.of(&self.opening).filter(|_| random.below(4) == 0);
+        let Some((toplevel, id)) =
+            (opening.map(|opening| opening.window)).or_else(|| self.let_go_of(random))
+        else {
+            return;
+        };
+        let up = self.company(id);
+        if opening.is_some() {
+            self.opening.retain(|other| other.window.1 != id);
+            // Those of one that does not show are of none.
+            self.parents.remove(&id);
+        }
+        self.note(format!("close {id:?}"));
+        self.app.destroy_toplevel(toplevel).expect("a request");
+        self.hands_up(id);
+        if let Some(up) = up {
+            let came = self.came_with.values_mut().filter(|of| **of == id);
+            came.for_each(|of| *of = up);
+        }
+        self.goes(id, MONITORS, true);
+        self.lets_go(id);
+        self.left.remove(&id);
+        self.minimized.remove(&id);
+    }
+
+    /// A window that the user has no hold of is minimized, or shows again.
+    fn minimize(&mut self, random: &mut Random) {
+        let (_, id) = self.some_window(random);
+        if self.is_held(id) {
+            return;
+        }
+        let minimized = !self.minimized.remove(&id);
+        if minimized {
+            self.minimized.insert(id);
+        }
+        self.note(format!("minimized {id:?}: {minimized}"));
+        let op = Effect::Wm(WmOp::SetMinimized(id, minimized));
+        self.fixture.state_mut().apply_batch(vec![op]);
+    }
+
+    fn is_held(&self, id: WindowId) -> bool {
+        self.resizes(id) || self.carried().is_some_and(|grab| grab.id == id)
+    }
+
+    /// The client hides a window, to open it again later, and may name it the parent of its dialogs
+    /// that are yet to show again.
+    fn hide(&mut self, random: &mut Random) {
+        let Some(window) = self.let_go_of(random) else {
+            return;
+        };
+        if self.left.contains_key(&window.1) {
+            self.windows.push(window);
+            return;
+        }
+        self.note(format!("hide {:?}", window.1));
+        self.app.unmap(window.0).expect("a request");
+        let waits = self.opening.iter().map(|opening| opening.window);
+        let of_it = |dialog: &Toplevel| self.parents.get(&dialog.1) == Some(&window.1);
+        let dialogs: Vec<_> = waits.filter(of_it).collect();
+        self.hands_up(window.1);
+        if random.below(2) == 0 {
+            for dialog in dialogs {
+                self.is_of(dialog, Some(window));
+            }
+        }
+        self.opening.push(Opening {
+            window,
+            placed: true,
+            hid: true,
+        });
+    }
+
+    /// Takes a window that shows, and that the user has no hold of, off the list; one is left. More
+    /// often than not one that came to a virtual output with another.
+    fn let_go_of(&mut self, random: &mut Random) -> Option<Toplevel> {
+        let came =
+            |window: &&Toplevel| self.side(window.1).is_some() && self.company(window.1).is_some();
+        let came: Vec<_> = self.windows.iter().filter(came).copied().collect();
+        let came = random.of(&came).filter(|_| random.below(3) > 0);
+        let window @ (_, id) = came.unwrap_or_else(|| self.parent_in_wait(random));
+        let held = self.is_held(id) || matches!(self.held, Some(Held::Drag(_)));
+        if held || self.windows.len() < 2 {
+            return None;
+        }
+        self.windows.retain(|other| other.1 != id);
+        Some(window)
+    }
+
+    /// Window `id` shows no more: its dialogs are those of the window that it was a dialog of.
+    fn hands_up(&mut self, id: WindowId) {
+        self.leaves_parent(id);
+        let up = self.parents.remove(&id);
+        for dialog in self.dialogs_of(id) {
+            self.leaves_parent(dialog);
+            match up {
+                Some(up) => self.parents.insert(dialog, up),
+                None => self.parents.remove(&dialog),
+            };
+        }
+    }
+
+    /// Window `id` is no dialog of its window from now on, or one of another: if it ever showed, it
+    /// came with that one.
+    fn leaves_parent(&mut self, id: WindowId) {
+        let made = self.opening.iter().filter(|opening| !opening.hid);
+        let mut made = made.map(|opening| &opening.window).chain(&self.unmapped);
+        if let Some(&of) = self.parents.get(&id)
+            && made.all(|other| other.1 != id)
+        {
+            self.came_with.insert(id, of);
+        }
+    }
+
+    fn dialogs_of(&self, id: WindowId) -> Vec<WindowId> {
+        let dialogs = self.parents.iter().filter(|(_, of)| **of == id);
+        dialogs.map(|(dialog, _)| *dialog).collect()
     }
 
     /// A monitor comes beside the others, or anywhere where there is none.
@@ -774,10 +1169,12 @@ impl Desktop {
         if let Some(tab) = self.unmapped.pop() {
             self.note(format!("show {:?}", tab.1));
             self.map(tab);
-            if self.stray.take() == Some(tab.1)
-                && self.fixture.state().windows().desk(tab.1) == Desk::Monitors
-            {
-                self.on.remove(&tab.1);
+            if self.stray.take() == Some(tab.1) {
+                let on = self.fixture.state().windows().desk(tab.1);
+                let beside = self.may_open_on(tab.1).0.map(Desk::Virtual);
+                if on == Desk::Monitors || Some(on) == beside {
+                    self.opened(tab.1);
+                }
             }
             self.take_along();
             return;
@@ -795,10 +1192,16 @@ impl Desktop {
         } else {
             self.some_window(random)
         };
+        if self.minimized.contains(&id) {
+            // It does not go along.
+            self.drag = Some(drag);
+            return;
+        }
         self.note(format!("attach {id:?}"));
         // The user takes a new tab out where the pointer is, and the window pressed on along.
-        // Any other goes only where it is already.
-        let may = new || self.pressed == Some(id) || self.side(id) == self.pointer_on;
+        // Any other that showed then goes only where it is already.
+        let opened = !self.showed.contains(&id);
+        let may = opened || self.pressed == Some(id) || self.side(id) == self.pointer_on;
         let along = may.then(|| match self.grab(id) {
             grab if new => Grab {
                 own: true,
@@ -852,6 +1255,11 @@ impl Desktop {
         // none shows there that is there.
         let dark = self.monitors.is_empty();
         (self.before).retain(|&(id, before)| {
+            let hid = self.opening.iter().any(|opening| opening.window.1 == id);
+            if hid || self.minimized.contains(&id) {
+                let on = self.fixture.state().windows().desk(id);
+                return on == before.map_or(Desk::Monitors, Desk::Virtual);
+            }
             dark && before == MONITORS || drawn.iter().any(|d| d.0 == id && d.2 == before)
         });
         for &(_, id) in &self.windows {
@@ -878,7 +1286,7 @@ impl Desktop {
         }
         for &(_, id) in &self.windows {
             // The user has it in hand: it is seen once it is let go.
-            if self.resizes(id) || self.carried().is_some_and(|grab| grab.id == id) {
+            if self.is_held(id) || self.minimized.contains(&id) {
                 continue;
             }
             let least = self.left.get(&id).map_or(SEEN, |left| left.seen);
@@ -900,14 +1308,18 @@ fn shows_on(rect: Rect<f64, GlobalLogical>, area: Rect<f64, GlobalLogical>, leas
     })
 }
 
-#[test]
-fn no_sequence_shows_what_was_not_shared_nor_loses_a_window() {
+/// Takes every step of the sequences, `dialogs` among them or not, and checks after each.
+fn no_sequence_fails(dialogs: bool) {
     let mut failed = Vec::new();
     for seed in 1..=SEQUENCES {
         let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let mut desktop = Desktop::new();
         for step in 0..STEPS {
-            desktop.step(&mut random);
+            if dialogs && random.below(3) > 0 {
+                desktop.dialog_step(&mut random);
+            } else {
+                desktop.step(&mut random);
+            }
             if let Err(why) = desktop.check() {
                 let done = desktop.done.join(" ");
                 failed.push(format!("seed {seed}, step {step}: {why}, after {done}"));
@@ -922,4 +1334,14 @@ fn no_sequence_shows_what_was_not_shared_nor_loses_a_window() {
         failed.len(),
         first.join("\n\n")
     );
+}
+
+#[test]
+fn no_sequence_shows_what_was_not_shared_nor_loses_a_window() {
+    no_sequence_fails(false);
+}
+
+#[test]
+fn no_sequence_shows_a_dialog_that_was_not_shared_nor_loses_one() {
+    no_sequence_fails(true);
 }

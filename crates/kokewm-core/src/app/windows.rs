@@ -415,20 +415,8 @@ impl State {
         let focus_on_map = record.focus_on_map;
         match (mapped, self.windows.is_mapped(id)) {
             (true, false) => {
-                let dragged = self.map_where_dragged(id);
-                if self.windows.position(id).is_none() {
-                    // The policy has not answered (or its answer was refused).
-                    let desk = self.parent_desk(id);
-                    let corner = (self.outputs.on_desk(desk).next())
-                        .map_or(Point::new(0.0, 0.0), |(_, entry)| {
-                            entry.usable.origin().to_f64()
-                        });
-                    let place = WmOp::PlaceOn(id, at_size(corner, size), desk);
-                    let _known = self.windows.apply(place);
-                } else if !dragged {
-                    self.leave_with_parent(id, size);
-                }
-                let home = if dragged {
+                self.settle_desk(id, size);
+                let home = if self.map_where_dragged(id) {
                     None
                 } else {
                     self.take_home_before_map(id, size)
@@ -515,22 +503,69 @@ impl State {
         self.within_reach(desk, rect)
     }
 
-    /// The desk a new window `id` starts from: the one its parent goes to, else the monitors'.
+    /// The desk a new window `id` starts from, and opens on: the one its parent is on, or goes to,
+    /// else the monitors'. A parent that is not mapped is on no virtual output: its own parent
+    /// decides, unless it is to open on the monitors itself.
     fn parent_desk(&self, id: WindowId) -> Desk {
-        let parent = self.windows.parent(id);
-        parent.map_or(Desk::Monitors, |parent| self.desk_bound_for(parent))
+        let mut of = id;
+        // As many as there are, should the parents ever make a loop.
+        for _ in self.windows.iter() {
+            let Some(parent) = self.windows.company(of) else {
+                break;
+            };
+            let desk = self.desk_bound_for(parent);
+            if desk == Desk::Monitors || self.windows.is_mapped(parent) {
+                return desk;
+            }
+            of = parent;
+        }
+        Desk::Monitors
     }
 
-    /// Dialog `id`, about to map at `size`, was placed on a virtual output that its parent has
-    /// left since: it goes along.
-    fn leave_with_parent(&mut self, id: WindowId, size: Size<f64, GlobalLogical>) {
-        let (on, to) = (self.windows.desk(id), self.parent_desk(id));
-        if on == Desk::Monitors || on == to || self.windows.parent(id).is_none() {
+    /// Window `id` is about to map at `size`: the one place that decides on which desk. That is a
+    /// virtual output only while its parent, or the last it had since it first mapped, is there
+    /// ([`Self::parent_desk`]), or, for one that was mapped before and has neither, if it was there:
+    /// nobody sends a window that has yet to show. It was put on one before, as things were then;
+    /// the places that batches hold for it there, its size mode and where it goes back to go along
+    /// with it. Only the user's hand takes it elsewhere yet ([`Self::map_where_dragged`]).
+    fn settle_desk(&mut self, id: WindowId, size: Size<f64, GlobalLogical>) {
+        let Some(at) = self.windows.position(id) else {
+            // The policy has not answered (or its answer was refused).
+            let desk = self.parent_desk(id);
+            let corner = (self.outputs.on_desk(desk).next())
+                .map_or(Point::new(0.0, 0.0), |(_, entry)| {
+                    entry.usable.origin().to_f64()
+                });
+            let place = WmOp::PlaceOn(id, at_size(corner, size), desk);
+            let _known = self.windows.apply(place);
+            return;
+        };
+        let (on, bound) = (self.windows.desk(id), self.desk_bound_for(id));
+        let opens_again = self.windows.company(id).is_none() && self.windows.was_mapped(id);
+        let to = match bound {
+            Desk::Virtual(_) if !opens_again => self.parent_desk(id),
+            _ => bound,
+        };
+        let stays = |desk| desk == Desk::Monitors || desk == to;
+        if stays(on) && stays(bound) {
             return;
         }
-        if let Some(at) = self.windows.position(id) {
-            let rect = self.taken_along(at_size(at, size), on, to);
-            let _known = self.windows.apply(WmOp::PlaceOn(id, rect, to));
+        let along = |state: &Self, rect| match on == to {
+            true => rect,
+            false => state.taken_along(rect, on, to),
+        };
+        let rect = along(self, at_size(at, size));
+        self.held_places_go_to(id, rect.origin(), to);
+        if let Some(own) = self.windows.restore(id) {
+            self.windows.forget_restore(id);
+            self.windows.remember_restore(id, along(self, own));
+        }
+        let _known = self.windows.apply(WmOp::PlaceOn(id, rect, to));
+        // It joins the group shown there.
+        let _known = self.windows.apply(WmOp::SetGroup(id, None));
+        if let Some(mode) = self.windows.mode(id).filter(|&m| m != WindowMode::Normal) {
+            // As large as the output there.
+            self.change_mode(id, mode);
         }
     }
 
