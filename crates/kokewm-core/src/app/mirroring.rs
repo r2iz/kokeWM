@@ -65,6 +65,18 @@ pub(crate) struct Mirror<S, I> {
     failures: u32,
     /// What its latest frame was drawn in; `None`: none was drawn yet.
     drawn: Option<Around>,
+    pictured: Pictured,
+}
+
+/// Which of a mirror's frames show its source's image: the others are black.
+#[derive(Copy, Clone, Debug, Default)]
+struct Pictured {
+    /// The one drawn last.
+    drawn: bool,
+    /// The one that waits for its flip.
+    queued: Option<bool>,
+    /// The one on the screen; not while that is dark.
+    shown: bool,
 }
 
 impl<S: HidesDesktop, I: HidesDesktop> Mirror<S, I> {
@@ -79,6 +91,7 @@ impl<S: HidesDesktop, I: HidesDesktop> Mirror<S, I> {
             asked: false,
             failures: 0,
             drawn: None,
+            pictured: Pictured::default(),
         }
     }
 
@@ -120,9 +133,34 @@ impl<S: HidesDesktop, I: HidesDesktop> Mirror<S, I> {
             .filter(|image| !self.stale && (!locked || image.hides_desktop()))
     }
 
-    /// Its frame was drawn in `around`.
-    pub(crate) fn drew(&mut self, around: Around) {
+    /// Its frame was drawn in `around`, with its image if `pictured`.
+    pub(crate) fn drew(&mut self, around: Around, pictured: bool) {
         self.drawn = Some(around);
+        self.pictured.drawn = pictured;
+    }
+
+    /// A frame waits for its flip: the one drawn last, or one `of_a_switch` of the color, whose
+    /// first ones are black.
+    pub(crate) fn queued(&mut self, of_a_switch: bool) {
+        self.pictured.queued = Some(self.pictured.drawn && !of_a_switch);
+    }
+
+    /// The frame that waited is on the screen.
+    pub(crate) fn flipped(&mut self) {
+        if let Some(pictured) = self.pictured.queued.take() {
+            self.pictured.shown = pictured;
+        }
+    }
+
+    /// A frame, as [`Self::queued`] says, is what the screen shows already.
+    pub(crate) fn unchanged(&mut self, of_a_switch: bool) {
+        self.pictured.shown = self.pictured.drawn && !of_a_switch;
+    }
+
+    /// Whether the image of its source is on the screen, not only composed: until then there is
+    /// nothing there for anyone to touch.
+    pub(crate) fn is_pictured(&self) -> bool {
+        self.pictured.shown
     }
 
     /// Whether what is around the image changed since its latest frame.
@@ -133,6 +171,13 @@ impl<S: HidesDesktop, I: HidesDesktop> Mirror<S, I> {
     /// Its screen is to be drawn again, whatever is around the image.
     pub(crate) fn redraw(&mut self) {
         self.drawn = None;
+    }
+
+    /// Its screen is laid out anew, and drawn again: what it shows until then is not where it is
+    /// meant to be.
+    pub(crate) fn laid_out_anew(&mut self) {
+        self.pictured = Pictured::default();
+        self.redraw();
     }
 
     /// Whether a scene waits to be composed.
@@ -180,6 +225,7 @@ impl<S: HidesDesktop, I: HidesDesktop> Mirror<S, I> {
         self.next = None;
         self.asked = false;
         self.stale = true;
+        self.pictured = Pictured::default();
         self.redraw();
     }
 

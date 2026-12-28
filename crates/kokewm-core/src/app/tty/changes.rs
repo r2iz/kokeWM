@@ -180,18 +180,21 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// kokectl's `power_outputs` (asks in so many words), and the state's asks (the DPMS
     /// timeout, input, logind's sleep, output-power clients; `carry_out_power`). Asks that
     /// `may_be_of_all` outputs, not of the monitors they name, may leave none on
-    /// ([`OutputWishes::dark_as_asked`]).
+    /// ([`OutputWishes::asked`]).
     pub(super) fn power_monitors(
         &mut self,
         asks: &[(HeadIdentity, PowerAsk)],
         may_be_of_all: bool,
     ) -> Result<Vec<RefusedOutputStep>, ConfigureOutputsError> {
         self.follow_driven_colors();
-        let heads = self.configured.heads();
-        let mut wishes = self.wishes.powered_many(asks, heads, &self.shown);
-        if may_be_of_all && asks.iter().any(|(_, ask)| *ask == PowerAsk::ExternalOff) {
-            wishes = wishes.dark_as_asked(heads);
+        // A head that could not be lit before is tried again.
+        if asks.iter().any(|(_, ask)| *ask == PowerAsk::Resume) {
+            self.light.look_again();
+        } else if asks.iter().any(|(_, ask)| *ask == PowerAsk::Wake) {
+            self.light.look_again_at_input(self.runtime.now());
         }
+        let heads = self.configured.heads();
+        let wishes = (self.wishes).asked(asks, heads, &self.shown, may_be_of_all);
         self.want_asked(wishes, asks, &[])
     }
 
@@ -555,7 +558,10 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     ) -> Result<Vec<RefusedOutputStep>, ConfigureOutputsError> {
         let power_alone = !asks.is_empty();
         let desired = if power_alone {
-            self.wanted_powered(&wishes).power_alone(&self.desired)
+            let desired = self.wanted(&wishes, &self.shown);
+            let heads = self.configured.heads();
+            let powered = wishes.wanted_powered(&self.wishes, heads, desired, &self.desired);
+            powered.power_alone(&self.desired)
         } else {
             self.wanted(&wishes, &self.shown)
         };
@@ -697,6 +703,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             return;
         };
         self.wishes = self.wishes.kept_power(&identity, Power::On, None);
+        // Nor is it off with all others.
+        (self.wishes).follow_put_off(self.configured.heads(), &self.shown);
         self.desired = self.wanted(&self.wishes, &self.shown);
     }
 
@@ -893,7 +901,7 @@ pub(super) struct DrivenColors {
 /// enables and `shown` does not (KMS refused them) kept off: a change of the outputs does
 /// not try them again, unless it names them in `retried` (an output-management client that
 /// enables such a head asks for it again: J-3815).
-pub(super) fn refused_kept_off(
+pub(in crate::app) fn refused_kept_off(
     heads: &[Head],
     desired: &DesiredOutputs,
     wanted: &DesiredOutputs,

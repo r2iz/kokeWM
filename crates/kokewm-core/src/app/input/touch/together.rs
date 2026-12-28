@@ -141,7 +141,8 @@ pub(super) fn follow(state: &mut State, screen: DeviceId, time_us: u64) {
         }
         return;
     }
-    if state.input.touches.gestures.bindings.is_empty() {
+    let gestures = state.input.touches.gestures(screen);
+    if gestures.is_none_or(|gestures| gestures.bindings.is_empty()) {
         return;
     }
     let now = state.input.touches.on(screen);
@@ -160,7 +161,7 @@ fn watch(
     landings: Vec<Landing>,
     time_us: u64,
 ) -> Option<Together> {
-    let bindings = &state.input.touches.gestures.bindings;
+    let bindings = &state.input.touches.gestures(screen)?.bindings;
     if !(bindings.iter()).any(|binding| counts(&landings) == binding.fingers) {
         return None;
     }
@@ -180,7 +181,8 @@ fn counts(landings: &[Landing]) -> u32 {
 /// How far `fingers` went since they began, while all are down.
 fn went(state: &State, fingers: &Fingers) -> Option<Motion> {
     let now = Shape::of(&state.input.touches.places(&fingers.landings)?);
-    let distance = f64::from(state.input.touches.gestures.distance);
+    let gestures = state.input.touches.gestures(fingers.screen)?;
+    let distance = f64::from(gestures.distance);
     Some(fingers.began.to(now, distance))
 }
 
@@ -193,7 +195,9 @@ fn tell(state: &mut State, fingers: Fingers, time_us: u64) -> Together {
     let Some(gesture) = told(&motion) else {
         return Together::Watched(fingers);
     };
-    let config = &state.input.touches.gestures;
+    let Some(config) = state.input.touches.gestures(fingers.screen) else {
+        return Together::Clients(fingers);
+    };
     let inertia_ms = config.inertia_ms;
     let is_it = |binding: &&Binding| {
         binding.gesture == gesture

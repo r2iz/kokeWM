@@ -32,6 +32,7 @@ use self::client::{Held, PointerFocus, Unframed};
 use self::hand::Hand;
 pub(super) use self::hand::gives_lead;
 use self::together::Together;
+use super::aim::Aim;
 use super::control::{Stage, pressed_by_touch};
 use super::mapping::{Laid, OwnScreen, Span, Why};
 use super::report::PlaceReport;
@@ -59,14 +60,14 @@ pub(super) struct Touches {
     together: Option<Together>,
     /// The latest finger's.
     landing: Landing,
-    /// What the configuration says of the gestures on every screen.
-    gestures: ScreenGestures,
 }
 
 struct Screen {
     info: DeviceInfo,
-    /// What the configuration says of it.
+    /// What the configuration says of it, and of the gestures on every screen: both as it was when
+    /// nothing touched it last.
     settings: TouchConfig,
+    gestures: ScreenGestures,
     /// Its monitor among those connected.
     own: OwnScreen,
 }
@@ -103,8 +104,18 @@ impl Touches {
         !self.fingers.is_empty()
     }
 
+    /// The fingers that are down: each by its screen and its slot there.
+    pub(super) fn down(&self) -> impl Iterator<Item = (DeviceId, i32)> {
+        (self.fingers.iter()).map(|finger| (finger.name.screen, finger.name.slot))
+    }
+
     fn is_down(&self, name: Name) -> bool {
         self.fingers.iter().any(|finger| finger.name == name)
+    }
+
+    /// The gestures of the fingers on `screen`, while it is plugged in.
+    fn gestures(&self, screen: DeviceId) -> Option<&ScreenGestures> {
+        Some(&self.screens.get(&screen)?.gestures)
     }
 
     fn finger_mut(&mut self, name: Name) -> Option<&mut Finger> {
@@ -126,10 +137,10 @@ pub(super) fn plugged(state: &mut State, info: &DeviceInfo) {
     let screen = Screen {
         info: info.clone(),
         settings: state.config().input.touch_settings(info),
+        gestures: state.config().input.touch_gestures.clone(),
         own: OwnScreen::of_touch_screen(state, info),
     };
     state.input.touches.screens.insert(info.id, screen);
-    follow_gestures(state);
     offer_or_withdraw(state);
 }
 
@@ -153,21 +164,14 @@ pub(super) fn follow_config(state: &mut State) -> bool {
         if state.is_touched(*id) {
             every = false;
         } else {
-            screen.settings = state.config().input.touch_settings(&screen.info);
+            let config = &state.config().input;
+            screen.settings = config.touch_settings(&screen.info);
+            screen.gestures.clone_from(&config.touch_gestures);
         }
     }
     state.input.touches.screens = screens;
-    follow_gestures(state);
     offer_or_withdraw(state);
     every
-}
-
-/// The gestures are every screen's: they follow the configuration while none is touched.
-fn follow_gestures(state: &mut State) {
-    let screens = &state.input.touches.screens;
-    if !screens.keys().any(|id| state.is_touched(*id)) {
-        state.input.touches.gestures = state.config().input.touch_gestures.clone();
-    }
 }
 
 /// Puts the screens out of use that the configuration no longer has in use, touched or not:
@@ -215,6 +219,7 @@ pub(super) fn monitors_changed(state: &mut State) {
     let mut screens = std::mem::take(&mut state.input.touches.screens);
     for screen in screens.values_mut() {
         screen.own.look(state, &screen.info);
+        screen.own.tell_doubt(&screen.info, &screen.settings.output);
     }
     state.input.touches.screens = screens;
 }
@@ -308,6 +313,9 @@ fn down(state: &mut State, name: Name, at: [f64; 2], leads: bool, stage: Stage, 
         return;
     }
     let touches = &mut state.input.touches;
+    if let Some(screen) = touches.screens.get_mut(&name.screen) {
+        screen.own.worked(laid.connector.as_deref());
+    }
     let id = touches.free_id();
     touches.landing = Landing(touches.landing.0 + 1);
     touches.fingers.push(Finger {
@@ -351,6 +359,12 @@ fn lands(
     let at = place(state, &laid, at)?;
     let dark = laid.connector.is_none() && is_dark(state, at);
     (!dark).then_some((laid, at))
+}
+
+/// What a finger that comes down at `at` of `screen` now is for: none where it shows nothing.
+pub(super) fn aim(state: &State, screen: DeviceId, at: [f64; 2]) -> Option<Aim> {
+    let (laid, at) = lands(state, screen, at)?;
+    Some(Aim::at(state, laid, hand::takes(state, at)))
 }
 
 /// Whether the output at `at` shows nothing.
@@ -577,7 +591,8 @@ pub(super) fn report(state: &State, id: DeviceId) -> Option<PlaceReport> {
         output: span.and_then(|span| span.connector()).map(Into::into),
         why: why.word(),
         settings: screen.settings.written(),
-        waits: screen.settings != state.config().input.touch_settings(&screen.info),
+        waits: screen.settings != state.config().input.touch_settings(&screen.info)
+            || screen.gestures != state.config().input.touch_gestures,
     })
 }
 

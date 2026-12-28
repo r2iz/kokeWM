@@ -65,9 +65,15 @@ impl Devices {
         }
     }
 
-    /// Sets the device that was added.
-    pub(super) fn added(&mut self, info: &DeviceInfo, seat: &mut impl SetsDevices) {
-        let settings = self.config.device_settings(info);
+    /// Sets the device that was added as `config` says, which a reload may have made another one
+    /// since [`Self::follow`]: the app sets what is its own of the device by the same one.
+    pub(super) fn added(
+        &mut self,
+        info: &DeviceInfo,
+        config: &InputConfig,
+        seat: &mut impl SetsDevices,
+    ) {
+        let settings = config.device_settings(info);
         self.set
             .insert(info.id, Set::new(info.clone(), settings, seat));
     }
@@ -176,6 +182,8 @@ mod tests {
     use super::{Devices, SetsDevices};
     use crate::backend::tty::input::configure::{Outcome, Setting, SettingError};
     use crate::config::{Config, InputConfig, parse};
+    #[cfg(feature = "testkit")]
+    use crate::input::InputEvent;
     use crate::input::device::DeviceSettings;
     use crate::input::switch::{Switch, SwitchTurned};
     use crate::input::{DeviceId, DeviceInfo};
@@ -224,8 +232,8 @@ mod tests {
     fn a_device_is_set_when_it_comes_and_when_its_own_settings_change() {
         let mut seat = FakeSeat::default();
         let mut devices = Devices::new(Config::default().input);
-        devices.added(&mouse(1, "one"), &mut seat);
-        devices.added(&mouse(2, "two"), &mut seat);
+        devices.added(&mouse(1, "one"), &Config::default().input, &mut seat);
+        devices.added(&mouse(2, "two"), &Config::default().input, &mut seat);
         assert_eq!(seat.speeds(), [(1, Some(0.0)), (2, Some(0.0))]);
 
         devices.follow(&input(FOR_ONE), |_| true, Some(&mut seat));
@@ -239,7 +247,7 @@ mod tests {
         assert_eq!(seat.speeds(), []);
 
         devices.removed(DeviceId(1));
-        devices.added(&mouse(3, "one"), &mut seat);
+        devices.added(&mouse(3, "one"), &input(FOR_ONE), &mut seat);
         assert_eq!(seat.speeds(), [(3, Some(0.5))], "plugged in again");
 
         devices.follow(&Config::default().input, |_| false, Some(&mut seat));
@@ -252,8 +260,8 @@ mod tests {
     fn a_device_that_is_touched_is_set_once_it_no_longer_is() {
         let mut seat = FakeSeat::default();
         let mut devices = Devices::new(Config::default().input);
-        devices.added(&mouse(1, "one"), &mut seat);
-        devices.added(&mouse(2, "two"), &mut seat);
+        devices.added(&mouse(1, "one"), &Config::default().input, &mut seat);
+        devices.added(&mouse(2, "two"), &Config::default().input, &mut seat);
         seat.speeds();
         let all = |speed: f64| input(&format!("[input.pointer]\naccel_speed = {speed}"));
         let (first, then) = (all(0.25), all(0.75));
@@ -270,16 +278,11 @@ mod tests {
         assert_eq!(seat.speeds(), []);
     }
 
-    /// A press waits for the policy's answer as a reload changes the calibration: the tablet
-    /// has the new one once the stroke is over, and never within it.
+    /// A tablet and a touch screen, each with a stroke on it: down, on and up.
     #[cfg(feature = "testkit")]
-    #[test]
-    fn a_stroke_that_waits_for_the_policy_has_one_calibration() {
-        use crate::app::input::release_held;
-        use crate::input::InputEvent;
+    fn strokes() -> [(DeviceInfo, [InputEvent; 3]); 2] {
         use crate::input::tablet::{TabletInfo, ToolAction, ToolAxes, ToolEvent};
         use crate::input::touch::{FingerAction, FingerChange, TouchFrame};
-        use crate::testkit::fixture::Fixture;
         use smithay::backend::input::{
             TabletToolCapabilities, TabletToolDescriptor, TabletToolType,
         };
@@ -320,7 +323,7 @@ mod tests {
             ..DeviceInfo::new(id, "a screen")
         };
         let at = [0.5, 0.5];
-        let strokes = [
+        [
             (
                 tablet,
                 [
@@ -339,17 +342,27 @@ mod tests {
                 ]
                 .map(finger),
             ),
-        ];
+        ]
+    }
+
+    /// A press waits for the policy's answer as a reload changes the calibration: the tablet
+    /// has the new one once the stroke is over, and never within it.
+    #[cfg(feature = "testkit")]
+    #[test]
+    fn a_stroke_that_waits_for_the_policy_has_one_calibration() {
+        use crate::app::input::release_held;
+        use crate::testkit::fixture::Fixture;
+
         let moved = "calibration = [1.0, 0.0, 0.1, 0.0, 1.0, 0.0]";
         let text = format!(
             "[[input.device]]\nname = 'a tablet'\n{moved}\n\
              [[input.device]]\nname = 'a screen'\n{moved}"
         );
-        for (info, [down, moves, up]) in strokes {
+        for (info, [down, moves, up]) in strokes() {
             let mut f = Fixture::new().expect("a fixture");
             let mut seat = FakeSeat::default();
             let mut devices = Devices::new(Config::default().input);
-            devices.added(&info, &mut seat);
+            devices.added(&info, &f.state().config().input, &mut seat);
             f.inject(InputEvent::DeviceAdded(info));
             seat.0.clear();
             let config = parse(&text).expect("valid");
@@ -373,6 +386,67 @@ mod tests {
         }
     }
 
+    /// The device comes, is touched, and the configuration says something else of it, all as the
+    /// policy is awaited: its calibration and what it spans are of one configuration.
+    #[cfg(feature = "testkit")]
+    #[test]
+    fn a_device_that_comes_in_a_wait_has_the_settings_of_one_configuration() {
+        use crate::app::input::release_held;
+        use crate::input::device::Calibration;
+        use crate::testkit::fixture::Fixture;
+
+        let settings = |x: f64, output: &str| {
+            let calibration = format!("calibration = [1.0, 0.0, {x:?}, 0.0, 1.0, 0.0]");
+            let text = format!(
+                "[[input.device]]\nname = 'a tablet'\n{calibration}\n\
+                 tablet = {{ output = '{output}' }}\n\
+                 [[input.device]]\nname = 'a screen'\n{calibration}\n\
+                 touch = {{ output = '{output}' }}"
+            );
+            parse(&text).expect("valid")
+        };
+        for (info, [down, _, up]) in strokes() {
+            let id = info.id;
+            let mut f = Fixture::new().expect("a fixture");
+            f.use_config(settings(0.1, "layout"));
+            let mut seat = FakeSeat::default();
+            // The iteration of the reload that said so has not ended.
+            let mut devices = Devices::new(Config::default().input);
+            let awaited = f.state_mut().policy.pretend_awaiting();
+            devices.added(&info, &f.state().config().input, &mut seat);
+            f.inject(InputEvent::DeviceAdded(info));
+            f.inject(down);
+            // The end of the iteration of a reload, then of others.
+            let mut follow = |f: &mut Fixture| {
+                let state = f.state_mut();
+                state.follow_placed_devices();
+                let is_touched = |id| state.is_touched(id);
+                devices.follow(&state.config().input, is_touched, Some(&mut seat));
+                let report = state.tablet_report(id).or_else(|| state.touch_report(id));
+                let output = report.and_then(|report| {
+                    let mut settings = report.settings.into_iter();
+                    Some(settings.find(|(key, _)| *key == "output")?.1)
+                });
+                let [.., (_, set)] = &seat.0[..] else {
+                    panic!("it was set");
+                };
+                (set.calibration, output)
+            };
+            let [first, then] = [(0.1, "layout"), (0.2, "focused")].map(|(x, output)| {
+                let calibration = Calibration([1.0, 0.0, x, 0.0, 1.0, 0.0]);
+                (Some(calibration), Some(format!("{output:?}")))
+            });
+            assert_eq!(follow(&mut f), first);
+            f.use_config(settings(0.2, "focused"));
+            assert_eq!(follow(&mut f), first, "it is touched");
+            f.state_mut().policy.pretend_answered(awaited);
+            release_held(f.state_mut());
+            assert_eq!(follow(&mut f), first, "it is touched still");
+            f.inject(up);
+            assert_eq!(follow(&mut f), then);
+        }
+    }
+
     #[test]
     fn a_switch_is_on_until_it_is_turned_off_or_its_device_goes() {
         let turned = |on| SwitchTurned {
@@ -386,7 +460,7 @@ mod tests {
         };
         let mut seat = FakeSeat::default();
         let mut devices = Devices::new(Config::default().input);
-        devices.added(&lid, &mut seat);
+        devices.added(&lid, &Config::default().input, &mut seat);
         assert!(!devices.is_on(Switch::Lid), "open unless it says so");
         assert_eq!(devices.reports(1).first[0].switches, [(Switch::Lid, false)]);
 
@@ -414,7 +488,7 @@ mod tests {
         let mut seat = FakeSeat::default();
         let mut devices = Devices::new(Config::default().input);
         devices.follow(&input(FOR_ONE), |_| false, None::<&mut FakeSeat>);
-        devices.added(&mouse(1, "one"), &mut seat);
+        devices.added(&mouse(1, "one"), &input(FOR_ONE), &mut seat);
         assert_eq!(seat.speeds(), [(1, Some(0.5))]);
     }
 
@@ -422,8 +496,8 @@ mod tests {
     fn a_report_says_what_a_device_took_and_what_it_refused() {
         let mut seat = FakeSeat::default();
         let mut devices = Devices::new(input(FOR_ONE));
-        devices.added(&mouse(1, "one"), &mut seat);
-        devices.added(&mouse(2, "two"), &mut seat);
+        devices.added(&mouse(1, "one"), &input(FOR_ONE), &mut seat);
+        devices.added(&mouse(2, "two"), &input(FOR_ONE), &mut seat);
         let reports = devices.reports(1);
         let ([report], 1) = (&reports.first[..], reports.more) else {
             panic!("the first of two devices");

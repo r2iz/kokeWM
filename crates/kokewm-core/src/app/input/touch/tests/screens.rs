@@ -2,6 +2,7 @@
 //! Which output a touch screen is on, and its settings (`[input.touch]`).
 
 use koke_time::MonoTime;
+use tracing::Level;
 
 use super::*;
 use crate::app::outputs::MirrorView;
@@ -11,6 +12,7 @@ use crate::config::{Config, parse};
 use crate::input::{Integration, OutputId};
 use crate::output::configure::HeadId;
 use crate::testkit::client::{IdleEvent, ShmContents};
+use crate::testkit::log_capture::capture;
 
 fn configure(f: &mut Fixture, text: &str) {
     f.use_config(parse(text).expect("valid"));
@@ -281,6 +283,7 @@ fn a_screen_whose_monitor_went_takes_no_other_for_its_own() {
     let mut f = two(external.clone());
     let mut client = f.connect().expect("a client");
     in_the_middle(&mut f, &mut client, 0.0);
+    in_the_middle(&mut f, &mut client, 1280.0);
     let mut both = heads(&f);
     like(&mut both[0], "AUS", "MB13", "1");
     like(&mut both[1], "ILI", "Touch 13", "2");
@@ -289,6 +292,10 @@ fn a_screen_whose_monitor_went_takes_no_other_for_its_own() {
     alone[0].physical_mm = (597, 336);
     monitors(&mut f, alone);
     assert_eq!(spans(&f), (Some(own.clone()), "only-output"));
+    assert!(
+        does_something(&mut f, &mut client),
+        "the user sees it there"
+    );
     monitors(&mut f, both.clone());
     assert_eq!(spans(&f), (None, "own-unknown"), "either may be");
     let second = f.output_ids()[1];
@@ -317,6 +324,174 @@ fn a_screen_whose_monitor_went_takes_no_other_for_its_own() {
     assert!(!does_something(&mut f, &mut client));
 }
 
+/// Two monitors may be under the fingers from the start, and one of them goes: the other is no
+/// surer to be the screen's for that, as the device may be on the one that went.
+#[test]
+fn a_screen_that_may_be_on_either_monitor_is_not_on_the_one_left() {
+    let external = DeviceInfo {
+        size_mm: Some([294.0, 165.0]),
+        integration: Integration::External,
+        ..touch_screen(PANEL, "a touch controller")
+    };
+    let mut f = Fixture::two_outputs().expect("two outputs");
+    let mut client = f.connect().expect("a client");
+    in_the_middle(&mut f, &mut client, 0.0);
+    let mut both = heads(&f);
+    for (view, (make, model)) in both.iter_mut().zip([("AUS", "MB13"), ("ILI", "Touch 13")]) {
+        view.identity.make = make.into();
+        view.identity.model = model.into();
+        view.physical_mm = (294, 165);
+    }
+    monitors(&mut f, both.clone());
+    plug(&mut f, external.clone());
+    assert_eq!(spans(&f), (None, "own-unknown"));
+
+    let second = f.output_ids()[1];
+    f.remove_output(second);
+    monitors(&mut f, both[..1].to_vec());
+    assert_eq!(spans(&f), (None, "may-be-away"));
+    assert!(!does_something(&mut f, &mut client));
+    // Nor on one that takes the place of the one that went.
+    let mut third = both[1].clone();
+    third.identity.model = "Touch 14".into();
+    monitors(&mut f, vec![third]);
+    assert_eq!(spans(&f), (None, "may-be-away"));
+    monitors(&mut f, both[..1].to_vec());
+
+    // What the user says goes before it.
+    let own = both[0].identity.connector.clone();
+    configure(&mut f, &format!("[input.touch]\noutput = '{own}'"));
+    assert_eq!(spans(&f), (Some(own.clone()), "configured"));
+    assert!(does_something(&mut f, &mut client));
+    configure(&mut f, "");
+    assert_eq!(spans(&f), (None, "may-be-away"));
+
+    // Its cable is plugged in again, with that monitor alone.
+    unplug(&mut f, PANEL);
+    plug(&mut f, external);
+    assert_eq!(spans(&f), (Some(own), "only-output"));
+    told(&mut f, &mut client);
+    assert!(does_something(&mut f, &mut client));
+}
+
+/// The monitors of a dock come one after the other: which was there first tells nothing, unless a
+/// finger worked the screen as it was on that one.
+#[test]
+fn a_monitor_that_only_came_first_is_not_the_screens_for_that() {
+    for worked in [false, true] {
+        let mut f = two(touch_screen(PANEL, "a touch controller"));
+        let mut client = f.connect().expect("a client");
+        in_the_middle(&mut f, &mut client, 0.0);
+        let mut both = heads(&f);
+        for (view, model) in both.iter_mut().zip(["27M2V", "PA279"]) {
+            view.identity.model = model.into();
+        }
+        let first = both[0].identity.connector.clone();
+        monitors(&mut f, both[..1].to_vec());
+        assert_eq!(spans(&f), (Some(first.clone()), "only-output"));
+        if worked {
+            assert!(does_something(&mut f, &mut client));
+        }
+        monitors(&mut f, both.clone());
+        assert_eq!(spans(&f), (None, "own-unknown"));
+
+        monitors(&mut f, both[..1].to_vec());
+        let left = if worked {
+            (Some(first), "only-output")
+        } else {
+            (None, "may-be-away")
+        };
+        assert_eq!(spans(&f), left, "worked: {worked}");
+        assert_eq!(does_something(&mut f, &mut client), worked);
+        // The one that came first goes.
+        monitors(&mut f, both.clone());
+        monitors(&mut f, both[1..].to_vec());
+        assert_eq!(spans(&f).0, None, "worked: {worked}");
+    }
+}
+
+/// A monitor whose EDID is read late is that one still, not another that went.
+#[test]
+fn a_monitor_that_told_nothing_at_first_leaves_no_doubt() {
+    let external = DeviceInfo {
+        size_mm: Some([294.0, 165.0]),
+        integration: Integration::External,
+        ..touch_screen(PANEL, "a touch controller")
+    };
+    let mut f = two(external);
+    let mut told = heads(&f);
+    for (view, (model, size)) in told
+        .iter_mut()
+        .zip([("Touch 13", (294, 165)), ("27M2V", (597, 336))])
+    {
+        (view.identity.make, view.identity.model) = ("ILI".into(), model.into());
+        view.physical_mm = size;
+    }
+    let own = told[0].identity.connector.clone();
+    let mut untold = told.clone();
+    let late = &mut untold[1];
+    (late.identity.make, late.identity.model) = (String::new(), String::new());
+    late.physical_mm = (0, 0);
+    monitors(&mut f, untold.clone());
+    assert_eq!(spans(&f), (None, "own-unknown"));
+    monitors(&mut f, told);
+    assert_eq!(spans(&f), (Some(own), "only-output"));
+
+    // One that went before it told is a doubt still.
+    let mut f = two(DeviceInfo {
+        size_mm: Some([294.0, 165.0]),
+        integration: Integration::External,
+        ..touch_screen(PANEL, "a touch controller")
+    });
+    monitors(&mut f, untold.clone());
+    monitors(&mut f, untold[..1].to_vec());
+    assert_eq!(spans(&f), (None, "may-be-away"));
+}
+
+/// The log says once that `output` may name the monitor of a screen that is in doubt.
+#[test]
+fn a_screen_in_doubt_is_told_of_once() {
+    for (text, times) in [("", 1), ("[input.touch]\noutput = 'layout'", 0)] {
+        let mut f = Fixture::two_outputs().expect("two outputs");
+        configure(&mut f, text);
+        let both = heads(&f);
+        monitors(&mut f, both.clone());
+        plug(&mut f, touch_screen(PANEL, "a panel"));
+        let ((), log) = capture(|| {
+            for _ in 0..2 {
+                monitors(&mut f, both[..1].to_vec());
+                monitors(&mut f, both.clone());
+            }
+        });
+        let warned = log.at_or_above(Level::WARN);
+        let of_it: Vec<_> = (warned.iter())
+            .filter(|event| event.field("name") == Some("a panel"))
+            .collect();
+        assert_eq!(of_it.len(), times, "{text:?}: {of_it:?}");
+        assert!(of_it.iter().all(|event| event.message.contains("`output`")));
+    }
+}
+
+/// What tells the monitor better than what left two is taken.
+#[test]
+fn a_monitor_that_is_surely_the_screens_ends_the_doubt() {
+    let mut f = two(cintiq());
+    let mut both = heads(&f);
+    connect_monitors(&mut f);
+    for (view, model) in both.iter_mut().zip(["0x3A5B", "0x3A5C"]) {
+        view.identity.make = "WAC".into();
+        view.identity.model = model.into();
+    }
+    monitors(&mut f, both.clone());
+    assert_eq!(spans(&f), (None, "own-ambiguous"), "two of its maker's");
+    monitors(&mut f, both[..1].to_vec());
+    assert_eq!(spans(&f), (None, "may-be-away"), "one is left");
+    both[1].identity.model = "Cintiq 16".into();
+    let own = both[1].identity.connector.clone();
+    monitors(&mut f, both);
+    assert_eq!(spans(&f), (Some(own), "own-model"));
+}
+
 /// A mirror goes dark with what it shows, and keeps its place in the table.
 #[test]
 fn a_screen_on_a_mirror_that_is_dark_works_nothing() {
@@ -332,7 +507,7 @@ fn a_screen_on_a_mirror_that_is_dark_works_nothing() {
         lit: true,
     };
     f.state_mut().set_mirror_lit(id, true);
-    f.state_mut().mirror_shows(id, Some(view));
+    f.state_mut().mirror_shows(id, Some(view.clone()));
     let mut both = heads(&f);
     let mut mirror = both[0].clone();
     mirror.identity.connector = "DP-9".into();
@@ -345,7 +520,11 @@ fn a_screen_on_a_mirror_that_is_dark_works_nothing() {
     f.state_mut().set_mirror_lit(id, false);
     assert_eq!(spans(&f), (None, "dark"));
     assert!(!does_something(&mut f, &mut client));
+    // On again, it is black until the output's image is there.
     f.state_mut().set_mirror_lit(id, true);
+    assert_eq!(spans(&f), (None, "dark"));
+    assert!(!does_something(&mut f, &mut client));
+    f.state_mut().mirror_shows(id, Some(view));
     assert!(does_something(&mut f, &mut client));
 }
 

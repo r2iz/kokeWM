@@ -410,7 +410,7 @@ pub(crate) struct FakeScanout<A: Allocator<Buffer = Dmabuf>> {
     /// ([`FakeScanout::script_set_formats`]).
     set_format_script: VecDeque<Option<CommitFailure>>,
     fail_next_turn_off: Option<CommitFailure>,
-    fail_next_resume: bool,
+    fail_resumes: u32,
     planes: FakePlanes,
     /// The cursor plane takes only what Smithay's fast path copies, at most this size.
     cursor_copy: Option<Size<i32, Physical>>,
@@ -555,7 +555,7 @@ impl<A: Allocator<Buffer = Dmabuf>> FakeScanout<A> {
             fail_next_set_format: None,
             set_format_script: VecDeque::new(),
             fail_next_turn_off: None,
-            fail_next_resume: false,
+            fail_resumes: 0,
             planes: FakePlanes::default(),
             cursor_copy: None,
             stand_in_ids: Vec::new(),
@@ -682,7 +682,12 @@ impl<A: Allocator<Buffer = Dmabuf>> FakeScanout<A> {
     /// Makes the next `resume` fail (as Smithay's `reset_state` fails), changing nothing but
     /// a VRR value no flip carried yet, which any resume drops.
     pub(crate) fn fail_next_resume(&mut self) {
-        self.fail_next_resume = true;
+        self.fail_next_resumes(1);
+    }
+
+    /// Makes the next `n` `resume`s fail as [`Self::fail_next_resume`] does the next one.
+    pub(crate) fn fail_next_resumes(&mut self, n: u32) {
+        self.fail_resumes = n;
     }
 
     /// From now on the CRTC's planes besides the primary plane's swapchain buffer can take
@@ -1572,7 +1577,8 @@ impl<A: Allocator<Buffer = Dmabuf>> ScanoutChain for FakeScanout<A> {
     fn resume(&mut self) -> Result<(), ScanoutError> {
         self.journal.record(TtyEntry::ChainResume);
         self.vrr.settle(false);
-        if std::mem::take(&mut self.fail_next_resume) {
+        if self.fail_resumes > 0 {
+            self.fail_resumes -= 1;
             return Err(ScanoutError::Kms("injected resume failure".into()));
         }
         self.vrr.current = self.device.vrr_enabled(self.crtc).unwrap_or(false);

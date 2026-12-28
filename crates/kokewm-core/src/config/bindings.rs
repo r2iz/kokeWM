@@ -322,7 +322,7 @@ enum BindingValue {
     Table {
         /// Program and arguments to start, without a shell.
         #[garde(inner(custom(valid_command)))]
-        #[cfg_attr(test, schemars(length(min = 1)))]
+        #[cfg_attr(test, schemars(transform = command_schema))]
         spawn: Option<Vec<String>>,
         /// Virtual terminal to switch to.
         #[garde(range(min = 1, max = MAX_VT))]
@@ -391,6 +391,17 @@ pub(super) fn valid_command(argv: &[String], _: &()) -> garde::Result {
         )),
         Some(_) => Ok(()),
     }
+}
+
+/// What [`valid_command`] takes, for the editors.
+#[cfg(test)]
+pub(super) fn command_schema(schema: &mut schemars::Schema) {
+    let argument = serde_json::json!({ "type": "string", "pattern": r"^[^\u0000]*$" });
+    let mut program = argument.clone();
+    program["minLength"] = 1.into();
+    schema.insert("minItems".into(), 1.into());
+    schema.insert("prefixItems".into(), vec![program].into());
+    schema.insert("items".into(), argument);
 }
 
 const ONE_ACTION: &str = "a binding takes exactly one of spawn, vt and action";

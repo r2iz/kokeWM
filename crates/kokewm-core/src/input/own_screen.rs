@@ -47,6 +47,8 @@ pub(crate) enum Unsure {
     NoneKnown,
     /// More than one may be.
     Several,
+    /// More than one may be, and not all of those are connected.
+    SomeAway,
     /// It is one that is not connected.
     Away,
 }
@@ -96,9 +98,14 @@ pub(crate) fn likely_screen(
         .filter(|_| device.integration != Integration::External)
         .map(|at| (at, Evidence::Panel));
     panel.or_else(|| {
-        let at = the_only(&|monitor| sign(device, monitor) != Sign::Not)?;
+        let at = the_only(&|monitor| may_be_on(device, monitor))?;
         Some((at, Evidence::Only))
     })
+}
+
+/// Whether nothing contradicts that `monitor` is the picture under `device`.
+pub(crate) fn may_be_on(device: &DeviceInfo, monitor: &Monitor<'_>) -> bool {
+    sign(device, monitor) != Sign::Not
 }
 
 /// What a monitor's facts say of its being a device's own.

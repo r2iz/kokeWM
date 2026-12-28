@@ -117,6 +117,11 @@ impl Touches {
     }
 }
 
+/// Where a finger at `at` presses: at the edge of a window it is near, or where it is.
+pub(super) fn takes(state: &State, at: At) -> At {
+    near_edge(state, at).unwrap_or(at)
+}
+
 /// Whether something else of the user's holds the pointer: a mouse's button, a tool, or what
 /// goes on by one. A remote pointer's button does not, as it keeps no mouse away.
 pub(super) fn another_holds(state: &State) -> bool {
@@ -150,7 +155,7 @@ pub(super) fn leads(state: &mut State, name: Name, at: At, stage: Stage, time_us
             return true;
         }
     }
-    let onto = near_edge(state, at).unwrap_or(at);
+    let onto = takes(state, at);
     let hit = state.hit(onto);
     let surface = hit.as_ref().and_then(Hit::pointer_focus);
     if let Some((surface, _)) = surface

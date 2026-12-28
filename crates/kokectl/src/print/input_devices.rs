@@ -89,6 +89,9 @@ fn spans(mapping: &InputMapping) -> String {
         "only-output" => "the only monitor that may be its own",
         "dark" => return "nothing (its monitor is off)".into(),
         "away" => return "nothing (its monitor is not connected)".into(),
+        "may-be-away" => {
+            return "nothing (a monitor that may be its own went: set output)".into();
+        }
         // A newer kokeWM's.
         other => return format!("{on} ({})", printable(other)),
     };

@@ -105,6 +105,25 @@ fn a_swipe_starts_its_program_once_as_the_fingers_lift_far_enough() {
     assert_eq!(started(&f), 2);
 }
 
+/// Going back is no taking back by itself: what counts is the way left as the fingers lift.
+#[test]
+fn a_swipe_that_goes_back_starts_its_program_from_half_the_way_on() {
+    let text =
+        format!("inertia_ms = 0\nbindings = [{{ fingers = 3, gesture = 'swipe-up', {SPAWN} }}]");
+    for (back, starts) in [(30.0, 1), (60.0, 1), (61.0, 0)] {
+        let mut f = Fixture::new().expect("a fixture");
+        f.pointer_at(10.0, 10.0);
+        (f.state_mut()).use_config(parse(&format!("[input.gestures]\n{text}")).expect("valid"));
+        let mut events = swipe_up(180.0, false);
+        events[3] = SwipeUpdate {
+            delta: Point::new(0.0, back),
+            time_us: 400 * MS,
+        };
+        inject(&mut f, events);
+        assert_eq!(started(&f), starts, "180 pixels up, {back} down");
+    }
+}
+
 /// A quick short swipe goes on with the speed it has as the fingers lift, unless `inertia_ms`
 /// is 0.
 #[test]

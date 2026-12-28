@@ -8,6 +8,7 @@ mod agent_delivery;
 mod agent_observe;
 mod agent_transport;
 mod agent_ui;
+mod always_lit;
 mod arrange;
 mod background_effect;
 mod bell;

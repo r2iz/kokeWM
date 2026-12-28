@@ -83,6 +83,9 @@ mod wake;
 #[cfg(all(test, feature = "gpu-tests"))]
 mod gpu_tests;
 
+#[cfg(test)]
+pub(in crate::app) use changes::refused_kept_off;
+
 use std::collections::BTreeSet;
 use std::io::{self, Write as _};
 use std::ops::{Deref, DerefMut};
@@ -113,6 +116,7 @@ use smithay::reexports::wayland_server::Display;
 
 use super::State;
 use super::actions::Launcher;
+use super::always_lit::LidAndLight;
 use super::capture::redacted::DrawnAs;
 use super::cli::{BackendConfig, LaunchConfig, ValidationMode};
 use super::clock::MonotonicClock;
@@ -186,7 +190,6 @@ use kms_order::{Admission, KmsOp, KmsOrder, OrderedColor};
 use last_lit::{LastLit, LeftOff};
 use late_events::VblankTime;
 use leases::{LeaseRules, Leases, shows_desktop};
-use lid::Lid;
 use outputs::configuration::OnRefusedTest;
 use outputs::{HeadFacts, KnownMonitors, TtyHeads};
 use power::HeadPower;
@@ -246,7 +249,7 @@ pub(crate) struct TtyApp<C: ScanoutChain, K: KmsSession + ConnectorColors, V: Vt
     /// What the heads show: the configuration last carried out.
     shown: DesiredOutputs,
     last_lit: LastLit,
-    lid: Lid,
+    light: LidAndLight,
     /// The retries of a configuration that left heads off for now (`fd_retry`).
     fd_retry: FdRetry,
     /// Wakes the loop when that configuration is tried again.
@@ -526,7 +529,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             desired: desired.clone(),
             shown: DesiredOutputs::default(),
             last_lit: LastLit::default(),
-            lid: Lid::default(),
+            light: LidAndLight::default(),
             fd_retry: FdRetry::default(),
             fd_retry_timer: DeadlineTimer::new(handle.clone(), Self::on_fd_retry_timer),
             make_chain: chains,
@@ -847,6 +850,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             if std::mem::take(&mut h.locked_flip) {
                 self.runtime.state_mut().lock_frame_shown(h.id);
             }
+            if let Some(mirror) = &mut h.mirror {
+                mirror.flipped();
+            }
             if let Some(epoch) = h.flip_epoch.take()
                 && let Some(shows) = h.color_shown(epoch)
                 && h.mirror.is_none()
@@ -1122,6 +1128,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         }
         self.fd_retry.resumed(self.runtime.now());
         self.reapply_desired();
+        self.light.look_again();
         self.arm_fd_retry();
         self.follow_sdr_fallbacks();
         // The connectors may have changed while another VT was shown.
@@ -1152,10 +1159,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                     self.lay_out_heads();
                 }
             }
-            Err(e) => {
-                tracing::warn!(%e, "the heads cannot be driven as wanted");
-                self.light_what_can_be();
-            }
+            Err(e) => tracing::warn!(%e, "the heads cannot be driven as wanted"),
         }
     }
 
@@ -1858,7 +1862,6 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         crate::app::shell::heads::served::serve(self);
         self.follow_sdr_fallbacks();
         self.follow_lid();
-        self.follow_unlit_sources();
         self.tell_no_desktop();
         self.follow_auto_hdr();
         self.follow_output_settings();
@@ -2276,6 +2279,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 // frame was drawn in.
                 h.locked_flip = h.locked_scene;
                 h.flip_epoch = Some(epoch);
+                if let Some(mirror) = &mut h.mirror {
+                    mirror.queued(matches!(of, FrameOf::Switch));
+                }
                 let queued = h.output.presenter_mut().last_queued();
                 let start = h.drawing.take();
                 let line = h.planes.stats_line(&planes);
@@ -2354,6 +2360,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 // The screen shows the same as the scene: the last flip's frame.
                 if h.locked_scene {
                     self.runtime.state_mut().lock_frame_shown(h.id);
+                }
+                if let Some(mirror) = &mut h.mirror {
+                    mirror.unchanged(matches!(of, FrameOf::Switch));
                 }
                 let t_damage = h.damage_since.take();
                 if let Some(stats) = &mut h.stats {

@@ -6,6 +6,7 @@
 //! wanted.
 
 mod colors;
+mod walk;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -28,13 +29,14 @@ use crate::app::tty::devices::SetsDevices;
 use crate::app::tty::outputs::HeadFacts;
 use crate::backend::tty::input::configure::Outcome;
 use crate::backend::tty::output_choice::{ConnectorFacts, ModeFacts};
+use crate::config::InputConfig;
 use crate::input::device::DeviceSettings;
 use crate::input::switch::{Switch, SwitchTurned};
 use crate::input::{DeviceId, DeviceInfo, InputEvent};
 use crate::output::configure::HeadId;
 use crate::testkit::fake_scanout::DrawFailure;
 use crate::testkit::fake_tty::{
-    ConfigRefusal, dp2_connector, dp4_connector, hdmi_a2_connector, mode_facts,
+    ConfigRefusal, FakeKms, dp2_connector, dp4_connector, hdmi_a2_connector, mode_facts,
 };
 use crate::testkit::tty_journal::{DeviceState, TtyJournal};
 
@@ -47,6 +49,19 @@ const LID: DeviceId = DeviceId(1);
 /// The mode the panel lists beside its 60 Hz, and KMS refuses to drive it in.
 fn fast() -> ModeFacts {
     mode_facts(320, 240, 120_000, false)
+}
+
+/// A mode of the panel's that nothing asks for unless a test does.
+fn slow() -> ModeFacts {
+    mode_facts(320, 240, 50_000, false)
+}
+
+/// A second monitor that is not plugged in yet.
+fn unplugged_other() -> ConnectorFacts {
+    ConnectorFacts {
+        connected: false,
+        ..small(hdmi_a2_connector(), 320, 240)
+    }
 }
 
 /// A seat whose devices have no settings.
@@ -78,6 +93,20 @@ impl Session {
         panel_edid: Option<&[u8]>,
         out_of_fds: &Rc<Cell<bool>>,
     ) -> Self {
+        let monitors = more.into_iter().chain([small(dp2_connector(), 600, 360)]);
+        let monitors = monitors.collect();
+        Self::start_laptop_beside(dir, outputs, monitors, panel_edid, out_of_fds, |_| {})
+    }
+
+    /// The same beside `monitors` only, KMS `set` before it is asked for anything.
+    fn start_laptop_beside(
+        dir: &tempfile::TempDir,
+        outputs: &str,
+        monitors: Vec<ConnectorFacts>,
+        panel_edid: Option<&[u8]>,
+        out_of_fds: &Rc<Cell<bool>>,
+        set: impl FnOnce(&mut FakeKms),
+    ) -> Self {
         let text = format!("[outputs]\n{outputs}\n");
         std::fs::write(dir.path().join("config.toml"), text).expect("written");
         let path = dir.path().to_str().expect("a UTF-8 path");
@@ -85,8 +114,8 @@ impl Session {
             name: "eDP-1".into(),
             ..small(dp4_connector(), 320, 240)
         };
-        panel.modes.push(fast());
-        let monitors = more.into_iter().chain([small(dp2_connector(), 600, 360)]);
+        panel.modes.extend([fast(), slow()]);
+        let monitors = monitors.into_iter();
         let heads = (monitors.map(|connector| HeadFacts::read(connector, None)))
             .chain([HeadFacts::read(panel, panel_edid)])
             .collect();
@@ -94,6 +123,7 @@ impl Session {
         let journal = TtyJournal::new();
         let (mut parts, validation) =
             super::parts_on(&cfg, LIMITS, &journal, DeviceState::new(), heads);
+        set(&mut parts.kms);
         let fails = Rc::clone(out_of_fds);
         parts.chains = super::chains_then(parts.chains, move |connector, mut chain| {
             if connector == PANEL.0 && fails.get() {
@@ -106,7 +136,10 @@ impl Session {
             lid: true,
             ..DeviceInfo::new(LID, "Lid Switch")
         };
-        s.app.input.devices.added(&lid, &mut NoSettings);
+        s.app
+            .input
+            .devices
+            .added(&lid, &InputConfig::default(), &mut NoSettings);
         s.until_no_flip_pending("the first frames are flipped");
         s
     }
@@ -133,16 +166,30 @@ impl Session {
         }
     }
 
-    /// KMS drives the panel in no mode.
-    fn refuse_the_panel(&mut self) {
-        for mode in [mode_facts(320, 240, 60_000, true), fast()] {
-            self.app.kms.refuse_chains_in(PANEL.0, mode);
+    /// KMS drives `head` in no mode.
+    fn refuse_all_of(&mut self, head: HeadId) {
+        let connector = self.app.kms.connector(head.0).expect("a connector");
+        for mode in connector.modes {
+            self.app.kms.refuse_chains_in(head.0, mode);
         }
     }
 
     fn unplug(&mut self, head: HeadId) {
         self.app.kms.set_connected(head.0, false);
         self.udev.connectors_changed();
+    }
+
+    /// `head` is unplugged, and the loop took it in just now.
+    fn unplugged(&mut self, head: HeadId) {
+        self.unplug(head);
+        self.until_app("it went", |s| s.app.identity_of(head).is_none());
+    }
+
+    /// `head` is plugged in, and the loop took it in just now.
+    fn plugged(&mut self, head: HeadId) {
+        self.app.kms.set_connected(head.0, true);
+        self.udev.connectors_changed();
+        self.until_app("it came", |s| s.app.identity_of(head).is_some());
     }
 
     /// `head` is unplugged, and plugged in again once `meanwhile` is done.
@@ -426,7 +473,7 @@ fn the_last_head_is_lit_as_the_session_comes_back() {
     let mut s = Session::start_laptop(&dir, "");
     s.replug(PANEL, |s| {
         save_fast(&dir);
-        s.refuse_the_panel();
+        s.refuse_all_of(PANEL);
     });
     s.unplug(MONITOR);
     s.until_app("nothing is lit", |s| s.heads_on().is_empty());
@@ -472,23 +519,30 @@ fn a_refused_panel_is_lit_as_the_lid_opens_over_outputs_put_off() {
     assert_eq!(s.panel_refresh(), Some(60_000));
 }
 
-/// The panel was refused while the monitor showed the desktop, and that was put off since.
+/// The panel was refused while the monitor showed the desktop, and that was put off since: by its
+/// name, which leaves the light to the panel, or with all outputs, until the lid opens.
 #[test]
-fn a_panel_refused_before_is_lit_as_the_lid_opens() {
+fn a_panel_refused_before_is_lit_once_the_monitor_is_off() {
     let _slot = GpuSlot::acquire();
-    let dir = tempfile::tempdir().expect("a directory");
-    let mut s = Session::start_laptop(&dir, "panel_off_when_lid_closed = true");
-    s.replug(PANEL, |s| {
-        save_fast(&dir);
-        s.refuse_fast(true);
-    });
-    s.power(Some(MONITOR), false);
-    assert_eq!(s.heads_on(), [], "as asked");
-
-    s.turn_lid(true);
-    s.turn_lid(false);
-    s.until_app("the panel is lit", |s| s.heads_on() == [PANEL]);
-    assert_eq!(s.panel_refresh(), Some(60_000));
+    for monitor in [Some(MONITOR), None] {
+        let dir = tempfile::tempdir().expect("a directory");
+        let mut s = Session::start_laptop(&dir, "panel_off_when_lid_closed = true");
+        s.replug(PANEL, |s| {
+            save_fast(&dir);
+            s.refuse_fast(true);
+        });
+        assert_eq!(s.heads_on(), [MONITOR]);
+        s.power(monitor, false);
+        if monitor.is_none() {
+            assert_eq!(s.heads_on(), [], "as asked");
+            s.turn_lid(true);
+            assert_eq!(s.heads_on(), [], "it lights nothing");
+            s.turn_lid(false);
+        }
+        s.until_app("the panel is lit", |s| s.heads_on() == [PANEL]);
+        assert_eq!(s.panel_refresh(), Some(60_000));
+        s.end();
+    }
 }
 
 /// The way that lights the last head has to wait for file descriptors: it is wanted until then.
@@ -528,7 +582,7 @@ fn the_mirror_of_a_head_that_cannot_be_lit_is_lit_as_the_last_head() {
         let mirror = "[[output]]\nmatch = { connector = \"HDMI-A-2\" }\nmirror = \"eDP-1\"\n";
         let mirror = format!("{mirror}mode = \"320x240@120\"\n");
         std::fs::write(dir.path().join("outputs.toml"), mirror).expect("written");
-        s.refuse_the_panel();
+        s.refuse_all_of(PANEL);
         s.app.kms.refuse_chains_in(OTHER.0, fast());
         s.app.kms.set_connected(OTHER.0, true);
     });
@@ -623,6 +677,80 @@ fn a_panel_put_off_before_is_on_as_the_last_head_left_under_the_lid() {
     s.until_app("the panel is on", |s| s.heads_on() == [PANEL]);
 }
 
+/// The panel is off by name as the monitor that shows the desktop goes, and the other one there
+/// cannot be lit: that one is wanted on all the same, and shows nothing.
+#[test]
+fn a_panel_put_off_is_on_beside_a_monitor_that_cannot_be_lit() {
+    let _slot = GpuSlot::acquire();
+    let dir = tempfile::tempdir().expect("a directory");
+    let lid = "panel_off_when_lid_closed = true";
+    let mut s = Session::start_laptop_and(&dir, lid, vec![unplugged_other()]);
+    s.refuse_all_of(OTHER);
+    s.power(Some(PANEL), false);
+    s.plugged(OTHER);
+    assert_eq!(s.heads_on(), [MONITOR]);
+    assert!(s.app.desired.enabled(OTHER).is_some(), "wanted, and dark");
+    s.turn_lid(true);
+    assert_eq!(s.heads_on(), [MONITOR]);
+
+    s.unplugged(MONITOR);
+    assert_eq!(s.heads_on(), [PANEL]);
+    s.turn_lid(false);
+    assert_eq!(s.heads_on(), [PANEL]);
+}
+
+/// The same as the lid opens: the monitor was put off by name before.
+#[test]
+fn an_opened_lid_lights_the_panel_beside_a_monitor_that_cannot_be_lit() {
+    let _slot = GpuSlot::acquire();
+    let dir = tempfile::tempdir().expect("a directory");
+    let lid = "panel_off_when_lid_closed = true";
+    let mut s = Session::start_laptop_and(&dir, lid, vec![unplugged_other()]);
+    s.refuse_all_of(OTHER);
+    s.plugged(OTHER);
+    s.power(None, false);
+    assert_eq!(s.heads_on(), [], "as asked");
+    s.turn_lid(true);
+    assert_eq!(s.heads_on(), [], "it lights nothing");
+
+    s.turn_lid(false);
+    assert_eq!(s.heads_on(), [PANEL]);
+}
+
+/// The monitor the desktop is on under the lid is off for the idleness, or with all the others,
+/// and is put off by name then: what is wanted of it is as before, and why is not.
+#[test]
+fn a_dark_monitor_put_off_by_name_lights_the_covered_panel() {
+    let _slot = GpuSlot::acquire();
+    type Before = (&'static str, fn(&mut Session));
+    let before: [Before; 2] = [
+        ("idle", |s| {
+            s.app.runtime.state_mut().dpms_idle();
+            s.until_app("it is off", |s| s.heads_on().is_empty());
+        }),
+        ("all put off", |s| s.power(None, false)),
+    ];
+    for (what, goes_dark) in before {
+        let dir = tempfile::tempdir().expect("a directory");
+        let mut s = Session::start_laptop(&dir, "panel_off_when_lid_closed = true");
+        s.turn_lid(true);
+        goes_dark(&mut s);
+        for _ in 0..3 {
+            s.iterate(None);
+        }
+        assert_eq!(s.heads_on(), [], "{what}: it stays so");
+
+        let off = Request::OutputPower {
+            output: OutputSelector::Named("DP-2".into()),
+            on: false,
+        };
+        assert_eq!(answer(&mut s.app, off), Response::Ok(Value::Null));
+        s.iterate(None);
+        assert_eq!(s.heads_on(), [PANEL], "{what}");
+        s.end();
+    }
+}
+
 /// The monitor's power on is refused: it does not show the desktop, and the panel goes on to.
 #[test]
 fn a_monitor_that_cannot_be_powered_on_does_not_take_the_desktop() {
@@ -645,6 +773,15 @@ fn a_monitor_that_cannot_be_powered_on_does_not_take_the_desktop() {
         s.iterate(None);
     }
     assert_eq!(s.heads_on(), [PANEL]);
+    s.app.runtime.state_mut().user_activity();
+    for _ in 0..3 {
+        s.iterate(None);
+    }
+    assert_eq!(
+        s.heads_on(),
+        [PANEL],
+        "an input leaves it to an explicit on"
+    );
 }
 
 /// The lid that opens over a panel it covered is the user at the laptop. The setting turned off
@@ -685,7 +822,10 @@ fn only_a_lid_that_opens_over_the_panel_is_the_users_activity() {
         lid: true,
         ..DeviceInfo::new(LID, "Lid Switch")
     };
-    s.app.input.devices.added(&lid, &mut NoSettings);
+    s.app
+        .input
+        .devices
+        .added(&lid, &InputConfig::default(), &mut NoSettings);
     s.turn_lid(true);
     s.turn_lid(false);
     assert_eq!(s.heads_on(), [MONITOR, PANEL]);

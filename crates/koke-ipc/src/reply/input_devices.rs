@@ -91,7 +91,7 @@ pub struct InputMapping {
     /// - for a touch screen of which no monitor is known to be its own: the panel of the machine
     ///   (`likely-built-in`) or the only monitor that may be (`only-output`);
     /// - nothing, though no output is given: a touch screen whose monitor is off (`dark`) or not
-    ///   connected (`away`).
+    ///   connected (`away`), or may be one that went (`may-be-away`).
     ///
     /// Later versions may have more.
     pub reason: String,

@@ -7,6 +7,8 @@ use std::ops::RangeInclusive;
 use garde::Validate;
 use serde::Deserialize;
 
+#[cfg(test)]
+use super::bindings::command_schema;
 use super::bindings::{BindingAction, MAX_VT, valid_command};
 use super::{Problem, validate_section, wire};
 use crate::input::binding;
@@ -182,7 +184,7 @@ struct BindingSettings {
     action: Option<GestureAction>,
     /// Program and arguments to start, without a shell.
     #[garde(inner(custom(valid_command)))]
-    #[cfg_attr(test, schemars(length(min = 1)))]
+    #[cfg_attr(test, schemars(transform = command_schema))]
     spawn: Option<Vec<String>>,
     /// Virtual terminal to switch to.
     #[garde(range(min = 1, max = MAX_VT))]
