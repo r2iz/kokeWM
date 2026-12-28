@@ -12,9 +12,10 @@
 //! whether a new size or a change of the outputs put one off its virtual output. It takes a side
 //! to the pointer's or to the monitors, and lets no window onto a virtual output that the user
 //! has no hold of. Whether a dialog opens beside its window or on the monitors is read too: it may
-//! open on a virtual output only with a window that is there by the steps. So is on which output a
-//! window is that is sent with its dialogs, which go along from that one alone; and on which side one
-//! that does not show is while it waits to go to another.
+//! open on a virtual output only with a window that is there by the steps, the one that it is of,
+//! or the last it was of since it first showed, unless the user took it there itself since. So is on
+//! which output a window is that is sent with its dialogs, which go along from that one alone; and
+//! on which side one that does not show is while it waits to go to another.
 //!
 //! Some of what is left open (docs/design/open-items.md) is kept out of the steps: the user
 //! resizes by the right and lower edges only, to no less than [`SEEN`], and moves the pointer onto
@@ -157,6 +158,9 @@ struct Desktop {
     opening: Vec<Opening>,
     /// The window that each dialog is one of, which may be yet to show itself.
     parents: BTreeMap<WindowId, WindowId>,
+    /// The last window that each was a dialog of since it first showed, unless it was taken or sent
+    /// to another side since.
+    came_with: BTreeMap<WindowId, WindowId>,
     minimized: BTreeSet<WindowId>,
     /// Tabs that were made and not shown yet.
     unmapped: Vec<Toplevel>,
@@ -206,6 +210,7 @@ impl Desktop {
             windows: vec![(toplevel, first)],
             opening: Vec::new(),
             parents: BTreeMap::new(),
+            came_with: BTreeMap::new(),
             minimized: BTreeSet::new(),
             unmapped: Vec::new(),
             monitors,
@@ -320,6 +325,9 @@ impl Desktop {
             Some(on) => self.on.insert(id, on),
             None => self.on.remove(&id),
         };
+        if was != side {
+            self.came_with.remove(&id);
+        }
         if at_once {
             self.before.retain(|before| before.0 != id);
         } else if was != side {
@@ -670,7 +678,7 @@ impl Desktop {
 
     /// What a client does with its dialogs, and what becomes of their windows meanwhile.
     fn dialog_step(&mut self, random: &mut Random) {
-        let what = random.below(18);
+        let what = random.below(19);
         self.done.push(format!("d{what}:"));
         match what {
             0..=3 if self.windows.len() + self.opening.len() < 8 => self.new_dialog(random),
@@ -700,7 +708,7 @@ impl Desktop {
             13 => self.change_parent(random),
             14 => self.close(random),
             15 => self.minimize(random),
-            16 => self.hide(random),
+            16 | 17 => self.hide(random),
             _ => {
                 if let Some((of, gone)) = self.shares.pop() {
                     self.note(format!("go {gone:?}, and another comes there"));
@@ -825,23 +833,46 @@ impl Desktop {
         there.iter().copied().filter(kin).collect()
     }
 
-    /// The side that window `id`, which does not show, may open on beside the monitors: that of the
-    /// window it is a dialog of; for one that its client hid and that is no dialog, the one it was
-    /// on.
-    fn may_open_on(&self, id: WindowId) -> Side {
-        let hid = |opening: &Opening| opening.hid && opening.window.1 == id;
-        if !self.parents.contains_key(&id) && self.opening.iter().any(hid) {
-            return self.side(id);
-        }
-        let up = std::iter::successors(Some(id), |of| self.parents.get(of).copied()).skip(1);
-        let shows = |of: &WindowId| self.windows.iter().any(|(_, shown)| shown == of);
-        // One that does not show takes none along.
-        { up }.find(shows).and_then(|of| self.side(of))
+    /// The window that window `id` is a dialog of, or came to its side with.
+    fn company(&self, id: WindowId) -> Option<WindowId> {
+        let came_with = || self.came_with.get(&id);
+        self.parents.get(&id).or_else(came_with).copied()
     }
 
-    /// A window that a dialog which is yet to show is one of, more often than not.
+    fn is_hid(&self, id: WindowId) -> bool {
+        let hid = |opening: &Opening| opening.hid && opening.window.1 == id;
+        self.opening.iter().any(hid)
+    }
+
+    /// The side that window `id`, which does not show, may open on beside the monitors: that of the
+    /// window it is a dialog of, or came with; for one that its client hid and that came with none,
+    /// the one it was on. And whether it does open there: kokeWM placed any that is yet to show.
+    fn may_open_on(&self, id: WindowId) -> (Side, bool) {
+        let mut certain = self.is_hid(id);
+        if certain && self.company(id).is_none() {
+            return (self.side(id), true);
+        }
+        let mut of = id;
+        // Those that came with each other end nowhere.
+        for _ in 0..STEPS {
+            let Some(up) = self.company(of) else {
+                break;
+            };
+            let hid = self.is_hid(up);
+            // One that does not show takes none along.
+            if self.windows.iter().any(|(_, shown)| *shown == up) || hid && self.side(up).is_none()
+            {
+                return (self.side(up), certain);
+            }
+            certain &= hid;
+            of = up;
+        }
+        (MONITORS, certain)
+    }
+
+    /// A window that a dialog which does not show is one of, or came with, more often than not.
     fn parent_in_wait(&mut self, random: &mut Random) -> Toplevel {
-        let of = |opening: &Opening| self.parents.get(&opening.window.1);
+        let of = |opening: &Opening| self.company(opening.window.1);
         let awaited: BTreeSet<_> = self.opening.iter().filter_map(of).collect();
         let awaited = |window: &&Toplevel| awaited.contains(&window.1);
         let awaited: Vec<_> = self.windows.iter().filter(awaited).copied().collect();
@@ -920,11 +951,19 @@ impl Desktop {
         self.last = Some(id);
     }
 
-    /// Window `id` opened, in no hand: beside the window it is a dialog of, or on the monitors.
+    /// Window `id` opened, in no hand: beside the window it is a dialog of, or on the monitors, where
+    /// it stays if it was there.
     fn opened(&mut self, id: WindowId) {
         let beside = self.fixture.state().desk_bound_for(id) != Desk::Monitors;
-        let side = self.may_open_on(id).filter(|_| beside);
+        let (side, certain) = self.may_open_on(id);
+        let was_there = self.side(id).is_some();
+        let side = side.filter(|_| beside || certain && was_there);
+        let came_with = self.came_with.get(&id).copied();
         self.goes(id, side, false);
+        // The user did not take it to where that one is.
+        if let Some(of) = came_with.filter(|_| side.is_some()) {
+            self.came_with.insert(id, of);
+        }
     }
 
     /// The client makes a window a dialog of another one, or of none.
@@ -947,6 +986,7 @@ impl Desktop {
 
     fn is_of(&mut self, dialog: Toplevel, of: Option<Toplevel>) {
         self.note(format!("{:?} is of {:?}", dialog.1, of.map(|of| of.1)));
+        self.leaves_parent(dialog.1);
         let set = match of {
             Some(of) => {
                 self.parents.insert(dialog.1, of.1);
@@ -968,6 +1008,7 @@ impl Desktop {
         else {
             return;
         };
+        let up = self.company(id);
         if opening.is_some() {
             self.opening.retain(|other| other.window.1 != id);
             // Those of one that does not show are of none.
@@ -976,6 +1017,10 @@ impl Desktop {
         self.note(format!("close {id:?}"));
         self.app.destroy_toplevel(toplevel).expect("a request");
         self.hands_up(id);
+        if let Some(up) = up {
+            let came = self.came_with.values_mut().filter(|of| **of == id);
+            came.for_each(|of| *of = up);
+        }
         self.goes(id, MONITORS, true);
         self.lets_go(id);
         self.left.remove(&id);
@@ -1029,9 +1074,14 @@ impl Desktop {
         });
     }
 
-    /// Takes a window that shows, and that the user has no hold of, off the list; one is left.
+    /// Takes a window that shows, and that the user has no hold of, off the list; one is left. More
+    /// often than not one that came to a virtual output with another.
     fn let_go_of(&mut self, random: &mut Random) -> Option<Toplevel> {
-        let window @ (_, id) = self.parent_in_wait(random);
+        let came =
+            |window: &&Toplevel| self.side(window.1).is_some() && self.company(window.1).is_some();
+        let came: Vec<_> = self.windows.iter().filter(came).copied().collect();
+        let came = random.of(&came).filter(|_| random.below(3) > 0);
+        let window @ (_, id) = came.unwrap_or_else(|| self.parent_in_wait(random));
         let held = self.is_held(id) || matches!(self.held, Some(Held::Drag(_)));
         if held || self.windows.len() < 2 {
             return None;
@@ -1042,12 +1092,26 @@ impl Desktop {
 
     /// Window `id` shows no more: its dialogs are those of the window that it was a dialog of.
     fn hands_up(&mut self, id: WindowId) {
+        self.leaves_parent(id);
         let up = self.parents.remove(&id);
         for dialog in self.dialogs_of(id) {
+            self.leaves_parent(dialog);
             match up {
                 Some(up) => self.parents.insert(dialog, up),
                 None => self.parents.remove(&dialog),
             };
+        }
+    }
+
+    /// Window `id` is no dialog of its window from now on, or one of another: if it ever showed, it
+    /// came with that one.
+    fn leaves_parent(&mut self, id: WindowId) {
+        let made = self.opening.iter().filter(|opening| !opening.hid);
+        let mut made = made.map(|opening| &opening.window).chain(&self.unmapped);
+        if let Some(&of) = self.parents.get(&id)
+            && made.all(|other| other.1 != id)
+        {
+            self.came_with.insert(id, of);
         }
     }
 
@@ -1107,7 +1171,7 @@ impl Desktop {
             self.map(tab);
             if self.stray.take() == Some(tab.1) {
                 let on = self.fixture.state().windows().desk(tab.1);
-                let beside = self.may_open_on(tab.1).map(Desk::Virtual);
+                let beside = self.may_open_on(tab.1).0.map(Desk::Virtual);
                 if on == Desk::Monitors || Some(on) == beside {
                     self.opened(tab.1);
                 }

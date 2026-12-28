@@ -858,7 +858,7 @@ fn a_size_taken_late_is_where_the_next_monitor_is() {
 }
 
 /// The user takes hold of `window`, on output `on`, near its corner, to move it.
-fn take_hold(fixture: &mut Fixture, window: WindowId, on: OutputId) {
+pub(super) fn take_hold(fixture: &mut Fixture, window: WindowId, on: OutputId) {
     take_hold_to(fixture, window, on, Interaction::Move);
 }
 

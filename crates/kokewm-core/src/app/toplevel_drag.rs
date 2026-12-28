@@ -233,6 +233,7 @@ impl State {
             return false;
         };
         self.forget_restored(id);
+        self.windows.forget_company(id);
         let _known = self.windows.apply(WmOp::SetMinimized(id, false));
         self.transitions
             .choose(TransitionTarget::Open(id), TransitionChoice::AtOnce);

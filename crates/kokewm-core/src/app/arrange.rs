@@ -314,10 +314,11 @@ impl State {
     }
 
     /// Window `id` is to go to `desk`, as `batch` decides now: if that is another one than it went
-    /// to, a press on it before has it no more.
+    /// to, a press on it before has it no more, and it goes there for no parent it had before.
     fn sent_to(&mut self, id: WindowId, desk: Desk, batch: &Batch) {
         if desk != self.going_desk(id, batch) {
             self.press_lets_go(id);
+            self.windows.forget_company(id);
         }
     }
 

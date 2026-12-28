@@ -510,7 +510,7 @@ impl State {
         let mut of = id;
         // As many as there are, should the parents ever make a loop.
         for _ in self.windows.iter() {
-            let Some(parent) = self.windows.parent(of) else {
+            let Some(parent) = self.windows.company(of) else {
                 break;
             };
             let desk = self.desk_bound_for(parent);
@@ -523,11 +523,11 @@ impl State {
     }
 
     /// Window `id` is about to map at `size`: the one place that decides on which desk. That is a
-    /// virtual output only while its parent is there ([`Self::parent_desk`]), or, for one that was
-    /// mapped before and has no parent, if it was there: nobody sends a window that has yet to
-    /// show. It was put on one before, as things were then; the places that batches hold for it
-    /// there, its size mode and where it goes back to go along with it. Only the user's hand takes
-    /// it elsewhere yet ([`Self::map_where_dragged`]).
+    /// virtual output only while its parent, or the last it had since it first mapped, is there
+    /// ([`Self::parent_desk`]), or, for one that was mapped before and has neither, if it was there:
+    /// nobody sends a window that has yet to show. It was put on one before, as things were then;
+    /// the places that batches hold for it there, its size mode and where it goes back to go along
+    /// with it. Only the user's hand takes it elsewhere yet ([`Self::map_where_dragged`]).
     fn settle_desk(&mut self, id: WindowId, size: Size<f64, GlobalLogical>) {
         let Some(at) = self.windows.position(id) else {
             // The policy has not answered (or its answer was refused).
@@ -541,7 +541,7 @@ impl State {
             return;
         };
         let (on, bound) = (self.windows.desk(id), self.desk_bound_for(id));
-        let opens_again = self.windows.parent(id).is_none() && self.windows.was_mapped(id);
+        let opens_again = self.windows.company(id).is_none() && self.windows.was_mapped(id);
         let to = match bound {
             Desk::Virtual(_) if !opens_again => self.parent_desk(id),
             _ => bound,

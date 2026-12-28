@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Where a dialog of a window on a virtual output opens (ADR-051): there only while its window is
 //! there, or goes there, as the dialog first shows; and nothing that was decided for it before
-//! takes it there later.
+//! takes it there later. One that its client hid opens again by the same rule, whether its client
+//! names its window again or not, until the user takes it there itself.
 
 use super::VirtualId;
-use super::belonging_tests::{assert_only_on, bind_outputs, drawn_window, point_at, settle};
+use super::belonging_tests::{
+    assert_only_on, bind_outputs, drawn_window, point_at, settle, take_hold,
+};
 use super::desk_tests::{area, come, declare_workspaces, go, holds, rect_of, send};
 use crate::app::policy::bridge::Effect;
 use crate::input::OutputId;
-use crate::testkit::client::{ClientToplevel, TestClient};
+use crate::testkit::client::{ClientToplevel, ClientToplevelDrag, TestClient};
 use crate::testkit::fixture::Fixture;
 use crate::testkit::input_codes::BTN_LEFT;
 use crate::wm::groups::GroupId;
@@ -37,6 +40,28 @@ enum Leaves {
     SentBackAndCloses,
     Closes,
 }
+
+/// In which order a dialog that shows, and its window, go out of sight, or are none of each other's
+/// any more, before the window [leaves](Leaves).
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Parts {
+    DialogHidesFirst,
+    WindowHidesFirst,
+    /// Its client takes its window from it, and hides it.
+    TakenAndHidden,
+    /// Its client takes its window from it, and hides it once the window left.
+    Taken,
+    /// Its client hides it once the window left.
+    Stays,
+}
+
+const PARTS: [Parts; 5] = [
+    Parts::DialogHidesFirst,
+    Parts::WindowHidesFirst,
+    Parts::TakenAndHidden,
+    Parts::Taken,
+    Parts::Stays,
+];
 
 const LEAVES: [Leaves; 4] = [
     Leaves::SentBack,
@@ -104,6 +129,62 @@ impl Shared {
             }
             Leaves::SentBack => {}
         }
+    }
+
+    /// A dialog of `of` that shows on the virtual output beside it.
+    fn shown_dialog(&mut self, of: ClientToplevel) -> Toplevel {
+        let (dialog, id) = self.dialog(of);
+        self.show(dialog);
+        assert_only_on(&mut self.fixture, id, Some(self.made.1));
+        (dialog, id)
+    }
+
+    fn hide(&mut self, toplevel: ClientToplevel) {
+        self.app.unmap(toplevel).expect("a request");
+        self.roundtrip();
+    }
+
+    /// The window and `dialog`, which show, part. The window shows then, also if it was hidden.
+    fn part(&mut self, dialog: ClientToplevel, how: Parts) {
+        let window = self.window.0;
+        let hidden = match how {
+            Parts::DialogHidesFirst => &[dialog, window][..],
+            Parts::WindowHidesFirst => &[window, dialog],
+            Parts::TakenAndHidden => &[dialog],
+            Parts::Taken | Parts::Stays => &[],
+        };
+        if let Parts::TakenAndHidden | Parts::Taken = how {
+            self.app.unset_parent(dialog).expect("a request");
+            self.roundtrip();
+        }
+        for &toplevel in hidden {
+            self.hide(toplevel);
+        }
+        if hidden.contains(&window) {
+            self.show(window);
+            assert_only_on(&mut self.fixture, self.window.1, Some(self.made.1));
+        }
+    }
+
+    /// The user drags `tab`, which does not show, out of another window, on the monitor.
+    fn drag_out(&mut self, tab: ClientToplevel) -> ClientToplevelDrag {
+        self.app.create_data_device().expect("a data device");
+        let other = self.fixture.map_toplevel(&mut self.app);
+        let other = other.expect("a window on the monitor");
+        let under = self.fixture.state().windows().focus().expect("it");
+        let drag = self.app.prepare_toplevel_drag(MIME).expect("a drag");
+        let corner = rect_of(&self.fixture, under).origin();
+        let (x, y) = (corner.x() + 20.0, corner.y() + 20.0);
+        point_at(&mut self.fixture, self.monitor, x, y);
+        self.fixture.button(BTN_LEFT, true);
+        self.roundtrip();
+        let started = self.app.start_drag(other, MIME, b"a tab", false);
+        started.expect("a request");
+        self.roundtrip();
+        let attached = self.app.attach_to_drag(&drag, tab, (20, 8));
+        attached.expect("a request");
+        self.roundtrip();
+        drag
     }
 
     fn send_back(&mut self, id: WindowId) {
@@ -371,6 +452,227 @@ fn a_dialog_of_a_window_that_opened_again_opens_beside_it() {
     assert_only_on(&mut shared.fixture, id, made);
 }
 
+/// A dialog that showed on the virtual output with its window opens again on the monitors once that
+/// left, though its client does not name its window again, whichever of the two went first.
+#[test]
+fn a_dialog_opens_again_on_the_monitors_once_its_window_left() {
+    for parts in PARTS {
+        for how in LEAVES {
+            let mut shared = Shared::new();
+            let (dialog, id) = shared.shown_dialog(shared.window.0);
+            shared.part(dialog, parts);
+            shared.leaves(how);
+            if let Parts::Taken | Parts::Stays = parts {
+                shared.hide(dialog);
+            }
+            shared.show(dialog);
+            shared.assert_on_the_monitor(id, &format!("{parts:?}, {how:?}"));
+        }
+    }
+}
+
+/// It opens there again while its window shows there, as often as its client hides it, which never
+/// names its window again; and on the monitors once the window left, after any of those.
+#[test]
+fn a_dialog_opens_again_beside_its_window_as_often_as_it_hides() {
+    for parts in PARTS {
+        for how in LEAVES {
+            let mut shared = Shared::new();
+            let made = Some(shared.made.1);
+            let (dialog, id) = shared.shown_dialog(shared.window.0);
+            shared.part(dialog, parts);
+            for title in ["once", "twice"] {
+                // Hidden already, or hidden here.
+                if shared.fixture.state().windows().is_mapped(id) {
+                    shared.hide(dialog);
+                }
+                shared.app.set_title(dialog, title).expect("a request");
+                shared.show(dialog);
+                assert_only_on(&mut shared.fixture, id, made);
+            }
+            shared.hide(dialog);
+            shared.leaves(how);
+            shared.show(dialog);
+            shared.assert_on_the_monitor(id, &format!("{parts:?}, {how:?}"));
+        }
+    }
+}
+
+/// While its window is hidden, it has none there to open beside. On the monitors it is there for no
+/// window any more: it stays when its window shows again, and is where the user sends it then.
+#[test]
+fn a_dialog_that_opens_again_before_its_window_is_on_the_monitors() {
+    for window_first in [false, true] {
+        let mut shared = Shared::new();
+        let (window, sent) = shared.window;
+        let (dialog, id) = shared.shown_dialog(window);
+        let order = match window_first {
+            true => [window, dialog],
+            false => [dialog, window],
+        };
+        for toplevel in order {
+            shared.hide(toplevel);
+        }
+        shared.show(dialog);
+        shared.assert_on_the_monitor(id, &format!("window first: {window_first}"));
+        shared.show(window);
+        assert_only_on(&mut shared.fixture, sent, Some(shared.made.1));
+        shared.hide(dialog);
+        shared.show(dialog);
+        shared.assert_on_the_monitor(id, "its window is back");
+        send(&mut shared.fixture, id);
+        shared.send_back(sent);
+        shared.hide(dialog);
+        shared.show(dialog);
+        assert_only_on(&mut shared.fixture, id, Some(shared.made.1));
+    }
+}
+
+/// It opens on another virtual output if its window was sent there meanwhile, as if its client named
+/// that again. The user did not take it there: it opens by its window still.
+#[test]
+fn a_dialog_that_followed_its_window_elsewhere_opens_again_by_it_still() {
+    for (how, named_again) in LEAVES.iter().flat_map(|&how| [(how, false), (how, true)]) {
+        let mut shared = Shared::new();
+        let window = shared.window.0;
+        let (dialog, id) = shared.shown_dialog(window);
+        shared.hide(dialog);
+        shared.made = come(&mut shared.fixture);
+        send(&mut shared.fixture, shared.window.1);
+        if named_again {
+            shared.app.set_parent(dialog, window).expect("a parent");
+            shared.app.commit(dialog).expect("a commit");
+            shared.roundtrip();
+        }
+        shared.show(dialog);
+        assert_only_on(&mut shared.fixture, id, Some(shared.made.1));
+        shared.hide(dialog);
+        shared.leaves(how);
+        shared.show(dialog);
+        shared.assert_on_the_monitor(id, &format!("{how:?}"));
+    }
+}
+
+/// How the user takes a window to a virtual output.
+#[derive(Copy, Clone, Debug)]
+enum Takes {
+    Sends,
+    Drags,
+    /// The dialog opens in the user's hand.
+    DragsOut,
+}
+
+/// One that the user took there itself since is there for no other window any more: it opens again
+/// where it was.
+#[test]
+fn a_dialog_that_the_user_took_over_itself_opens_again_where_it_was() {
+    for takes in [Takes::Sends, Takes::Drags, Takes::DragsOut] {
+        for parts in [Parts::TakenAndHidden, Parts::Taken] {
+            for how in [Leaves::SentBack, Leaves::SentBackAndCloses, Leaves::Closes] {
+                let mut shared = Shared::new();
+                let made = shared.made.1;
+                let (dialog, id) = shared.shown_dialog(shared.window.0);
+                shared.part(dialog, parts);
+                if parts == Parts::TakenAndHidden {
+                    shared.show(dialog);
+                }
+                shared.leaves(how);
+                assert_only_on(&mut shared.fixture, id, Some(made));
+                match takes {
+                    Takes::Sends => {
+                        shared.send_back(id);
+                        assert_only_on(&mut shared.fixture, id, Some(shared.monitor));
+                        send(&mut shared.fixture, id);
+                    }
+                    Takes::Drags => {
+                        take_hold(&mut shared.fixture, id, made);
+                        point_at(&mut shared.fixture, shared.monitor, 300.0, 200.0);
+                        assert_only_on(&mut shared.fixture, id, Some(shared.monitor));
+                        point_at(&mut shared.fixture, made, 300.0, 200.0);
+                        shared.fixture.button(BTN_LEFT, false);
+                    }
+                    Takes::DragsOut => {
+                        shared.hide(dialog);
+                        let _drag = shared.drag_out(dialog);
+                        point_at(&mut shared.fixture, made, 300.0, 200.0);
+                        shared.show(dialog);
+                        shared.fixture.button(BTN_LEFT, false);
+                        shared.roundtrip();
+                    }
+                }
+                assert_only_on(&mut shared.fixture, id, Some(made));
+                for _ in 0..2 {
+                    shared.hide(dialog);
+                    shared.show(dialog);
+                    assert_only_on(&mut shared.fixture, id, Some(made));
+                }
+            }
+        }
+    }
+}
+
+/// One that the user only moves on the virtual output, or sends there again, came with its window
+/// still.
+#[test]
+fn a_dialog_moved_where_it_is_opens_again_by_its_window_still() {
+    let mut shared = Shared::new();
+    let made = shared.made.1;
+    let (dialog, id) = shared.shown_dialog(shared.window.0);
+    shared.part(dialog, Parts::Taken);
+    shared.leaves(Leaves::SentBack);
+    take_hold(&mut shared.fixture, id, made);
+    point_at(&mut shared.fixture, made, 300.0, 200.0);
+    shared.fixture.button(BTN_LEFT, false);
+    send(&mut shared.fixture, id);
+    assert_only_on(&mut shared.fixture, id, Some(made));
+    shared.hide(dialog);
+    shared.show(dialog);
+    shared.assert_on_the_monitor(id, "moved");
+}
+
+/// The dialogs of a dialog that went, or is hidden, are of the window that one was of.
+#[test]
+fn a_dialog_of_a_dialog_that_went_opens_again_by_the_window_of_that_one() {
+    for (hides, closes) in [(true, false), (false, true), (true, true)] {
+        for back in [false, true] {
+            let mut shared = Shared::new();
+            let (between, _) = shared.shown_dialog(shared.window.0);
+            let (dialog, id) = shared.shown_dialog(between);
+            shared.hide(dialog);
+            if hides {
+                shared.hide(between);
+            }
+            if closes {
+                let closed = shared.app.destroy_toplevel(between);
+                closed.expect("a request");
+                shared.roundtrip();
+            }
+            if back {
+                shared.send_back(shared.window.1);
+            }
+            shared.show(dialog);
+            let on = if back { shared.monitor } else { shared.made.1 };
+            assert_only_on(&mut shared.fixture, id, Some(on));
+        }
+    }
+}
+
+/// A window that took the place of one that closed is not the one that the dialog came with.
+#[test]
+fn a_dialog_does_not_take_a_later_window_for_its_own() {
+    let mut shared = Shared::new();
+    let (dialog, id) = shared.shown_dialog(shared.window.0);
+    shared.hide(dialog);
+    shared.leaves(Leaves::Closes);
+    let later = shared.fixture.map_toplevel(&mut shared.app);
+    later.expect("a window on the monitor");
+    let later = shared.fixture.state().windows().focus().expect("it");
+    assert_eq!(later.parts().0, shared.window.1.parts().0, "the same slot");
+    send(&mut shared.fixture, later);
+    shared.show(dialog);
+    shared.assert_on_the_monitor(id, "closed");
+}
+
 /// A tab that the user has in hand on a monitor as it opens, or let go of there just before, is
 /// there, whatever places it was given with its window on the virtual output before, and stays
 /// there.
@@ -387,26 +689,11 @@ fn a_dialog_opens_in_the_hand_that_has_it() {
     ] {
         let case = format!("{modes:?}, its window left: {left}, in hand: {in_hand}");
         let mut shared = Shared::new();
-        shared.app.create_data_device().expect("a data device");
-        let other = shared.fixture.map_toplevel(&mut shared.app);
-        let other = other.expect("a window on the monitor");
-        let under = shared.fixture.state().windows().focus().expect("it");
         let (tab, id) = shared.dialog(shared.window.0);
         if left {
             shared.leaves(Leaves::SentBack);
         }
-        let drag = shared.app.prepare_toplevel_drag(MIME).expect("a drag");
-        let corner = rect_of(&shared.fixture, under).origin();
-        let (x, y) = (corner.x() + 20.0, corner.y() + 20.0);
-        point_at(&mut shared.fixture, shared.monitor, x, y);
-        shared.fixture.button(BTN_LEFT, true);
-        shared.roundtrip();
-        let started = shared.app.start_drag(other, MIME, b"a tab", false);
-        started.expect("a request");
-        shared.roundtrip();
-        let attached = shared.app.attach_to_drag(&drag, tab, (20, 8));
-        attached.expect("a request");
-        shared.roundtrip();
+        let _drag = shared.drag_out(tab);
         if !in_hand {
             shared.fixture.button(BTN_LEFT, false);
             shared.roundtrip();
