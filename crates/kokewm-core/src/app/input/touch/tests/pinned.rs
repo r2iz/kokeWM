@@ -20,11 +20,11 @@ use crate::input::tablet::{TabletInfo, ToolAction, ToolAxes, ToolEvent};
 
 const TABLET: DeviceId = DeviceId(7);
 
-fn config(text: &str) -> Config {
+pub(super) fn config(text: &str) -> Config {
     parse(text).expect("valid")
 }
 
-fn answered(f: &mut Fixture, awaited: RequestId) {
+pub(super) fn answered(f: &mut Fixture, awaited: RequestId) {
     f.state_mut().policy.pretend_answered(awaited);
     release_held(f.state_mut());
     f.state_mut().follow_placed_devices();
@@ -357,7 +357,7 @@ fn a_screen_out_of_use_follows_a_reload_once_the_finger_on_it_is_gone() {
 }
 
 /// The pen does `action` at `at` of its tablet, a pen display.
-fn pen(f: &mut Fixture, action: ToolAction, at: [f64; 2]) {
+pub(super) fn pen(f: &mut Fixture, action: ToolAction, at: [f64; 2]) {
     f.inject(InputEvent::Tablet(Box::new(ToolEvent {
         tablet: TABLET,
         tool: TabletToolDescriptor {
@@ -377,7 +377,9 @@ fn pen(f: &mut Fixture, action: ToolAction, at: [f64; 2]) {
 
 /// Two outputs with a window at the origin of each (the first has the focus), a pen display
 /// and a touch screen, set as `text` says with the outputs' names.
-fn pen_and_fingers(text: impl Fn(&str, &str) -> String) -> (Fixture, [String; 2], [WindowId; 2]) {
+pub(super) fn pen_and_fingers(
+    text: impl Fn(&str, &str) -> String,
+) -> (Fixture, [String; 2], [WindowId; 2]) {
     let mut f = Fixture::two_outputs().expect("two outputs");
     let names: Vec<String> = (f.state().outputs.iter())
         .map(|(_, entry)| entry.output.name())
@@ -406,7 +408,7 @@ fn pen_and_fingers(text: impl Fn(&str, &str) -> String) -> (Fixture, [String; 2]
     (f, names, ids)
 }
 
-fn focus(f: &mut Fixture, id: WindowId) {
+pub(super) fn focus(f: &mut Fixture, id: WindowId) {
     f.state_mut()
         .apply_effect(crate::app::policy::bridge::Effect::Wm(WmOp::Focus(Some(
             id,

@@ -6,6 +6,7 @@ mod ends;
 mod gestures;
 mod interleaved;
 mod manages;
+mod meant;
 mod mouse;
 mod native;
 mod palm;

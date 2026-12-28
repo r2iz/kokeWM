@@ -32,6 +32,7 @@ use self::client::{Held, PointerFocus, Unframed};
 use self::hand::Hand;
 pub(super) use self::hand::gives_lead;
 use self::together::Together;
+use super::aim::Aim;
 use super::control::{Stage, pressed_by_touch};
 use super::mapping::{Laid, OwnScreen, Span, Why};
 use super::report::PlaceReport;
@@ -101,6 +102,11 @@ impl Touches {
     /// Whether a finger is down.
     pub(super) fn touches(&self) -> bool {
         !self.fingers.is_empty()
+    }
+
+    /// The fingers that are down: each by its screen and its slot there.
+    pub(super) fn down(&self) -> impl Iterator<Item = (DeviceId, i32)> {
+        (self.fingers.iter()).map(|finger| (finger.name.screen, finger.name.slot))
     }
 
     fn is_down(&self, name: Name) -> bool {
@@ -353,6 +359,12 @@ fn lands(
     let at = place(state, &laid, at)?;
     let dark = laid.connector.is_none() && is_dark(state, at);
     (!dark).then_some((laid, at))
+}
+
+/// What a finger that comes down at `at` of `screen` now is for: none where it shows nothing.
+pub(super) fn aim(state: &State, screen: DeviceId, at: [f64; 2]) -> Option<Aim> {
+    let (laid, at) = lands(state, screen, at)?;
+    Some(Aim::at(state, laid, hand::takes(state, at)))
 }
 
 /// Whether the output at `at` shows nothing.

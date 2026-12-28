@@ -24,46 +24,77 @@ pub(crate) enum Origin {
 /// an absolute one on the same output) joins it instead of taking a place, and so does a
 /// tablet's tool or the fingers on a touch screen that only move on (`ToolEvent::absorb`,
 /// `TouchFrame::absorb`), unless one of the held events has a finger come down.
+///
+/// Each is held with the caller's note `N` of it; nothing that is noted ever joins another.
 #[derive(Debug, Default)]
-pub(crate) struct HoldQueue {
-    events: VecDeque<(InputEvent, Origin)>,
+pub(crate) struct HoldQueue<N> {
+    events: VecDeque<Held<N>>,
 }
 
-impl HoldQueue {
-    /// Holds `ev`. A full queue gives it back: the caller then lets the held events go
-    /// (`drain`) and handles `ev` after them.
-    #[cfg(test)]
+#[derive(Debug)]
+struct Held<N> {
+    event: InputEvent,
+    origin: Origin,
+    note: N,
+}
+
+#[cfg(test)]
+impl HoldQueue<()> {
     fn push(&mut self, ev: InputEvent) -> Result<(), InputEvent> {
-        self.push_from(ev, Origin::Backend)
+        self.push_from(ev, Origin::Backend, ())
     }
 
-    pub(crate) fn push_from(&mut self, ev: InputEvent, origin: Origin) -> Result<(), InputEvent> {
+    /// Lets the held events go, in order.
+    fn drain(&mut self) -> impl Iterator<Item = (InputEvent, Origin)> + '_ {
+        self.events.drain(..).map(|held| (held.event, held.origin))
+    }
+}
+
+impl<N> HoldQueue<N> {
+    /// Holds `ev`, with a `note` of it if it takes a place. A full queue gives it back: the
+    /// caller then lets the held events go ([`Self::pop`]) and handles `ev` after them.
+    pub(crate) fn push_from(
+        &mut self,
+        ev: InputEvent,
+        origin: Origin,
+        note: N,
+    ) -> Result<(), InputEvent> {
         match self.join(ev, origin) {
-            Some(ev) => self.push_apart(ev, origin),
+            Some(ev) => self.push_apart(ev, origin, note),
             None => Ok(()),
         }
     }
 
     /// Holds `ev` as [`Self::push_from`] does, but joins it to nothing: whoever gets it needs
     /// the whole way.
-    pub(crate) fn push_apart(&mut self, ev: InputEvent, origin: Origin) -> Result<(), InputEvent> {
+    pub(crate) fn push_apart(
+        &mut self,
+        event: InputEvent,
+        origin: Origin,
+        note: N,
+    ) -> Result<(), InputEvent> {
         if self.events.len() == HOLD_CAPACITY {
-            return Err(ev);
+            return Err(event);
         }
-        self.events.push_back((ev, origin));
+        self.events.push_back(Held {
+            event,
+            origin,
+            note,
+        });
         Ok(())
     }
 
     /// Joins `ev` to the last held event, if both are one motion: else gives it back.
     fn join(&mut self, ev: InputEvent, origin: Origin) -> Option<InputEvent> {
         // How far a finger went decides what it does, and one that came down did not begin yet.
-        let lands = |(ev, _): &(InputEvent, Origin)| matches!(ev, InputEvent::Touch(frame) if frame.presses());
+        let lands =
+            |held: &Held<N>| matches!(&held.event, InputEvent::Touch(frame) if frame.presses());
         let may_begin = matches!(ev, InputEvent::Touch(_)) && self.events.iter().any(lands);
         let last = self
             .events
             .back_mut()
-            .filter(|(_, from)| *from == origin && !may_begin)
-            .map(|(ev, _)| ev);
+            .filter(|held| held.origin == origin && !may_begin)
+            .map(|held| &mut held.event);
         match (last, ev) {
             (
                 Some(InputEvent::PointerMotion {
@@ -114,20 +145,21 @@ impl HoldQueue {
         }
     }
 
-    /// Lets the held events go, in order.
-    pub(crate) fn drain(&mut self) -> impl Iterator<Item = (InputEvent, Origin)> + '_ {
-        self.events.drain(..)
-    }
-
     /// Lets the first held event go.
     pub(crate) fn pop(&mut self) -> Option<(InputEvent, Origin)> {
-        self.events.pop_front()
+        let held = self.events.pop_front()?;
+        Some((held.event, held.origin))
+    }
+
+    /// The held events with their notes, in order.
+    pub(crate) fn each_mut(&mut self) -> impl Iterator<Item = (&mut InputEvent, &mut N)> {
+        (self.events.iter_mut()).map(|held| (&mut held.event, &mut held.note))
     }
 
     pub(crate) fn pointer_motion_pending(&self) -> bool {
-        self.events.iter().any(|(event, _)| {
+        self.events.iter().any(|held| {
             matches!(
-                event,
+                held.event,
                 InputEvent::PointerMotion { .. }
                     | InputEvent::PointerMotionAbsolute { .. }
                     | InputEvent::Tablet(_)
@@ -143,7 +175,7 @@ impl HoldQueue {
     /// Whether an event of a tool on tablet `device`, or of the fingers on that touch screen, is
     /// held.
     pub(crate) fn has_touches_of(&self, device: DeviceId) -> bool {
-        self.events.iter().any(|(event, _)| match event {
+        self.events.iter().any(|held| match &held.event {
             InputEvent::Tablet(event) => event.tablet == device,
             InputEvent::Touch(frame) => frame.screen == device,
             _ => false,
@@ -152,15 +184,15 @@ impl HoldQueue {
 
     /// Drops the held events that `goes` holds for. The others keep their order.
     pub(crate) fn discard(&mut self, goes: impl Fn(&InputEvent) -> bool) {
-        self.events.retain(|(event, _)| !goes(event));
+        self.events.retain(|held| !goes(&held.event));
     }
 
     /// The keys of the seat's keyboard down once the held input goes on: `down` (those down
     /// now) with the held presses and releases, in order.
     pub(crate) fn keys_down(&self, down: impl IntoIterator<Item = Keycode>) -> Vec<Keycode> {
         let mut down = Vec::from_iter(down);
-        for (event, _) in &self.events {
-            match event {
+        for held in &self.events {
+            match &held.event {
                 InputEvent::Key {
                     code,
                     pressed,
@@ -278,7 +310,7 @@ mod tests {
         ] {
             queue.push(event).expect("room");
         }
-        let of = |queue: &HoldQueue| [1, 2, 3].map(|id| queue.has_touches_of(DeviceId(id)));
+        let of = |queue: &HoldQueue<()>| [1, 2, 3].map(|id| queue.has_touches_of(DeviceId(id)));
         assert_eq!(of(&queue), [true, true, false]);
         queue.discard(|event| matches!(event, InputEvent::Tablet(_)));
         assert_eq!(of(&queue), [false, true, false]);
@@ -332,7 +364,8 @@ mod tests {
     fn fingers_that_come_down_are_told_of_wherever_they_go() {
         let at = |x: f64| [x, 0.5];
         let there = |x: f64, time_us| fingers(1, &[(0, FingerAction::Motion(at(x)))], time_us);
-        let told = |queue: &mut HoldQueue| Vec::from_iter(queue.drain().map(|(event, _)| event));
+        let told =
+            |queue: &mut HoldQueue<()>| Vec::from_iter(queue.drain().map(|(event, _)| event));
         let mut queue = HoldQueue::default();
         let down = fingers(1, &[(0, FingerAction::Down(at(0.1)))], 0);
         let all = [down, there(0.3, 1), there(0.1, 2)];
@@ -344,7 +377,7 @@ mod tests {
         // One that came down before the wait, as whoever has it says.
         for event in &all[1..] {
             queue
-                .push_apart(event.clone(), Origin::Backend)
+                .push_apart(event.clone(), Origin::Backend, ())
                 .expect("room");
         }
         assert_eq!(told(&mut queue), all[1..]);
@@ -385,7 +418,7 @@ mod tests {
         let first = motion(20., 2., 1);
         let second = motion(1., 1., 2);
         queue
-            .push_from(first.clone(), super::Origin::VirtualPointer)
+            .push_from(first.clone(), super::Origin::VirtualPointer, ())
             .unwrap();
         queue.push(second.clone()).unwrap();
         assert_eq!(queue.pop(), Some((first, super::Origin::VirtualPointer)));
@@ -497,7 +530,7 @@ mod tests {
             "50 went up, 64 went down and up"
         );
         assert_eq!(
-            HoldQueue::default().keys_down([Keycode::new(50)]),
+            HoldQueue::<()>::default().keys_down([Keycode::new(50)]),
             [Keycode::new(50)]
         );
 

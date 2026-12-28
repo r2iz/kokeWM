@@ -43,6 +43,7 @@ use smithay::utils::{SERIAL_COUNTER, Serial};
 
 pub(super) use self::grab::ToolGrab;
 use self::tool::{Down, Near, Place, Tool, axis_frame, send_contact, send_leave};
+use super::aim::Aim;
 use super::control::{self, Stage};
 use super::mapping::{Laid, OwnScreen, Span, Why};
 use super::report::PlaceReport;
@@ -102,6 +103,15 @@ enum Lead {
 }
 
 impl Tablets {
+    /// What each tool touches or holds down.
+    pub(super) fn down(&self) -> impl Iterator<Item = (&ToolId, Contact)> {
+        let near = self
+            .tools
+            .iter()
+            .filter_map(|(id, tool)| Some((id, tool.near.as_ref()?)));
+        near.flat_map(|(id, near)| near.down.iter().map(move |down| (id, down.contact)))
+    }
+
     fn near(&self, tool: &ToolId) -> Option<&Near> {
         self.tools.get(tool)?.near.as_ref()
     }
@@ -265,6 +275,22 @@ pub(super) fn handle(state: &mut State, event: &ToolEvent, stage: Stage) {
     if !outer {
         state.settle_pointer();
     }
+}
+
+/// What the press of `event` is for now: none if it is for whatever the tool is on when it comes,
+/// as it moves the pointer from where that is.
+pub(super) fn aim(state: &State, event: &ToolEvent) -> Option<Aim> {
+    let tool = identity(&event.tool, event.tablet);
+    if moves_as_a_mouse(state, &tool, event.tablet) {
+        return None;
+    }
+    let laid = laid(state, event.tablet)?;
+    let tablet = state.input.tablets.plugged.get(&event.tablet)?;
+    let at = (laid.space.place(event.at)).and_then(|at| onto_desktop(at, &state.desktop()));
+    Some(match at.filter(|_| tablet.is_display()) {
+        Some(at) => Aim::at(state, laid, at),
+        None => Aim::unseen(laid),
+    })
 }
 
 fn step(state: &mut State, event: &ToolEvent, stage: Stage) {

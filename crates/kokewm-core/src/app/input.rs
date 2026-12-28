@@ -71,6 +71,7 @@
 //!
 //! The policy hears of the window under the pointer when it changes (`hover`).
 
+mod aim;
 pub(super) mod capture;
 mod constraint;
 mod contacts;
@@ -140,7 +141,7 @@ pub(super) struct InputState {
     router: KeyRouter,
     /// Dispatched holds, excluding IME handback. Smithay merges equal keys across sources.
     keys: Vec<(KeyboardSource, Keycode)>,
-    held: HoldQueue,
+    held: HoldQueue<aim::Aims>,
     exit: ExitConfirm,
     /// What the input (or the policy) asked of the backend, for the loop.
     actions: Vec<Action>,
@@ -363,29 +364,24 @@ fn hold_or_dispatch(state: &mut State, event: InputEvent, origin: Origin) {
     {
         state.activation_input_went_down();
     }
+    let aims = aim::Aims::of(state, &event);
     let held = &mut state.input.held;
     let full = if whole {
-        held.push_apart(event, origin)
+        held.push_apart(event, origin, aims)
     } else {
-        held.push_from(event, origin)
+        held.push_from(event, origin, aims)
     };
     if let Err(event) = full {
         tracing::warn!("too much input waits for the policy's answer; letting it go");
-        let held: Vec<_> = state.input.held.drain().collect();
-        for (event, origin) in held.into_iter().chain([(event, origin)]) {
-            dispatch(state, event, origin);
-        }
+        let_held_go(state);
+        dispatch(state, event, origin);
     }
 }
 
 /// Lets the held input go on, in order, once no answer of the policy is awaited. [`handle`]
 /// does this first; the loop does it once the policy answered (M2 stage 6, W2).
 pub(crate) fn release_held(state: &mut State) {
-    while !state.input_waits()
-        && let Some((event, origin)) = state.input.held.pop()
-    {
-        dispatch(state, event, origin);
-    }
+    let_go_while(state, |state| !state.input_waits());
 }
 
 /// Lets all the held input go on now, in order, whether an answer of the policy is awaited
@@ -393,8 +389,22 @@ pub(crate) fn release_held(state: &mut State) {
 /// was made, before the change, ahead of the answer it waited for. A binding it sets off
 /// runs then.
 pub(super) fn let_held_go(state: &mut State) {
-    while let Some((event, origin)) = state.input.held.pop() {
+    let_go_while(state, |_| true);
+}
+
+/// Lets the held input go on, in order, while it `may`. A finger or a pen that was put down on
+/// something else than is there by then does nothing (`aim`).
+fn let_go_while(state: &mut State, may: impl Fn(&State) -> bool) {
+    if !may(state) {
+        return;
+    }
+    aim::look(state, false);
+    while may(state)
+        && let Some((event, origin)) = state.input.held.pop()
+    {
+        let by_hand = matches!(event, InputEvent::Tablet(_) | InputEvent::Touch(_));
         dispatch(state, event, origin);
+        aim::look(state, by_hand);
     }
 }
 
