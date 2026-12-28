@@ -45,6 +45,35 @@ fn a_panel_put_off_before_the_lid_closed_is_in_hdr_once_it_is_on() {
     s.end();
 }
 
+/// The panel cannot be lit in the mode it is wanted in for SDR, and is the last head left: the
+/// mode it is lit in instead is SDR's alone.
+#[test]
+fn the_mode_sdr_fell_back_to_leaves_hdr_the_mode_of_its_own() {
+    let _slot = GpuSlot::acquire();
+    let dir = tempfile::tempdir().expect("a directory");
+    let modes = "mode = \"320x240@120\"\nhdr_mode = \"320x240@50\"";
+    let mut s = hdr_laptop(&dir, modes);
+    s.turn_lid(true);
+    s.refuse_fast(false);
+    s.unplugged(MONITOR);
+    assert_eq!(s.panel_refresh(), Some(60_000), "instead of 120 Hz");
+
+    for (hdr, refresh) in [(true, 50_000), (false, 60_000)] {
+        let change = OutputChange {
+            output: "eDP-1".into(),
+            settings: OutputSettings {
+                hdr: Some(hdr),
+                ..OutputSettings::default()
+            },
+            save: false,
+        };
+        s.app.change_output(&change).expect("the color changes");
+        s.until_app("it shows the color", |s| s.shows_hdr(PANEL).0 == hdr);
+        assert_eq!(s.panel_refresh(), Some(refresh), "HDR: {hdr}");
+    }
+    s.end();
+}
+
 /// The panel showed HDR by itself, and cannot be lit in the mode asked of it since: it is lit as
 /// the last head, in SDR, and may show HDR by itself again.
 #[test]

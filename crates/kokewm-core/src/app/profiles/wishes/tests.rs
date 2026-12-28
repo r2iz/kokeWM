@@ -1438,6 +1438,48 @@ fn a_kept_mode_is_wanted_until_asked_again_and_never_saved() {
     assert_eq!(wanted(&again, &heads, EDP1).mode, fast);
 }
 
+/// SDR and HDR may have modes of their own: the one a head could be lit in for one says nothing
+/// of the other.
+#[test]
+fn a_kept_mode_is_of_the_color_the_head_was_lit_in() {
+    let at = |refresh_mhz| Mode {
+        size: Size::new(1920, 1200).expect("a size"),
+        refresh_mhz,
+    };
+    let (fast, slow, own) = (at(120_000), at(60_000), at(50_000));
+    let mut panel = laptop().remove(0);
+    panel.modes = vec![fast, slow, own];
+    let id = panel.identity.clone();
+    let heads = [panel];
+    let asked = OutputWishes::default().changed(
+        &id,
+        OutputSettings {
+            mode: Some(ModeSpec::of(fast)),
+            hdr_mode: Some(ModeSpec::of(own)),
+            ..OutputSettings::default()
+        },
+    );
+    let in_color = |wishes: &OutputWishes, hdr| {
+        let settings = OutputSettings {
+            hdr: Some(hdr),
+            ..OutputSettings::default()
+        };
+        wanted(&wishes.changed(&id, settings), &heads, EDP1).mode
+    };
+
+    let kept = asked.kept_lit(&id, slow, DesiredColor::Sdr);
+    assert_eq!(wanted(&kept, &heads, EDP1).mode, slow);
+    assert_eq!([in_color(&kept, true), in_color(&kept, false)], [own, slow]);
+
+    let hdr = DesiredColor::Hdr(ColorOverrides::default());
+    let kept = asked.kept_lit(&id, slow, hdr);
+    assert_eq!(wanted(&kept, &heads, EDP1).mode, slow);
+    assert_eq!(
+        [in_color(&kept, true), in_color(&kept, false)],
+        [slow, fast]
+    );
+}
+
 #[test]
 fn a_panel_turned_off_otherwise_stays_off_once_the_lid_opens() {
     let heads = laptop();

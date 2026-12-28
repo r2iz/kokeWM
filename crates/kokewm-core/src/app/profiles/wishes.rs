@@ -518,7 +518,8 @@ impl OutputWishes {
 
     /// These wishes with the monitor of `identity` lit in `mode` and `color`, which it could be
     /// where what was wanted of it could not. The session's, as a kept color is
-    /// ([`Self::kept_color`]): never saved, and only until the mode is asked again.
+    /// ([`Self::kept_color`]): never saved, and only until the mode is asked again. The mode is
+    /// that of `color` alone: SDR and HDR may each have one.
     pub(crate) fn kept_lit(
         &self,
         identity: &HeadIdentity,
@@ -526,16 +527,15 @@ impl OutputWishes {
         color: DesiredColor,
     ) -> Self {
         let mut kept = self.kept_color(identity, color);
-        let mode = Some(ModeSpec::of(mode));
-        let settings = OutputSettings {
-            mode,
-            hdr_mode: mode,
-            ..OutputSettings::default()
+        let of_color = |settings: &mut OutputSettings, mode| match color {
+            DesiredColor::Hdr(_) => settings.hdr_mode = mode,
+            DesiredColor::Sdr | DesiredColor::Sdr10 => settings.mode = mode,
         };
-        kept.session.change(identity, settings);
+        let mut lit = OutputSettings::default();
+        of_color(&mut lit, Some(ModeSpec::of(mode)));
+        kept.session.change(identity, lit);
         if let Some(mut asked) = kept.runtime.get(identity) {
-            asked.mode = None;
-            asked.hdr_mode = None;
+            of_color(&mut asked, None);
             kept.runtime.set(identity.clone(), asked);
         }
         kept
