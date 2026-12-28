@@ -41,6 +41,8 @@ impl CastStream for Consumer {
 
     fn recycle(&mut self) {}
 
+    fn make_buffers_again(&mut self) {}
+
     fn set_offer(&mut self, offer: StreamOffer) -> Result<(), StreamError> {
         self.offered.borrow_mut().push(offer);
         Ok(())

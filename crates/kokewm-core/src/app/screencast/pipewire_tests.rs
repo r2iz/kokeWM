@@ -8,8 +8,10 @@
 //! cast. The frames are drawn by the fake capture drawer (no GPU); the e2e draws them for
 //! real.
 
+mod cast;
 mod connection;
 mod reading;
+mod stalled;
 mod withdrawn;
 
 use std::collections::HashMap;

@@ -59,6 +59,10 @@ struct Inner {
     seq: u64,
     renegotiations: usize,
     recycles: usize,
+    /// How often the cast had the buffers made again.
+    remakes: usize,
+    /// PipeWire paused the stream for that, until the consumer has the new ones.
+    remaking: bool,
     format: Option<VideoFormat>,
     /// The stream refuses the later offers (PipeWire fails to update its parameters).
     refuses_offers: bool,
@@ -129,10 +133,23 @@ impl FakeStream {
             inner.held.push(id);
             ids.push(id);
         }
+        if std::mem::take(&mut inner.remaking) {
+            inner.events.push(StreamEvent::Streaming);
+        }
         ids
     }
 
-    /// PipeWire clears the negotiated format before the next one is selected.
+    /// The consumer takes `format`, and PipeWire adds `count` buffers of no memory.
+    pub(crate) fn negotiate_unusable(&self, format: VideoFormat, count: usize) {
+        self.negotiate(format, count);
+        for event in &mut self.inner().events {
+            if let StreamEvent::Added { memory, .. } = event {
+                memory.planes.clear();
+            }
+        }
+    }
+
+    /// The consumer gives its format up, before it takes the next one.
     pub(crate) fn lose_format(&self) {
         let mut inner = self.inner();
         if inner.format.take().is_some() {
@@ -165,6 +182,14 @@ impl FakeStream {
             inner.held.push(id);
             inner.events.push(StreamEvent::Free(id));
         }
+    }
+
+    /// The consumer gives back the buffer it has held for longest.
+    pub(crate) fn consume_one(&self) {
+        let mut inner = self.inner();
+        let id = inner.consumer.remove(0);
+        inner.held.push(id);
+        inner.events.push(StreamEvent::Free(id));
     }
 
     /// The buffer the cast was last allowed to draw into.
@@ -238,6 +263,11 @@ impl FakeStream {
     /// How many times the cast offered its formats again.
     pub(crate) fn renegotiations(&self) -> usize {
         self.0.borrow().renegotiations
+    }
+
+    /// How often the cast had the buffers made again.
+    pub(crate) fn remakes(&self) -> usize {
+        self.0.borrow().remakes
     }
 
     /// How many graph cycles the cast asked for without a frame.
@@ -367,6 +397,16 @@ impl CastStream for FakeCastStream {
 
     fn recycle(&mut self) {
         self.0.inner().recycles += 1;
+    }
+
+    fn make_buffers_again(&mut self) {
+        let mut inner = self.0.inner();
+        inner.remakes += 1;
+        inner.remaking = true;
+        if inner.format.take().is_some() {
+            inner.events.push(StreamEvent::FormatLost);
+        }
+        inner.events.push(StreamEvent::Paused);
     }
 
     fn set_offer(&mut self, offer: StreamOffer) -> Result<(), StreamError> {

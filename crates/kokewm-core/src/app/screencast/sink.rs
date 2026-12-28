@@ -7,7 +7,8 @@
 //!   a frame is drawn into a free one (a dmabuf as a render target, a memfd through the cast's
 //!   own image and a readback), and queued once its GPU work completed. A due frame that finds
 //!   no free buffer is missed. A frame is told the transform its source had when it was asked
-//!   for, though the source turned before the frame completed.
+//!   for, though the source turned before the frame completed. While the consumer has them all,
+//!   the sink waits for one ([`Stall`]).
 //! - Each buffer remembers what it shows, so that a frame redraws what changed since that
 //!   buffer's own frame (the consumer is told that much as damage, or more), and in which
 //!   tone: a frame of another tone (m5b-plan 4.11) is drawn whole.
@@ -43,6 +44,7 @@ use smithay::backend::allocator::dmabuf::{Dmabuf, DmabufFlags};
 use smithay::backend::allocator::{Fourcc, Modifier};
 
 use super::cursor::{CastCursor, FrameCursor, Showing};
+use super::stall::{Stall, Step};
 use super::stream::CastStream;
 use crate::app::capture::{CaptureColor, OffscreenCapture};
 use crate::app::census_keys::SCREENCAST_BUFFERS;
@@ -119,6 +121,8 @@ pub(super) struct CastSink {
     fresh: VecDeque<BufferId>,
     /// The consumer is paused: it gives no buffer back.
     paused: bool,
+    /// How long it waits for the consumer to give a buffer back.
+    stall: Stall,
     /// The cast's own image (the memfd path's).
     image: CaptureImageKey,
     /// What the stream's last frame showed.
@@ -300,6 +304,7 @@ impl CastSink {
             slots: Vec::new(),
             fresh: VecDeque::new(),
             paused: false,
+            stall: Stall::default(),
             image: CaptureImageKey::new(),
             last: None,
             shown_since: None,
@@ -411,15 +416,38 @@ impl CastSink {
     }
 
     /// Whether no frame can be drawn until the consumer does something: it has taken no format,
-    /// or lost it, or it paused and no buffer is free.
+    /// or lost it, or no buffer is free.
     pub(super) fn waits_for_consumer(&self) -> bool {
-        self.format.is_none()
-            || (self.paused && self.fresh.is_empty() && !self.ring.has_free_target())
+        self.format.is_none() || (self.fresh.is_empty() && !self.ring.has_free_target())
     }
 
-    /// The stream, to offer it something new.
-    pub(super) fn stream_mut(&mut self) -> &mut dyn CastStream {
-        &mut *self.stream
+    /// Follows at `now` whether the consumer, which takes frames, has all the buffers. One that
+    /// had them is waited for also while they are made again, for which the stream pauses.
+    pub(super) fn follow_stall(&mut self, now: MonoTime) {
+        let none_here = self.riding.is_none() && self.drawn.is_empty();
+        let takes_frames = (self.format.is_some() && !self.paused) || self.stall.remade();
+        let waits = takes_frames && none_here && self.waits_for_consumer();
+        self.stall.follow(now, waits);
+    }
+
+    /// When [`Self::look_for_buffers`] is to be called next.
+    pub(super) fn stall_deadline(&self) -> Option<MonoTime> {
+        self.stall.deadline()
+    }
+
+    /// Does what is due at `now` of a wait for the buffers. False: none is free for so long that
+    /// the cast is to end.
+    pub(super) fn look_for_buffers(&mut self, now: MonoTime) -> bool {
+        match self.stall.step(now) {
+            Some(Step::Look) => self.stream.recycle(),
+            Some(Step::Remake) => {
+                tracing::warn!("no buffer of a cast is free for long: they are made again");
+                self.stream.make_buffers_again();
+            }
+            Some(Step::End) => return false,
+            None => {}
+        }
+        true
     }
 
     pub(super) fn offer(&self) -> &StreamOffer {

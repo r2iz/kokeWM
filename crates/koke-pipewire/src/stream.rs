@@ -420,10 +420,10 @@ impl VideoStream {
         }
     }
 
-    /// The consumer negotiates again: its buffers are made again before it gets another frame.
-    /// (One queued into a buffer of now would reach it as an empty new one.) The stream ends if
-    /// PipeWire refuses.
-    fn make_buffers_again(&mut self) {
+    /// The consumer negotiates again: its buffers are made again before it gets another frame,
+    /// also those it kept. (One queued into a buffer of now would reach it as an empty new one.)
+    /// The stream ends if PipeWire refuses.
+    pub fn make_buffers_again(&mut self) {
         {
             let mut shared = self.shared.borrow_mut();
             // Without a format a new one is awaited, with buffers of its own.

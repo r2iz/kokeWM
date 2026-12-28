@@ -161,6 +161,12 @@ fn consume(fixture: &mut Fixture, stream: &FakeStream) {
     assert!(fixture.state_mut().dispatch_casts());
 }
 
+/// The first look for a buffer that came back, of a cast whose consumer has them all, is due.
+fn look_for_buffers(fixture: &mut Fixture) {
+    thread::sleep(Duration::from_millis(17));
+    fixture.state_mut().capture_deadline_passed();
+}
+
 /// The next deadline of a paced frame passes (a millisecond at the tests' rate).
 fn next_deadline() {
     thread::sleep(Duration::from_millis(2));
@@ -255,6 +261,7 @@ fn a_frame_without_a_free_buffer_is_missed_and_drawn_once_one_is_freed() {
         next_deadline();
     }
     assert_eq!(frame(&mut fixture, &mut drawer, true, true), 0, "no buffer");
+    look_for_buffers(&mut fixture);
     assert_eq!(stream.recycles(), 1);
     consume(&mut fixture, &stream);
     assert_eq!(frame(&mut fixture, &mut drawer, false, true), 1);
@@ -285,6 +292,7 @@ fn a_buffer_the_consumer_reads_is_not_drawn_into() {
     assert_eq!(turn(&mut fixture), Some(second));
     stream.read_late(second);
     assert_eq!(turn(&mut fixture), None);
+    look_for_buffers(&mut fixture);
     assert_eq!(stream.recycles(), 1, "they are looked for");
     stream.done_reading();
     consume(&mut fixture, &stream);

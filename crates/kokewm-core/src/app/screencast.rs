@@ -50,6 +50,7 @@ mod limits;
 #[cfg(all(test, feature = "testkit"))]
 mod pipewire_tests;
 mod sink;
+mod stall;
 mod stream;
 pub(super) mod switchable;
 #[cfg(all(test, feature = "testkit"))]
@@ -638,7 +639,6 @@ impl State {
             Ride::Encode(encode) => Some(encode),
             Ride::NoBuffer => {
                 self.capture.scheduler_mut().missed(sink, now);
-                cast.sink.stream_mut().recycle();
                 None
             }
             Ride::Waiting => None,
@@ -678,6 +678,7 @@ impl State {
                 cast.asked = None;
             }
             again |= followed.again;
+            cast.sink.follow_stall(now);
         }
         for id in failed {
             self.end_cast(id, "its SDR fallback was refused");
@@ -989,7 +990,8 @@ impl State {
     /// window's Captured look, `app::capture`'s `shared`, the next follow of a moving
     /// decoration that a share of its window's frame shows, `app::capture`'s `motion`, the end
     /// of a wait of captures something is hidden from, `app::capture`'s `redacted`, the next
-    /// step of a window shot, `app::screenshot`'s `window`): the backends wake the loop then
+    /// step of a window shot, `app::screenshot`'s `window`, the next look for the buffers a
+    /// cast's consumer has all of, [`stall`]): the backends wake the loop then
     /// and call [`Self::capture_deadline_passed`]. A deadline the last wake did not move on
     /// (nothing was drawn) is [`WAKE_AGAIN`] after it; a look's turn, a decoration's motion and
     /// a window shot's step never wait again (the wake's iteration takes them; a window shot's
@@ -999,12 +1001,26 @@ impl State {
         let motion = self.frame_motion_deadline();
         let paced = self.paced_capture_deadline();
         let shots = self.window_shots_deadline();
+        let casts = self.screencast.casts.iter();
         paced
             .into_iter()
             .chain(looks)
             .chain(motion)
             .chain(shots)
+            .chain(casts.filter_map(|cast| cast.sink.stall_deadline()))
             .min()
+    }
+
+    /// Looks for the buffers that consumers have all of, as is due at `now`, which draws nothing;
+    /// ends the casts of those that give none back.
+    fn look_for_cast_buffers(&mut self, now: MonoTime) {
+        let casts = self.screencast.casts.iter_mut();
+        let stuck = casts.filter_map(|cast| (!cast.sink.look_for_buffers(now)).then_some(cast.id));
+        for id in stuck.collect::<Vec<_>>() {
+            tracing::warn!(cast = id.get(), "no buffer of a cast was free for too long");
+            self.end_cast(id, "none of its buffers was free for too long");
+        }
+        self.follow_cast_streams();
     }
 
     /// When the capture engine's own work is due (a paced sink's deadline, a cast's new size,
@@ -1045,6 +1061,7 @@ impl State {
     /// neither draws the outputs nor counts as a wake that drew nothing.
     pub(crate) fn capture_deadline_passed(&mut self) {
         let now = self.clock.now();
+        self.look_for_cast_buffers(now);
         if self.paced_capture_deadline().is_none_or(|due| due > now) {
             return;
         }
