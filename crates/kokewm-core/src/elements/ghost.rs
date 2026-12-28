@@ -53,6 +53,11 @@ impl GhostGlass {
         self.lie.window()
     }
 
+    /// Whether it is the glass of the element `id`, before an output names it.
+    pub(crate) fn is(&self, id: &Id) -> bool {
+        self.id == *id
+    }
+
     /// Its glass in `frame`, an output's of `scale`, where the ghost whose image is `ghost` is
     /// drawn as `drawn` says (from the image's px to the output's), its blur's radius at the
     /// output's scale, one whole piece kept as the ghost's own ([`GlassLie::for_ghost`],
@@ -96,15 +101,16 @@ impl GhostGlass {
     }
 }
 
-/// The mask of one of a ghost's glasses, for a ghost its close effect bends on a mesh or draws
-/// by a user's shader: an image of the ghost's image's size that shows it in the glass's shape,
-/// clear elsewhere (`I`: the renderer's snapshot, or what a scene names it by), and its element's
-/// id while the ghost lasts.
+/// The mask of one of a ghost's glasses, for a ghost bent on a mesh or drawn by a user's shader:
+/// an image of the ghost's image's size that shows it in the glass's shape, clear elsewhere (`I`:
+/// the renderer's snapshot, or what a scene names it by), and its element's id while the ghost
+/// lasts. The first frame that draws the glass so settles it.
 #[derive(Clone, Debug)]
 pub(crate) struct GhostMask<I> {
     /// The id of the glass it is of ([`GhostGlass::glass`]'s element's).
     pub(crate) glass: Id,
-    pub(crate) image: I,
+    /// `None`: none was to be had, and the glass goes without its blur wherever it needs one.
+    pub(crate) image: Option<I>,
     pub(crate) id: Id,
 }
 
@@ -114,8 +120,8 @@ impl<I> GhostMask<I> {
         self.glass == glass.id
     }
 
-    /// The mask of `glass` in `image`.
-    pub(crate) fn of(glass: &GhostGlass, image: I) -> Self {
+    /// The mask of `glass` in `image`, if one was to be had.
+    pub(crate) fn of(glass: &GhostGlass, image: Option<I>) -> Self {
         Self {
             glass: glass.id.clone(),
             image,
@@ -127,7 +133,7 @@ impl<I> GhostMask<I> {
     pub(crate) fn named<J>(&self, name: impl FnOnce(&I) -> J) -> GhostMask<J> {
         GhostMask {
             glass: self.glass.clone(),
-            image: name(&self.image),
+            image: self.image.as_ref().map(name),
             id: self.id.clone(),
         }
     }

@@ -75,8 +75,12 @@ fn scene_of(fixture: &mut Fixture) -> SceneSnapshot {
 }
 
 /// Makes what `frame` admits of `scene`'s decorations, as the windows' were published, and of
-/// its clients' glasses.
-fn attached(fixture: &mut Fixture, scene: &mut SceneSnapshot, frame: &mut AeroFrame) {
+/// its clients' glasses, and returns what made them.
+fn attached(
+    fixture: &mut Fixture,
+    scene: &mut SceneSnapshot,
+    frame: &mut AeroFrame,
+) -> UiPaint<RecordingTexture> {
     let census = Census::default();
     let mut paint = UiPaint::new(&census, library());
     for w in &scene.windows {
@@ -97,6 +101,7 @@ fn attached(fixture: &mut Fixture, scene: &mut SceneSnapshot, frame: &mut AeroFr
         &AtRest,
         Some(frame),
     );
+    paint
 }
 
 /// Makes `scene`'s glasses in `frame`, and the scene's elements.
@@ -1101,6 +1106,24 @@ fn on_a_mesh_only_a_decorated_windows_glass_is_left_to_bend() {
     }
 }
 
+/// 512 px of a checkerboard.
+fn checkered() -> Vec<(i32, i32, i32, i32)> {
+    let rows = (0..32).flat_map(|y| (0..32).map(move |x| (x, y)));
+    let odd = rows.filter(|(x, y)| (x + y) % 2 == 0);
+    odd.map(|(x, y)| (x, y, 1, 1)).collect()
+}
+
+/// `rest`, squeezed into a box at the output's bottom.
+fn bent(rest: Rect<f64, GlobalLogical>) -> VisualState {
+    VisualState {
+        squeeze: Some(crate::fx::Squeeze {
+            into: Rect::new(Point::new(300.0, 700.0), rest.size()).expect("a target"),
+            t: 0.4,
+        }),
+        ..VisualState::identity(rest)
+    }
+}
+
 /// The glasses of clients that bend with their windows share the rectangles one frame draws with
 /// all others, those of their masks: of five windows whose regions are 512 px of a checkerboard
 /// each, the four in front blur.
@@ -1108,14 +1131,9 @@ fn on_a_mesh_only_a_decorated_windows_glass_is_left_to_bend() {
 fn bent_windows_glasses_draw_no_more_rectangles_than_a_frame_may() {
     let mut fixture = Fixture::new().expect("a fixture");
     let mut client = fixture.connect().expect("a client");
-    let rows = (0..32).flat_map(|y| (0..32).map(move |x| (x, y)));
-    let checkered: Vec<_> = rows
-        .filter(|(x, y)| (x + y) % 2 == 0)
-        .map(|(x, y)| (x, y, 1, 1))
-        .collect();
     for at in 0..5 {
         let (toplevel, window) = decorated(&mut fixture, &mut client, plain_frame());
-        blur(&mut fixture, &mut client, toplevel, &checkered);
+        blur(&mut fixture, &mut client, toplevel, &checkered());
         place(&mut fixture, window, (10.0 + 100.0 * f64::from(at), 100.0));
     }
     let mut scene = scene_of(&mut fixture);
@@ -1125,13 +1143,7 @@ fn bent_windows_glasses_draw_no_more_rectangles_than_a_frame_may() {
             &fixture,
             w.decoration.as_ref().expect("decorated").ui.window,
         );
-        w.visual = Some(VisualState {
-            squeeze: Some(crate::fx::Squeeze {
-                into: Rect::new(Point::new(300.0, 700.0), rest.size()).expect("a target"),
-                t: 0.4,
-            }),
-            ..VisualState::identity(rest)
-        });
+        w.visual = Some(bent(rest));
     }
     let mut frame = frame_of(&fixture);
     attached(&mut fixture, &mut scene, &mut frame);
@@ -1143,6 +1155,110 @@ fn bent_windows_glasses_draw_no_more_rectangles_than_a_frame_may() {
     });
     let masks: Vec<usize> = masks.collect();
     assert_eq!(masks, [512, 512, 512, 512, 0], "front to back");
+}
+
+/// The masks of closed windows' ghosts count among those rectangles in the frame that draws them,
+/// after the windows that stay: a ghost's past the most is settled as none. Once drawn a mask
+/// takes no more of them.
+#[test]
+fn ghosts_masks_draw_what_the_windows_leave_of_a_frames_rectangles() {
+    use crate::elements::ghost::GhostMask;
+    use crate::elements::scene::SceneGhost;
+    use crate::fx::GhostLook;
+
+    let mut fixture = Fixture::new().expect("a fixture");
+    let mut client = fixture.connect().expect("a client");
+    let at = |n: usize| (10.0 + 100.0 * n as f64, 100.0);
+    for n in 0..3 {
+        let (toplevel, window) = decorated(&mut fixture, &mut client, plain_frame());
+        blur(&mut fixture, &mut client, toplevel, &checkered());
+        place(&mut fixture, window, at(n));
+    }
+    let bent_scene = |fixture: &mut Fixture| {
+        let mut scene = scene_of(fixture);
+        for w in &mut scene.windows {
+            let window = w.decoration.as_ref().expect("decorated").ui.window;
+            w.visual = Some(bent(rest_of(fixture, window)));
+        }
+        scene
+    };
+    let mut scene = bent_scene(&mut fixture);
+    let mut frame = frame_of(&fixture);
+    let paint = attached(&mut fixture, &mut scene, &mut frame);
+    // Closed windows as those that stay, their images their decorated boxes.
+    let window = latest(&fixture);
+    let pieces = paint.latest_pieces(window, fixture.output_id());
+    let mut pieces = pieces.expect("its latest").pieces().iter();
+    let glass = pieces.find_map(|piece| match piece {
+        UiPiece::Glass(glass) => Some(glass),
+        _ => None,
+    });
+    let glass = glass.expect("its client's");
+    let corner = rest_of(&fixture, window);
+    let by = (-corner.left() as i32, -corner.top() as i32);
+    let glasses: Vec<_> = (0..4)
+        .map(|_| GhostGlass::of(glass, by, Scale120::ONE).expect("in the image"))
+        .collect();
+    let out = output(&fixture);
+    let ghost = |n: usize, masks| {
+        let size = Size::new(70.0, 79.0).expect("a size");
+        let (x, y) = at(n);
+        let area = Rect::new(Point::new(x, y + 200.0), size).expect("a rectangle");
+        SceneGhost {
+            key: SnapshotKey(9300 + n as u64),
+            id: Id::new(),
+            content: (70, 79).into(),
+            drawn: area,
+            alpha: 1.0,
+            decodes: Vec::new(),
+            glass: Default::default(),
+            clip: None,
+            look: Some(GhostLook {
+                visual: bent(area),
+                area,
+            }),
+            hidden: None,
+        }
+        .with_glasses([glasses[n].clone()].into(), masks, &out)
+    };
+    // How many rectangles the windows' masks draw in the frame, which ghosts' it draws for the
+    // first time or settles as none, and which ghosts blur.
+    let mut framed = |ghosts: Vec<SceneGhost>| {
+        let mut scene = bent_scene(&mut fixture);
+        scene.ghosts = ghosts;
+        let mut frame = frame_of(&fixture);
+        attached(&mut fixture, &mut scene, &mut frame);
+        let windows = scene.windows.iter().flat_map(|w| {
+            let ui = w.decoration.as_ref().map(|d| &d.ui);
+            glass_pieces(ui.and_then(|ui| ui.pieces.as_ref()))
+        });
+        let windows = windows.filter(|g| g.rights() == GlassRights::Blurs);
+        let drawn: usize = windows.map(|g| g.coverage::<()>(&[]).len()).sum();
+        let ghosts = scene.ghosts.iter().map(|ghost| {
+            let unsettled = ghost.glass.unsettled.iter().map(|mask| mask.admitted);
+            let blurs = glass_pieces(ghost.glass.pieces.as_ref()).len();
+            (unsettled.collect::<Vec<_>>(), blurs)
+        });
+        (drawn, ghosts.collect::<Vec<_>>())
+    };
+    let first = framed((0..3).map(|n| ghost(n, Vec::new())).collect());
+    let (yes, no) = (vec![true], vec![false]);
+    assert_eq!(
+        first,
+        (3 * 512, vec![(yes.clone(), 1), (no.clone(), 0), (no, 0)])
+    );
+
+    let mask = |n: usize, image| vec![GhostMask::of(&glasses[n], image)];
+    let settled = [
+        ghost(0, mask(0, Some(SnapshotKey(9400)))),
+        ghost(1, mask(1, None)),
+        ghost(2, mask(2, None)),
+        ghost(3, Vec::new()),
+    ];
+    let next = framed(settled.into());
+    let none = Vec::new();
+    let settled = [(none.clone(), 1), (none.clone(), 0), (none, 0), (yes, 1)];
+    assert_eq!(next, (3 * 512, settled.into()), "a window closed later");
 }
 
 /// What lies over a bent window's glass is cut out of its mask while that makes no more rectangles

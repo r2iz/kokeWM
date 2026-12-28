@@ -316,6 +316,9 @@ impl GpuFixture {
         if let Some(target) = target {
             (self.fixture.state_mut()).declared_pictures_gate(id, &mut snapshot, target);
         }
+        self.fixture
+            .state_mut()
+            .draw_ghost_masks(&mut self.vk.borrow_mut(), &mut snapshot);
         snapshot
     }
 

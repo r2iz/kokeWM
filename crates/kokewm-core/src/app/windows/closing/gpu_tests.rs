@@ -385,6 +385,13 @@ fn map_decorated(
     map_decorated_of(gpu, client, WINDOW, decoration, at)
 }
 
+/// Window `id` shows `decoration` from now on, until its focus changes: what decorates the
+/// session's windows publishes its own then.
+fn publish(state: &mut crate::app::State, id: WindowId, decoration: UiSceneRevision) {
+    let shows = Some(UiShows::Decoration(decoration));
+    state.ui_paint.published(id, shows);
+}
+
 /// [`map_decorated`], the window's client area being `size`.
 fn map_decorated_of(
     gpu: &mut GpuFixture,
@@ -406,9 +413,7 @@ fn map_decorated_of(
     gpu.fixture().roundtrip(client).expect("a roundtrip");
     let state = gpu.fixture().state_mut();
     let id = state.windows().focus().expect("the new window");
-    state
-        .ui_paint
-        .published(id, Some(UiShows::Decoration(decoration)));
+    publish(state, id, decoration);
     let size = state.windows().rect(id).expect("its frame").size();
     let frame = Rect::new(Point::new(at.0, at.1), size).expect("a frame");
     state.apply_effect(Effect::Wm(WmOp::Place(id, frame)));

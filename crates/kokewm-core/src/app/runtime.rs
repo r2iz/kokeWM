@@ -1087,6 +1087,8 @@ impl Runtime {
         // K6's picture gate on the frame's own pictures (D3 of judgment-log 142.1).
         self.state.declared_pictures_gate(id, &mut scene, target);
         (self.overlays).attach(&mut self.state, &mut self.vk, id, &mut scene, target);
+        // Past every other image of the frame: the pool's room is theirs first.
+        self.state.draw_ghost_masks(&mut self.vk, &mut scene);
         scene
     }
 
@@ -1932,7 +1934,6 @@ pub(crate) fn queue_snapshots(state: &mut State, vk: &mut VkRenderer) {
             }
         },
         decorated::draw,
-        decorated::glass_masks,
     );
     for image in images {
         // A crossfade's seed holds its window's client box only to be drawn through its
@@ -1950,7 +1951,7 @@ pub(crate) fn queue_snapshots(state: &mut State, vk: &mut VkRenderer) {
             }
             (what, snapshot, clip) => (what, snapshot, clip),
         };
-        state.give_snapshot(what, snapshot, image.glasses, image.masks, clip);
+        state.give_snapshot(what, snapshot, image.glasses, clip);
     }
 }
 

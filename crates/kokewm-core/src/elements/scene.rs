@@ -1055,8 +1055,9 @@ pub(crate) struct SceneGhost {
 impl SceneGhost {
     /// The same ghost holding `glasses`, its decoration's as its image holds them, made and
     /// drawn as its image is on `out`, which is told here once for the frame (J-10227: a glass
-    /// made under a map is drawn under that same map alone), with their `masks` for a ghost bent
-    /// on a mesh or drawn by a user's shader: one without a mask is not drawn there.
+    /// made under a map is drawn under that same map alone), with those of their `masks` that are
+    /// settled, for a ghost bent on a mesh or drawn by a user's shader: one that is to have none
+    /// is not drawn there.
     pub(crate) fn with_glasses(
         self,
         glasses: Rc<[GhostGlass]>,
@@ -1070,8 +1071,11 @@ impl SceneGhost {
         };
         let glasses = match drawn {
             Some(GlassDrawn::Masked(_)) => {
-                let masked = |glass: &&GhostGlass| masks.iter().any(|mask| mask.is_of(glass));
-                glasses.iter().filter(masked).cloned().collect()
+                let without = |mask: &GhostMask<_>| mask.image.is_none();
+                let goes = |glass: &&GhostGlass| {
+                    !(masks.iter()).any(|mask| without(mask) && mask.is_of(glass))
+                };
+                glasses.iter().filter(goes).cloned().collect()
             }
             _ => glasses,
         };
@@ -1080,6 +1084,7 @@ impl SceneGhost {
                 glasses,
                 drawn,
                 masks,
+                unsettled: Vec::new(),
                 pieces: None,
             },
             ..self
@@ -1118,16 +1123,33 @@ pub(crate) struct SceneGhostGlass {
     pub(crate) glasses: Rc<[GhostGlass]>,
     /// From the image's px to the output's; `None`: none drawn.
     pub(crate) drawn: Option<GlassDrawn>,
-    /// The masks of its glasses that have one, for a ghost bent on a mesh or drawn by a user's
+    /// The masks of its glasses that are settled, for a ghost bent on a mesh or drawn by a user's
     /// shader.
     pub(crate) masks: Vec<GhostMask<SnapshotKey>>,
+    /// Those the frame settles, drawing its glasses through masks for the first time
+    /// (`State::draw_ghost_masks`).
+    pub(crate) unsettled: Vec<UnsettledMask>,
     /// The glasses' pieces as the frame's preparation made and admitted them (a
     /// `Vec<UiPiece<T>>` of the renderer's texture `T`: `app::ui::paint::frames`), front to
     /// back; `None`: none to draw.
     pub(crate) pieces: Option<Rc<dyn Any>>,
 }
 
+/// The mask of a ghost's glass that no frame has drawn yet ([`SceneGhostGlass::unsettled`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UnsettledMask {
+    /// The glass's element's id ([`GhostMask::glass`]).
+    pub(crate) glass: Id,
+    /// Whether the frame has room to draw it (`aero::admit_frame`).
+    pub(crate) admitted: bool,
+}
+
 impl SceneGhostGlass {
+    /// Whether the mask of `glass` is drawn.
+    pub(crate) fn has_mask(&self, glass: &GhostGlass) -> bool {
+        (self.masks.iter()).any(|mask| mask.image.is_some() && mask.is_of(glass))
+    }
+
     /// The ids the output keeps the blurs of the glasses the frame admitted under (of the
     /// renderer's texture `T`), front to back: the ghost's own (judgment-log 145).
     pub(crate) fn admitted_ids<T: 'static>(&self) -> Vec<u64> {

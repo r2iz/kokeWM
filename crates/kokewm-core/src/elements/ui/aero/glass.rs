@@ -107,6 +107,9 @@ pub(crate) struct GlassElement {
     /// What its pieces blur, as one value ([`GlassElement::look`]).
     look: CommitCounter,
     rights: GlassRights,
+    /// Whether the mask it is drawn through is there already
+    /// ([`GlassElement::through_a_drawn_mask`]).
+    mask_drawn: bool,
     /// Where it lies, before its frame made it ([`GlassElement::lie`]).
     lie: Rc<GlassLie>,
 }
@@ -241,14 +244,21 @@ impl GlassElement {
         shows.flat_map(|s| s.rects().iter().copied())
     }
 
+    /// The same glass drawn through a mask that an earlier frame drew (a ghost's, once for all):
+    /// its frame draws nothing of its region.
+    pub(crate) fn through_a_drawn_mask(self) -> Self {
+        Self {
+            mask_drawn: true,
+            ..self
+        }
+    }
+
     /// How many rectangles of a client's region its frame draws: on the output, or in its mask,
-    /// which a bent window's may draw anew in each frame (a ghost's was drawn as its window
-    /// closed).
+    /// which a bent window's may draw anew in each frame, a ghost's in the first that needs it.
     pub(crate) fn rects_drawn(&self) -> usize {
         match (&self.drawn, &self.lie.region) {
-            (GlassDrawn::Masked(_), Some(region)) if self.lie.ghost.is_none() => {
-                region.rects().len()
-            }
+            (GlassDrawn::Masked(_), _) if self.mask_drawn => 0,
+            (GlassDrawn::Masked(_), Some(region)) => region.rects().len(),
             _ => self.shown().count(),
         }
     }
@@ -846,6 +856,7 @@ impl GlassLie {
             pieces,
             read_area,
             rights: GlassRights::Blurs,
+            mask_drawn: false,
             lie: Rc::new(self.clone()),
         })
     }

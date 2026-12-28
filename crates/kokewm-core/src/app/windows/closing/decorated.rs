@@ -10,7 +10,7 @@
 //! | dress ([`dress`], [`dressed_area`]) | the closing commit, as the ghost starts ([`GhostDecoration::of`]) | the output's latest pieces of the window ([`LatestPieces`]); the seed grown to their box (what they draw, as the bent layer sizes its image, and at least the decorated box grown by the decoration's reach); its area on the output's pixel grid where the window's frame lay |
 //! | compose ([`draw`], [`dressed_image`]) | after the loop's copies are queued ([`seeds_imaged`]), before any submission | a layer of the snapshot's size: the snapshot whole, the pieces behind it moved by whole px into the image ([`bent_elements`]: a glass left out, its tint drawn); the image carries the glasses the frame admitted, where they lay, moved into it ([`GhostGlass`]); none is composed for glasses alone (a client's blur, ADR-040; a decoration's without a tint), which the grown snapshot carries |
 //! | blur | each output's frame while the ghost is drawn | the glasses made under the ghost's map at its alpha, behind it (`elements::scene::SceneGhostGlass`, `app::ui::paint::frames`; judgment-log 139's 139.3) |
-//! | mask ([`seeds_imaged`]) | after every composition of the pass, of a ghost whose effect bends it, or draws it by a user's shader | a layer of the image's size for each glass: its shape but the client it leaves out, in its place, opaque. What the mesh or the shader draws as it does the image, so that the blur shows there ([`GhostMask`]); refused or lost: that glass's tint alone |
+//! | mask ([`glass_mask`]) | the first output's frame that draws the ghost bent on a mesh, or by a user's shader ([`State::draw_ghost_masks`]) | a layer of the image's size for each glass: its shape but the client it leaves out, in its place, opaque. What the mesh or the shader draws as it does the image, so that the blur shows there ([`GhostMask`](crate::elements::ghost::GhostMask)). It counts among the rectangles of the clients' regions that the frame draws (ADR-040); past them, refused by the pool or lost: that glass's tint alone, to the ghost's end |
 //! | fall back | either step | not dressed: the ghost as before (surfaces alone; one DEBUG line for a window decorated now); a composition refused: the grown snapshot (surfaces alone, the same area, no glass; one DEBUG line) |
 //!
 //! A ghost is dressed only when what its output's latest frame drew of the window is there, at
@@ -45,7 +45,7 @@ use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Size, Transfor
 use super::WaitingSeed;
 use crate::app::ui::paint::decorations::LatestPieces;
 use crate::elements::effect::{EffectRenderer, PlaneEffect, Radii, RoundedArea};
-use crate::elements::ghost::{GhostElement, GhostGlass, GhostMask};
+use crate::elements::ghost::{GhostElement, GhostGlass};
 use crate::elements::layer::{ClientClip, bounding_rect, client_geometry};
 use crate::elements::plane::PlaneElement;
 use crate::elements::ui::aero::LyingImage;
@@ -310,8 +310,6 @@ pub(crate) struct SeedImage<W, I> {
     pub(crate) what: W,
     pub(crate) image: Option<I>,
     pub(crate) glasses: Rc<[GhostGlass]>,
-    /// The masks of those glasses, for a ghost that needs them ([`glass_masks`]).
-    pub(crate) masks: Vec<GhostMask<I>>,
     pub(crate) clip: Option<ClientClip>,
 }
 
@@ -328,7 +326,6 @@ pub(crate) fn seeds_imaged<V, W, I, T, E: std::fmt::Display>(
     seeds: Vec<WaitingSeed<W, T>>,
     copy: impl Fn(&mut V, &W, SnapshotSeed) -> Option<I>,
     compose: impl Fn(&mut V, &I, &GhostDecoration<T>) -> Result<I, E>,
-    mask: impl Fn(&mut V, &I, &[GhostGlass]) -> Vec<GhostMask<I>>,
 ) -> Vec<SeedImage<W, I>> {
     let copied: Vec<_> = seeds
         .into_iter()
@@ -338,16 +335,15 @@ pub(crate) fn seeds_imaged<V, W, I, T, E: std::fmt::Display>(
                 what,
                 decoration,
                 clip,
-                masked,
                 ..
             } = waiting;
-            (what, copied, decoration, clip, masked)
+            (what, copied, decoration, clip)
         })
         .collect();
-    let composed: Vec<_> = copied
+    copied
         .into_iter()
-        .map(|(what, copied, decoration, clip, masked)| {
-            let image = match (copied, decoration) {
+        .map(
+            |(what, copied, decoration, clip)| match (copied, decoration) {
                 (Some(snapshot), Some(decoration)) => {
                     let (image, glasses, clip) = dressed_image(
                         snapshot,
@@ -358,7 +354,6 @@ pub(crate) fn seeds_imaged<V, W, I, T, E: std::fmt::Display>(
                         what,
                         image: Some(image),
                         glasses,
-                        masks: Vec::new(),
                         clip,
                     }
                 }
@@ -366,21 +361,11 @@ pub(crate) fn seeds_imaged<V, W, I, T, E: std::fmt::Display>(
                     what,
                     image,
                     glasses: Rc::from([]),
-                    masks: Vec::new(),
                     clip,
                 },
-            };
-            (image, masked)
-        })
-        .collect();
-    let mut with_masks = |(seed, masked): (SeedImage<W, I>, bool)| match &seed.image {
-        Some(image) if masked && !seed.glasses.is_empty() => SeedImage {
-            masks: mask(renderer, image, &seed.glasses),
-            ..seed
-        },
-        _ => seed,
-    };
-    composed.into_iter().map(&mut with_masks).collect()
+            },
+        )
+        .collect()
 }
 
 /// What a ghost dressed in `decoration` is given, its grown `snapshot`'s copy queued: the image
@@ -512,36 +497,29 @@ pub(crate) fn draw(
     Ok(vk.name_drawn(image, draw, snapshot.decodes().to_vec()))
 }
 
-/// The masks of `glasses`, a ghost's whose image is `image`, for one its close effect bends on
-/// a mesh or draws by a user's shader ([`GhostMask`]): a glass whose mask cannot be drawn has none, and shows its tint
-/// alone, which the image holds, with one DEBUG line.
-pub(crate) fn glass_masks(
-    vk: &mut VkRenderer,
-    image: &Snapshot,
-    glasses: &[GhostGlass],
-) -> Vec<GhostMask<Snapshot>> {
-    glasses
-        .iter()
-        .filter_map(|glass| match glass_mask(vk, image, glass) {
-            Ok(mask) => Some(GhostMask::of(glass, mask?)),
-            Err(e) => {
-                tracing::debug!(
-                    window = ?glass.window(),
-                    %e,
-                    "a glass of a closing window's ghost cannot be masked: its tint alone"
-                );
-                None
-            }
-        })
-        .collect()
-}
-
 /// The mask of `glass` in the ghost image `image`: a layer of its size that shows it in the
 /// glass's shape, opaque, and nothing elsewhere, as a live bent window's mask shows its layer
 /// (`app::window_layers::bent`), so that a user's shader finds in it the colors it draws the
 /// ghost by. Its draw is queued after the image's, which it samples, and it is dropped with it
-/// ([`VkRenderer::name_drawn`]). `None` if the glass covers nothing; fails as [`draw`] does.
-fn glass_mask(
+/// ([`VkRenderer::name_drawn`]). `None` if the glass covers nothing, or if the mask cannot be
+/// drawn (as [`draw`]), with one DEBUG line: the glass shows its tint alone, which the image
+/// holds.
+pub(super) fn glass_mask(
+    vk: &mut VkRenderer,
+    image: &Snapshot,
+    glass: &GhostGlass,
+) -> Option<Snapshot> {
+    drawn_mask(vk, image, glass).unwrap_or_else(|e| {
+        tracing::debug!(
+            window = ?glass.window(),
+            %e,
+            "a glass of a closing window's ghost cannot be masked: its tint alone"
+        );
+        None
+    })
+}
+
+fn drawn_mask(
     vk: &mut VkRenderer,
     image: &Snapshot,
     glass: &GhostGlass,

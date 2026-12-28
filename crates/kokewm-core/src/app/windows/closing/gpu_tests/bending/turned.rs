@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::app::State;
-use crate::app::windows::closing::testing::{close_turned, mask_waiting_ghosts};
+use crate::app::windows::closing::testing::close_turned;
 use crate::elements::ui::aero::GlassDrawn;
 use crate::testkit::input_codes::{BTN_RIGHT, KEY_LEFTCTRL, KEY_LEFTMETA};
 use crate::testkit::user_shaders::thinning;
@@ -106,7 +106,6 @@ fn a_shaded_ghosts_glass_leaves_out_its_client_on_the_gpu() {
             close_turned(state, TURN - own);
 
             let start = close(&mut gpu, &mut client, toplevel);
-            mask_waiting_ghosts(gpu.fixture().state_mut());
             let scene = scene_of(&mut gpu, after(start, 40), Some(&thinning(1.0)));
             let [ghost] = &scene.ghosts[..] else {
                 panic!("{what}: its ghost: {}", scene.ghosts.len());

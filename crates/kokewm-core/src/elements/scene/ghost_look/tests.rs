@@ -142,7 +142,7 @@ fn drawn(case: Case) -> Drawn {
     renderer.add_snapshot(MASK, content.into());
     let glasses: Rc<[GhostGlass]> = case.glasses.into();
     let masks: Vec<_> = (glasses.iter())
-        .map(|glass| GhostMask::of(glass, MASK))
+        .map(|glass| GhostMask::of(glass, case.masked.then_some(MASK)))
         .collect();
     let ids = [Id::new(), masks[0].id.clone()];
     let alpha = case.visual.alpha as f32;
@@ -161,11 +161,7 @@ fn drawn(case: Case) -> Drawn {
         }),
         hidden: None,
     }
-    .with_glasses(
-        glasses.clone(),
-        if case.masked { masks } else { Vec::new() },
-        &out,
-    );
+    .with_glasses(glasses.clone(), masks, &out);
     // As the frame's preparation makes and admits them (`app::ui::paint::frames`).
     let mut frame = AeroFrame::new((640, 480).into(), true);
     let mut made: Vec<UiPiece<RecordingTexture>> = (ghost.glass.drawn.iter())
