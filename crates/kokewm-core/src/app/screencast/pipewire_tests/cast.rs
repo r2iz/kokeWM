@@ -28,7 +28,7 @@ pub(super) struct Cast {
     pub(super) readers: Vec<Reader>,
     reader_pw: PipeWire,
     pub(super) fixture: Fixture,
-    drawer: FakeCaptureDrawer,
+    pub(super) drawer: FakeCaptureDrawer,
     clock: Pin,
     pub(super) node: u32,
     /// The monitor shows something new in each turn, and not only as the cast wakes it.
