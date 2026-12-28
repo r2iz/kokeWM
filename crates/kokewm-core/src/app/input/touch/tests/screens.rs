@@ -572,6 +572,78 @@ fn the_only_panel_keeps_its_screen_whenever_its_edid_is_read() {
     }
 }
 
+/// A monitor beside a laptop's panel that goes again before a finger touched the screen on that:
+/// the screen is on the panel all the while, whichever came first and whenever the EDID is read.
+#[test]
+fn a_laptops_panel_keeps_its_screen_as_a_monitor_comes_and_goes() {
+    #[derive(Copy, Clone, Debug, PartialEq)]
+    enum Step {
+        Screen,
+        Beside,
+        Alone,
+        Tells,
+    }
+    use Step::{Alone, Beside, Screen, Tells};
+    let orders = [
+        [Screen, Beside, Alone, Tells],
+        [Screen, Beside, Tells, Alone],
+        [Screen, Tells, Beside, Alone],
+        [Beside, Screen, Tells, Alone],
+        [Beside, Screen, Alone, Tells],
+        [Tells, Beside, Screen, Alone],
+    ];
+    for integration in [Integration::Unknown, Integration::Internal] {
+        for order in orders {
+            let mut f = Fixture::new().expect("a fixture");
+            let first = f.output_id();
+            let frame = f.state().output_frame(first).expect("a frame");
+            f.plug_output("eDP-1", frame, HeadId(8));
+            f.remove_output(first);
+            let mut client = f.connect().expect("a client");
+            in_the_middle(&mut f, &mut client, 0.0);
+            let mut panel = heads(&f).remove(0);
+            let mut other = panel.clone();
+            (other.id, other.shown) = (HeadId(9), None);
+            other.identity.connector = "DP-3".into();
+            (other.identity.make, other.identity.model) = ("DEL".into(), "U2720Q".into());
+            let mut is_alone = true;
+            for step in order {
+                match step {
+                    Screen => {
+                        let screen = touch_screen(PANEL, "a panel");
+                        plug(
+                            &mut f,
+                            DeviceInfo {
+                                integration,
+                                ..screen
+                            },
+                        );
+                    }
+                    Beside | Alone => is_alone = step == Alone,
+                    Tells => {
+                        (panel.identity.make, panel.identity.model) =
+                            ("LGD".into(), "0x06B8".into());
+                    }
+                }
+                let beside = (!is_alone).then(|| other.clone());
+                monitors(&mut f, [panel.clone()].into_iter().chain(beside).collect());
+                if f.state().touch_report(PANEL).is_some() {
+                    let on = spans(&f).0;
+                    assert_eq!(
+                        on.as_deref(),
+                        Some("eDP-1"),
+                        "{integration:?} {order:?} {step:?}"
+                    );
+                }
+            }
+            assert!(
+                does_something(&mut f, &mut client),
+                "{integration:?} {order:?}"
+            );
+        }
+    }
+}
+
 /// The log says once that `output` may name the monitor of a screen that is in doubt.
 #[test]
 fn a_screen_in_doubt_is_told_of_once() {
