@@ -815,6 +815,15 @@ impl<S: PartialOrd + Copy> UiWindows<S> {
         self.rebuilds.host_welcomed();
     }
 
+    /// What the rules hide from the captures changed: what each window draws may be of a name they
+    /// hide now.
+    pub(crate) fn hide_rules_changed(&mut self) {
+        let windows: Vec<WindowId> = self.windows.keys().copied().collect();
+        for window in windows {
+            self.note_inputs(window);
+        }
+    }
+
     /// The policy host was sent the whole world after it may have lost changes: every window it
     /// was told of is told again.
     pub(crate) fn host_resynced(&mut self) {

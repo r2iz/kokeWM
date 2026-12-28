@@ -123,13 +123,17 @@ impl Said {
         self.whole_from = self.told;
     }
 
-    /// Whether another notice is to be told for a tree the window draws, made `under` these
-    /// names: it may be of another than the window's now, and the answer to the last notice is in,
-    /// or may be of another too.
-    pub(super) fn needs_another(&self, under: &SharedNames) -> bool {
+    /// The names other than the window's now that a tree it draws, made `under` these, may be of.
+    /// None while the answer to the last notice is to come and can be of no other: it takes the
+    /// tree's place.
+    pub(super) fn former_in(&self, under: &SharedNames) -> Vec<Arc<Names>> {
         let told_all = self.answered != Some(self.told)
             && self.former.iter().all(|former| former.until < self.told);
-        !told_all && under.iter().any(|names| *names != self.now)
+        if told_all {
+            return Vec::new();
+        }
+        let former = under.iter().filter(|names| **names != self.now);
+        former.cloned().collect()
     }
 }
 

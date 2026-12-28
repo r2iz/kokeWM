@@ -5,6 +5,7 @@
 //! again by the next host; and the diff that may be of other names asked for once more (what the
 //! names are: `said`).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use koke_policy::contract::UiSlotId;
@@ -12,7 +13,7 @@ use koke_time::MonoTime;
 
 use super::{ANSWER_WAIT, MAX_NOTICES_PER_LOOP, NoticeCause, Notices, RebuildValues, Rebuilds};
 use crate::app::ui::test_support::window;
-use crate::capture::SharedNames;
+use crate::capture::{Names, SharedNames};
 use crate::wm::WindowId;
 
 /// A host that numbers its notices from 1 and records them.
@@ -21,6 +22,8 @@ struct Host {
     told: Vec<(UiSlotId, WindowId, Vec<bool>, u32)>,
     causes: Vec<NoticeCause>,
     declared: bool,
+    /// The title that a rule hides, if any does; `*`: each is hidden.
+    hidden: &'static str,
 }
 
 impl Notices for Host {
@@ -38,6 +41,10 @@ impl Notices for Host {
         self.told.push((slot, window, atoms, id));
         self.causes.push(cause);
         Some(id)
+    }
+
+    fn hides(&self, names: &[Arc<Names>]) -> bool {
+        self.hidden == "*" || names.iter().any(|names| names.title == self.hidden)
     }
 }
 
@@ -298,11 +305,15 @@ struct Drawn {
 }
 
 impl Drawn {
-    /// Called `app_id` and `title`, the host asked for its first diff.
+    /// Called `app_id` and `title`, which a rule hides as every name, the host asked for its
+    /// first diff.
     fn new(app_id: &str, title: &str) -> Self {
         let mut drawn = Self {
             rebuilds: Rebuilds::default(),
-            host: speaking(),
+            host: Host {
+                hidden: "*",
+                ..speaking()
+            },
             now: 0,
             diff: None,
         };
@@ -392,6 +403,44 @@ fn diffs_of_no_notice_are_asked_for_once_for_each_name() {
             assert_eq!(w.asked(), [""; 0], "of its own name");
         }
     }
+}
+
+/// What the host made may be of a former name: while no rule hides that one, nothing asks for it
+/// again or waits to; a rule that comes to hide it does.
+#[test]
+fn a_former_name_is_asked_for_again_once_a_rule_hides_it() {
+    let mut w = Drawn::new("app", "news");
+    w.host.hidden = "bank";
+    w.takes(Some(1));
+    for app_id in ["a", "b", "c"] {
+        w.is_called(app_id, "news");
+        assert!(!w.rebuilds.waiting(), "{app_id}");
+        assert_eq!(w.asked(), [""; 0], "{app_id}");
+    }
+    w.follow();
+    w.host.hidden = "news";
+    assert_eq!(w.asked(), ["again"]);
+    w.takes(Some(2));
+    assert_eq!(w.asked(), [""; 0]);
+}
+
+/// A name the window had for a moment, which the host may have made its diff of.
+#[test]
+fn a_former_name_a_rule_hides_is_asked_about_among_others() {
+    let mut w = Drawn::new("app", "news");
+    w.host.hidden = "bank";
+    for title in ["post", "bank", "news"] {
+        w.is_called("app", title);
+    }
+    w.takes(Some(1));
+    assert_eq!(w.titles(), ["post", "bank", "news"]);
+    assert_eq!(w.asked(), ["again"]);
+    for title in ["post", "news"] {
+        w.is_called("app", title);
+    }
+    w.takes(Some(2));
+    assert_eq!(w.titles(), ["post", "news"]);
+    assert_eq!(w.asked(), [""; 0], "no rule hides that one");
 }
 
 /// Where the host refuses to answer, or says nothing, nothing asks it over and over.

@@ -14,6 +14,7 @@ use super::*;
 use crate::app::clock::MonotonicClock;
 use crate::app::clock::pinned::Pin;
 use crate::app::ui::rebuild::ANSWER_WAIT;
+use crate::config::ModContext;
 
 const SLOT: u32 = 1;
 /// What the slot's own tree says, of no window.
@@ -34,8 +35,12 @@ fn written_bar(inputs: Option<(bool, bool)>) -> UiDecoration {
 }
 
 const TITLE_ALONE: Option<(bool, bool)> = Some((true, false));
+const APP_ID_ALONE: Option<(bool, bool)> = Some((false, true));
 
-/// One window whose bar the host writes.
+const HIDES_BANK: &str = "[[capture.hide]]\ntitle = \"Bank\"\n";
+
+/// One window whose bar the host writes, in a session whose rules hide what is titled `Bank` from
+/// the shares.
 struct Written {
     hosted: Hosted,
     client: TestClient,
@@ -44,14 +49,25 @@ struct Written {
     revision: u32,
     now: MonoTime,
     clock: Pin,
+    dir: tempfile::TempDir,
 }
 
 impl Written {
     /// A window of `app_id` titled `title`, its bar declared with `inputs` and not written yet.
     fn new(inputs: Option<(bool, bool)>, app_id: &str, title: &str) -> Self {
+        Self::under(HIDES_BANK, inputs, (app_id, title))
+    }
+
+    /// The same with other `rules`.
+    fn under(rules: &str, inputs: Option<(bool, bool)>, (app_id, title): (&str, &str)) -> Self {
         let now = MonotonicClock.now();
         let clock = Pin::at(now);
         let mut hosted = Hosted::new();
+        let dir = tempfile::tempdir().expect("a directory");
+        std::fs::write(dir.path().join("config.toml"), rules).expect("a file");
+        let state = hosted.fixture.state_mut();
+        state.start_config(Some(dir.path().to_owned()), ModContext::Tty);
+        assert!(state.config_load().refused.is_none());
         hosted.send(vec![declare(SLOT, 1, written_bar(inputs))]);
         let mut client = hosted.fixture.connect().expect("a client");
         let toplevel = client.create_toplevel_without_commit().expect("a toplevel");
@@ -73,7 +89,16 @@ impl Written {
             revision: 1,
             now,
             clock,
+            dir,
         }
+    }
+
+    /// The user saves these `rules`.
+    fn reload(&mut self, rules: &str) {
+        std::fs::write(self.dir.path().join("config.toml"), rules).expect("a file");
+        let state = self.hosted.fixture.state_mut();
+        state.reload_config().expect("the configuration");
+        self.settle();
     }
 
     /// The client calls it so, with new contents, before the loop runs on.
@@ -241,6 +266,74 @@ fn a_name_the_slot_does_not_read_is_asked_for_once_and_no_more() {
     assert_eq!(w.shows(), by("Bank", &["home/Bank", "personal/Bank"]));
 }
 
+/// A window that tells its progress in its title, whose bar does not read it: while no rule hides
+/// what the bar was made under, the host is asked for nothing, and no loop is waited for.
+#[test]
+fn a_title_the_slot_does_not_read_is_not_asked_for_while_no_rule_hides_the_former() {
+    for rules in ["", HIDES_BANK] {
+        let mut w = Written::under(rules, APP_ID_ALONE, ("work", "0 %"));
+        let id = w.asked_once();
+        w.sends_tree("work", Some(id));
+        for n in 1..=120 {
+            w.says("work", &format!("{n} %"));
+            let next = w.hosted.fixture.state().decorations_deadline();
+            assert_eq!(next, None, "{rules:?}, {n}");
+        }
+        assert_eq!(w.asked(), [0; 0], "{rules:?}");
+
+        // Titles that change while the host is asked for another reason.
+        w.says("home", "120 %");
+        let id = w.asked_once();
+        w.says("home", "121 %");
+        w.sends_tree("home", Some(id));
+        assert_eq!(w.asked(), [0; 0], "{rules:?}");
+        assert_eq!(w.shows(), by("home", &["home/120 %", "home/121 %"]));
+    }
+}
+
+/// The bar was made under a title a rule hides: the host is asked for it once, however many
+/// titles follow that none does.
+#[test]
+fn a_title_a_rule_hides_is_asked_for_once_though_the_slot_does_not_read_it() {
+    let mut w = Written::new(APP_ID_ALONE, "work", "Bank");
+    let id = w.asked_once();
+    w.sends_tree("work", Some(id));
+    w.says("work", "0 %");
+    let id = w.asked_once();
+    for n in 1..=5 {
+        w.says("work", &format!("{n} %"));
+    }
+    assert!(w.shows().1.contains(&"work/Bank".to_owned()));
+    w.sends_tree("work", Some(id));
+    assert!(!w.shows().1.contains(&"work/Bank".to_owned()));
+    for n in 6..=9 {
+        w.says("work", &format!("{n} %"));
+    }
+    assert_eq!(w.asked(), [0; 0]);
+}
+
+/// The rule is saved once the window is called otherwise: the bar goes by the title it was made
+/// under, and is asked for then.
+#[test]
+fn a_rule_saved_later_has_the_bar_made_under_what_it_hides_asked_for() {
+    let mut w = Written::under("", APP_ID_ALONE, ("work", "Bank"));
+    let id = w.asked_once();
+    w.sends_tree("work", Some(id));
+    w.says("work", "News");
+    let made = by("work", &["work/Bank", "work/News"]);
+    assert_eq!(w.shows(), made);
+    w.reload("[[capture.hide]]\ntitle = \"Post\"\n");
+    assert_eq!(w.asked(), [0; 0], "it hides neither");
+
+    w.reload(HIDES_BANK);
+    assert_eq!(w.shows(), made);
+    let id = w.asked_once();
+    w.sends_tree("work", Some(id));
+    assert_eq!(w.shows(), by("work", &["work/News"]));
+    w.settle();
+    assert_eq!(w.asked(), [0; 0]);
+}
+
 /// The answer to an earlier notice, past its wait, comes after the next one's: whether the two
 /// come apart or together, the later one's tree stays.
 #[test]
@@ -334,11 +427,12 @@ fn a_tree_held_for_an_answer_goes_once_none_is_to_come() {
     assert_eq!(w.shows(), by(NO_TITLE, &["work/News"]));
 }
 
-/// A notice tells the first 512 bytes of a title; the names go by all of it.
+/// A notice tells the first 512 bytes of a title; the names go by all of it, as the rules do.
 #[test]
 fn a_title_that_changes_past_what_a_notice_tells_is_asked_for() {
     let long = |end: &str| format!("{}{end}", "x".repeat(512));
-    let mut w = Written::new(TITLE_ALONE, "work", &long("-private"));
+    let rule = "[[capture.hide]]\ntitle = \"*-private\"\n";
+    let mut w = Written::under(rule, TITLE_ALONE, ("work", &long("-private")));
     let id = w.asked_once();
     w.sends_tree("x", Some(id));
     w.says("work", &long("-public"));

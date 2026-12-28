@@ -244,6 +244,10 @@ impl Notices for Host {
         self.told.push((slot, window, atoms));
         Some(u32::try_from(self.told.len()).expect("few"))
     }
+
+    fn hides(&self, _: &[std::sync::Arc<crate::capture::Names>]) -> bool {
+        false
+    }
 }
 
 struct App {

@@ -13,7 +13,7 @@
 //! | the host's going | every notice ends, nothing is told until the next host declares; then every window is told again |
 //! | the host sent the whole world again | after it may have lost changes ([`Rebuilds::host_resynced`]): every window it was told of is told once more, after the answer of the notice in flight; that answer, and those before, may be of the world the host held |
 //! | the order of the answers | an answer to a notice before the last one answered is not taken ([`ToldNotices`]); one past [`ANSWER_WAIT`] is, while no later one was |
-//! | a diff that may be of other names than the window's now | asked for once more, unless the last notice was told since the window is called so: at most a notice for each change of its names |
+//! | a diff that may be of other names than the window's now | asked for once more if a rule hides one of those from a capture ([`Notices::hides`]; ADR-045), unless the last notice was told since the window is called so: at most a notice for each change of its names |
 //!
 //! The title and the app id are not in a notice (the host reads them in the world, which the
 //! app sends first); a change of either that the slot reads is a change of the inputs all the
@@ -57,6 +57,9 @@ pub(crate) trait Notices {
         atoms: Vec<bool>,
         cause: NoticeCause,
     ) -> Option<u32>;
+
+    /// Whether a rule hides a window of any of these `names` from a capture.
+    fn hides(&self, names: &[Arc<Names>]) -> bool;
 }
 
 /// What a notice tells the host anew.
@@ -72,7 +75,7 @@ pub(crate) enum NoticeCause {
         title: bool,
         app_id: bool,
     },
-    /// Nothing: the window's diff may have been made while it was called something else.
+    /// Nothing: the window's diff may have been made while it was called something a rule hides.
     Again,
 }
 
@@ -144,6 +147,9 @@ struct Flight {
 pub(crate) struct Rebuilds {
     flights: BTreeMap<Key, Flight>,
     queue: VecDeque<Key>,
+    /// The windows whose diff may be of these names of before, which the last notice does not see
+    /// to: whether a rule hides one is asked as the notices are sent, not while they wait.
+    doubted: BTreeMap<Key, Vec<Arc<Names>>>,
     host_gone: bool,
 }
 
@@ -199,13 +205,31 @@ impl Rebuilds {
     }
 
     /// `window` draws a diff of `slot` made `under` these names: the host is asked for it once
-    /// more if it may be of another than the window's now and the last notice does not see to it.
+    /// more if it may be of another than the window's now that a rule hides, and the last notice
+    /// does not see to it.
     pub(crate) fn drawn(&mut self, slot: UiSlotId, window: WindowId, under: &SharedNames) {
         let key = (slot, window);
+        self.doubted.remove(&key);
         if let Some(flight) = self.flights.get_mut(&key) {
-            flight.again = flight.said.needs_another(under);
-            if flight.again && !std::mem::replace(&mut flight.queued, true) {
-                self.queue.push_back(key);
+            flight.again = false;
+            let former = flight.said.former_in(under);
+            if !former.is_empty() {
+                self.doubted.insert(key, former);
+            }
+        }
+    }
+
+    /// Has the diffs asked for again that may be of a name a rule hides now.
+    fn ask_again(&mut self, notices: &dyn Notices) {
+        for (key, former) in std::mem::take(&mut self.doubted) {
+            if !notices.hides(&former) {
+                continue;
+            }
+            if let Some(flight) = self.flights.get_mut(&key) {
+                flight.again = true;
+                if !std::mem::replace(&mut flight.queued, true) {
+                    self.queue.push_back(key);
+                }
             }
         }
     }
@@ -240,6 +264,7 @@ impl Rebuilds {
         if self.host_gone {
             return 0;
         }
+        self.ask_again(notices);
         let mut sent = 0;
         let mut held = VecDeque::new();
         while sent < MAX_NOTICES_PER_LOOP {

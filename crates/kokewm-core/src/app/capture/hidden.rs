@@ -180,6 +180,7 @@ impl State {
     pub(in crate::app) fn capture_rules_changed(&mut self) {
         self.withdraw_shares();
         self.shares_wait_for_a_frame();
+        self.decorations_follow_hide_rules();
         self.capture.redacted_waits.clear();
         self.redraw_scene();
     }

@@ -183,7 +183,7 @@ struct Hidden {
     second: SecondDevice,
     /// The title row of the screen as the bar shows that title.
     row: Vec<[u8; 3]>,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 impl Hidden {
@@ -208,7 +208,7 @@ impl Hidden {
             window,
             second,
             row,
-            _dir: dir,
+            dir,
         }
     }
 
@@ -232,6 +232,12 @@ impl Hidden {
 
     fn declares(&mut self, asks: bool) {
         self.writer.declares(&mut self.s, &mut self.client, asks);
+    }
+
+    /// The user saves these `rules`.
+    fn saves(&mut self, rules: &str) {
+        configure(&mut self.s, &self.dir, rules);
+        settle(&mut self.s, &mut self.client);
     }
 
     /// The screen shows the title of the setup, and no capture does.
@@ -288,6 +294,31 @@ fn a_written_title_goes_with_the_app_it_was_written_for() {
     h.writes(BANK, Some(id));
     let pixels = shared(&mut h.s, &mut h.client);
     assert_as_on_screen(&pixels, &mut h.s, &h.second, "written for this one");
+    h.end(env);
+}
+
+/// No rule names what the window was called as the bar was written, until one is saved.
+#[test]
+fn a_rule_saved_after_a_title_was_written_hides_it_until_it_is_written_anew() {
+    let env = GpuTestEnv::new("a_rule_saved_after_a_title_was_written_hides_it");
+    let rule = "[[capture.hide]]\napp_id = \"work\"\ntitle = \"Bank\"\nfrom = \"captures\"\n";
+    let mut h = Hidden::new(&env, rule, ("work", BANK), BANK);
+    h.saves("");
+    h.becomes("personal", BANK);
+    let as_shown = |h: &mut Hidden, when: &str| {
+        let pixels = shared(&mut h.s, &mut h.client);
+        assert_as_on_screen(&pixels, &mut h.s, &h.second, when);
+    };
+    as_shown(&mut h, "no rule");
+    let said = h.writer.host.pending().into_iter();
+    let asked = said.filter(|said| matches!(said, ToPolicy::Event(Event::UiState(_))));
+    assert_eq!(asked.count(), 0, "for a bar that no rule hides");
+
+    h.saves(rule);
+    h.assert_kept_back("written for the other app");
+    let id = h.asked();
+    h.writes(BANK, Some(id));
+    as_shown(&mut h, "written for this one");
     h.end(env);
 }
 

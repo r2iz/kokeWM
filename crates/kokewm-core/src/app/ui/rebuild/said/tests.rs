@@ -140,14 +140,14 @@ fn a_tree_of_another_name_needs_a_notice_told_since_the_window_is_called_so() {
     let mut said = Said::new(("work", "bank"));
     said.was_told(1);
     let own = said.taken(Some(1));
-    assert!(!said.needs_another(&own), "of its own name");
+    assert!(said.former_in(&own).is_empty(), "of its own name");
 
     said.is_called(("work", "news"));
-    assert!(said.needs_another(&own));
+    assert!(!said.former_in(&own).is_empty());
     said.was_told(2);
-    assert!(!said.needs_another(&own), "its answer is to come");
+    assert!(said.former_in(&own).is_empty(), "its answer is to come");
     let own = said.taken(Some(2));
-    assert!(!said.needs_another(&own));
+    assert!(said.former_in(&own).is_empty());
 
     // One of no notice after the last answer: the host is asked once more.
     said.is_called(("work", "weather"));
@@ -157,6 +157,9 @@ fn a_tree_of_another_name_needs_a_notice_told_since_the_window_is_called_so() {
     said.was_told(4);
     let early = said.taken(Some(3));
     assert_eq!(spelled(&early), ["work/weather", "work/news"]);
-    assert!(!said.needs_another(&early), "the last one is to come");
-    assert!(!said.needs_another(&SharedNames::default()), "of no name");
+    assert!(said.former_in(&early).is_empty(), "the last one is to come");
+    assert!(
+        said.former_in(&SharedNames::default()).is_empty(),
+        "of no name"
+    );
 }

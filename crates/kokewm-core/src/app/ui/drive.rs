@@ -46,6 +46,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use koke_policy::ui::{PatchedWindow, RebuildAnswer, ToldNotices, UiDeclarations};
 use koke_time::{Clock, MonoTime};
@@ -78,6 +79,7 @@ use crate::app::client::ClientCaps;
 use crate::app::line_budget::{Held, LineBudget};
 use crate::app::policy::images::ImagePins;
 use crate::app::policy::{HOST_LINES, HOST_LINES_PERIOD};
+use crate::capture::Names;
 use crate::decor::{Insets, Part};
 use crate::wm::WindowId;
 use crate::wm::interactive::{Interaction, ResizeEdges};
@@ -763,6 +765,11 @@ impl State {
     /// meanwhile may be of what it held before.
     pub(crate) fn decorations_host_resynced(&mut self) {
         self.ui.windows.host_resynced();
+    }
+
+    /// What the rules hide from the captures changed ([`UiWindows::hide_rules_changed`]).
+    pub(crate) fn decorations_follow_hide_rules(&mut self) {
+        self.ui.windows.hide_rules_changed();
     }
 
     /// A policy host declared its UI, the same as kokeWM held: after a host's going, the
@@ -1582,6 +1589,10 @@ impl super::rebuild::Notices for HostNotices<'_> {
             );
         }
         told
+    }
+
+    fn hides(&self, names: &[Arc<Names>]) -> bool {
+        self.0.config().capture.hides_contents(names).is_some()
     }
 }
 
