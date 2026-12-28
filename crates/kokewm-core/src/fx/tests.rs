@@ -331,6 +331,94 @@ fn each_output_sees_a_change_from_its_first_target_at_or_after_its_time() {
 }
 }
 
+/// Window 1 is shown, or hidden, by `choice` at `at`.
+fn change(fx: &mut Driven, shows: bool, choice: &TransitionChoice, at: MonoTime) {
+    match shows {
+        true => fx.show(window(1), choice, at),
+        false => fx.hide(window(1), choice, at),
+    }
+}
+
+on_both_paths! {
+/// A window that rests changes again (a restore soon after a minimize, a minimize soon after an
+/// opening) as the right output's latest frame lies past the left's next one: that one, before
+/// the change, draws the window as it was and asks for the frame that sees it change. The change
+/// starts when it would without it.
+#[test]
+fn a_frame_before_a_change_asks_for_the_one_that_sees_it() {
+    let now = at_ms(10_000);
+    let cases = [true, false].map(|shows| {
+        [fade(300), TransitionChoice::AtOnce].map(|again| (shows, again))
+    });
+    for (shows, again) in cases.into_iter().flatten() {
+        let what = format!("shows {shows}, {again:?}");
+        let changed_again_at = |ms| {
+            let mut fx = quiet_desktop();
+            change(&mut fx, !shows, &fade(100), now);
+            frame(&mut fx, LEFT, window(1), after(now, 112));
+            frame(&mut fx, RIGHT, window(1), after(now, 133));
+            let rests = !fx.needs_frame(LEFT) && !fx.needs_frame(RIGHT);
+            assert!(rests, "{what}");
+            change(&mut fx, shows, &again, after(now, ms));
+            fx
+        };
+        let mut fx = changed_again_at(120);
+
+        let before = frame(&mut fx, LEFT, window(1), after(now, 128));
+        assert_close(before.alpha, if shows { 0.0 } else { 1.0 });
+        assert!(fx.needs_frame(LEFT), "{what}");
+
+        let mut told_then = changed_again_at(133);
+        for ms in [144, 250, 432, 433] {
+            let target = after(now, ms);
+            let got = frame(&mut fx, LEFT, window(1), target);
+            let want = frame(&mut told_then, LEFT, window(1), target);
+            assert_eq!(got, want, "+{ms} ms: {what}");
+            let moves = ms < 433 && !matches!(again, TransitionChoice::AtOnce);
+            assert_eq!(fx.needs_frame(LEFT), moves, "+{ms} ms: {what}");
+            let vanishes = fx.vanishing(window(1), target);
+            assert_eq!(vanishes, moves && !shows, "+{ms} ms: {what}");
+        }
+    }
+}
+}
+
+on_both_paths! {
+/// The first change of a window (it opens) told the same way: a frame before it draws the window
+/// as it starts, and asks for the next.
+#[test]
+fn a_frame_before_a_first_change_sees_its_start() {
+    let now = at_ms(10_000);
+    let mut fx = quiet_desktop();
+    fx.begin_frame(RIGHT, after(now, 33));
+    fx.begin_frame(RIGHT, after(now, 133));
+    fx.show(window(1), &fade(300), after(now, 120));
+
+    for (ms, alpha) in [(128, 0.0), (133, 0.0), (163, 0.1), (433, 1.0)] {
+        let look = frame(&mut fx, LEFT, window(1), after(now, ms));
+        assert_close(look.alpha, alpha);
+        assert_eq!(fx.needs_frame(LEFT), ms < 433, "+{ms} ms");
+    }
+}
+}
+
+on_both_paths! {
+/// An output that shows nothing of a window waits for no more of its change than the start.
+#[test]
+fn an_output_without_the_window_needs_no_frame_once_its_change_started() {
+    let now = at_ms(10_000);
+    let mut fx = quiet_desktop();
+    fx.show(window(1), &fade(100), now);
+    frame(&mut fx, RIGHT, window(1), after(now, 133));
+    fx.hide(window(1), &fade(300), after(now, 120));
+
+    for (ms, needs) in [(128, true), (133, false), (144, false)] {
+        fx.begin_frame(LEFT, after(now, ms));
+        assert_eq!(fx.needs_frame(LEFT), needs, "+{ms} ms");
+    }
+}
+}
+
 on_both_paths! {
 #[test]
 fn a_window_changed_again_and_again_keeps_only_the_steps_a_frame_can_see() {

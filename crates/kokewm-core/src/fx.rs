@@ -18,7 +18,8 @@
 //!
 //! Frames: an output whose last frame drew a window in motion needs another
 //! ([`Fx::needs_frame`]); the frame that draws every window at its end is the last one
-//! (ADR-027 decision 7). So does an output that still shows a ghost that ended
+//! (ADR-027 decision 7). So does an output whose last frame was for a target before a change
+//! took effect, which that frame draws nothing of, and one that still shows a ghost that ended
 //! (`fx::ghost`): the frame that erases it is its last.
 //!
 //! Images: a window that closes is drawn on as a ghost of its last contents (`fx::ghost`),
@@ -124,8 +125,9 @@ pub(crate) struct Fx<G = ()> {
     /// The outputs' levels other than their rests (their screen zooms and lenses).
     levels: BTreeMap<(OutputId, OutputLevel), Level>,
     /// The outputs whose latest frame drew something in motion (a window, a ghost, a surface
-    /// in its fade, the start's cover, an output level on its way), or awaited a window in
-    /// motion that rests on it ([`Fx::awaits`]).
+    /// in its fade, the start's cover, an output level on its way), awaited a window in
+    /// motion that rests on it ([`Fx::awaits`]), or came before a change
+    /// ([`Fx::comes_before_a_change`]).
     moving: BTreeSet<OutputId>,
     /// Closed windows drawn on, the oldest first.
     ghosts: Vec<Ghost<G>>,
@@ -365,6 +367,12 @@ impl Transition {
             .partition_point(|step| step.effective_at <= target)
             .max(1);
         &mut self.steps[seen - 1]
+    }
+
+    /// Whether a frame for `target` sees the window as it was before its latest change.
+    fn changes_after(&self, target: MonoTime) -> bool {
+        let (_, replaced) = self.at(target);
+        replaced
     }
 
     /// What a frame sees at `target`: the look and whether the window is in motion there,
@@ -1343,6 +1351,19 @@ impl<G> Fx<G> {
                 None => Startup::Done,
             };
         }
+        if self.comes_before_a_change(output, target) {
+            self.moving.insert(output);
+        }
+    }
+
+    /// Whether `output`'s frame for `target` sees a window, or the output's slide, as it was
+    /// before a change that takes effect later: at the target of another output's frame, which
+    /// had the simulation past this one's. The output may draw nothing in motion there, and yet
+    /// have the change to draw. Which of the outputs do is not asked: the frames up to the
+    /// change are few.
+    fn comes_before_a_change(&self, output: OutputId, target: MonoTime) -> bool {
+        let mut windows = self.transitions.values().chain(self.placed.values());
+        windows.any(|t| t.changes_after(target)) || self.slides.changes_after(output, target)
     }
 
     /// How window `id`, whose frame rests at `rest`, looks on `output`'s frame for
@@ -1674,7 +1695,8 @@ impl<G> Fx<G> {
 
     /// Whether `output` needs another frame: its latest frame drew something in motion (a
     /// window, a ghost, a surface in its fade, the start's cover, an output level on its way),
-    /// or awaited a window in motion that rests on it, or it still shows a ghost that ended.
+    /// awaited a window in motion that rests on it or came before a change took effect, or it
+    /// still shows a ghost that ended.
     pub(crate) fn needs_frame(&self, output: OutputId) -> bool {
         self.moving.contains(&output) || self.leftovers.contains_key(&output)
     }

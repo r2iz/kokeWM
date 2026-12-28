@@ -2245,3 +2245,92 @@ fn a_turned_window_asks_no_frame_of_the_output_only_its_rest_reaches() {
         "the left draws it turned; neither asks"
     );
 }
+
+/// The frames of the left output, 16 ms apart, around the quick restore of a window that rests
+/// at `rest` and was minimized into `taskbar`: how far each draws the window squeezed (`None`:
+/// not at all). The right output's frames are 33 ms apart, and its latest lies past the left's
+/// next one at the restore: the left's first frame after it is for a time before its start. Each
+/// output draws only the frames it asks for, and none asks for one more once nothing moves.
+fn lefts_frames_of_a_restore(taskbar: (f64, f64), rest: (f64, f64)) -> Vec<Option<f64>> {
+    let start = now();
+    let ms = |ms| after(start, Duration::from_millis(ms));
+    let pin = Pin::at(start);
+    let mut fixture = Fixture::two_outputs().expect("a fixture");
+    fixture.bypass_trial_markers();
+    let mut client = fixture.connect().expect("a client");
+    fixture.map_toplevel(&mut client).expect("a toplevel");
+    let [id] = windows(&fixture)[..] else {
+        panic!("one window");
+    };
+    let size = fixture.state().windows().rect(id).expect("placed").size();
+    let rest = Rect::new(Point::new(rest.0, rest.1), size).expect("a rect");
+    let place = Effect::Wm(WmOp::Place(id, rest));
+    fixture.state_mut().apply_effect(place);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    let button = koke_geom::Size::new(100.0, 30.0).expect("a size");
+    let into = Rect::new(Point::new(taskbar.0, taskbar.1), button).expect("a rect");
+    let mut defaults = TransitionDefaults::AT_ONCE;
+    let squeeze = TransitionSpec {
+        effect: EffectKind::Squeezimize,
+        params: Some(EffectParams::Squeezimize { target: Some(into) }),
+        ..fade(100)
+    };
+    defaults.set(crate::fx::Trigger::Minimize, Some(squeeze));
+    fixture.state_mut().set_transition_defaults(defaults);
+    let [left, right] = fixture.output_ids()[..] else {
+        panic!("two outputs");
+    };
+    let minimize = |fixture: &mut Fixture, on| {
+        let op = WmOp::SetMinimized(id, on);
+        fixture.state_mut().apply_effect(Effect::Wm(op));
+        let asked = fixture.state_mut().take_redraw();
+        assert!(asked.damage_of(left).is_some() && asked.damage_of(right).is_some());
+    };
+
+    minimize(&mut fixture, true);
+    let mut last = Vec::new();
+    for t in [16, 48, 80, 112] {
+        last = vec![
+            draw(&mut fixture, left, ms(t)).1,
+            draw(&mut fixture, right, ms(t + 21)).1,
+        ];
+    }
+    assert_eq!(last, [false, false], "it is minimized, and nothing moves");
+    pin.set(ms(120));
+    minimize(&mut fixture, false);
+
+    let mut frames = Vec::new();
+    let mut asks = [true, true];
+    for t in 121..600 {
+        if t % 16 == 0 && asks[0] {
+            let (scene, again) = draw(&mut fixture, left, ms(t));
+            let squeezed = |window: &crate::elements::scene::SceneWindow| {
+                let squeeze = window.visual.as_ref().and_then(|v| v.squeeze);
+                squeeze.map_or(0.0, |squeeze| squeeze.t)
+            };
+            frames.push(scene.windows.first().map(squeezed));
+            asks[0] = again;
+        }
+        if t % 33 == 1 && t > 133 && asks[1] {
+            asks[1] = draw(&mut fixture, right, ms(t)).1;
+        }
+    }
+    assert_eq!(asks, [false, false], "it is restored, and nothing moves");
+    frames
+}
+
+/// A window is restored soon after its minimize, from the time of the right output's latest
+/// frame on, which lies past the left's next one. The left output draws the restore all the
+/// same, whether the window rests on it, comes out of a taskbar there, or both.
+#[test]
+fn a_restore_that_starts_past_an_outputs_next_frame_is_drawn_there() {
+    let on_the_left = lefts_frames_of_a_restore((300.0, 760.0), (300.0, 200.0));
+    let comes = lefts_frames_of_a_restore((1700.0, 760.0), (300.0, 200.0));
+    let goes = lefts_frames_of_a_restore((300.0, 760.0), (1700.0, 200.0));
+
+    for (frames, rests) in [(&on_the_left, true), (&comes, true), (&goes, false)] {
+        let on_its_way = |t: &&Option<f64>| t.is_some_and(|t| t > 0.0 && t < 1.0);
+        assert!(frames.iter().filter(on_its_way).count() >= 3, "{frames:?}");
+        assert_eq!(frames.last(), Some(&rests.then_some(0.0)), "{frames:?}");
+    }
+}

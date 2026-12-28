@@ -96,6 +96,12 @@ impl Timeline {
         self.steps[seen - 1].slide.as_ref()
     }
 
+    /// Whether a frame for `target` sees the slide as it was before its latest change.
+    fn changes_after(&self, target: MonoTime) -> bool {
+        self.steps.len() > 1
+            && (self.steps.back()).is_some_and(|latest| latest.effective_at > target)
+    }
+
     /// The slide from the latest change on.
     fn latest(&self) -> Option<&Slide> {
         self.steps.back().and_then(|step| step.slide.as_ref())
@@ -379,6 +385,11 @@ impl Slides {
             let offset = wall.sub(slide.view.sample(target));
             Some((offset, !slide.view.is_done(target)))
         })
+    }
+
+    /// Whether `output`'s frame for `target` sees its slide as it was before a later change.
+    pub(super) fn changes_after(&self, output: OutputId, target: MonoTime) -> bool {
+        (self.0.get(&output)).is_some_and(|timeline| timeline.changes_after(target))
     }
 
     /// Whether a slide draws window `id` at `target`, before its end.
@@ -709,6 +720,32 @@ mod tests {
         );
         assert_eq!(drawn(&mut fx, window(3), left_edge(), still), left_edge());
         assert_eq!(fx.slide_started(OUTPUT), None);
+    }
+    }
+
+    on_both_paths! {
+    /// A switch back soon after a slide, told while another output's latest frame lies past this
+    /// one's next: that one, before the switch, asks for the frame that sees it slide.
+    #[test]
+    fn a_frame_before_a_switch_asks_for_the_one_that_sees_it() {
+        let mut fx = quiet();
+        fx.slide(switch((1, 0), &[1], &[2]), &slide(100, None), at_ms(0));
+        drawn(&mut fx, window(2), left_edge(), at_ms(112));
+        fx.begin_frame(OTHER, at_ms(133));
+        let rests = !fx.needs_frame(OUTPUT) && !fx.needs_frame(OTHER);
+        assert!(rests);
+
+        fx.slide(switch((-1, 0), &[2], &[1]), &slide(300, None), at_ms(120));
+
+        drawn(&mut fx, window(1), left_edge(), at_ms(128));
+        assert!(fx.needs_frame(OUTPUT));
+        let sliding = drawn(&mut fx, window(1), left_edge(), at_ms(133));
+        let start = rect(-1300.0, 100.0, 400.0, 300.0);
+        assert_eq!(sliding, start);
+        assert!(fx.needs_frame(OUTPUT));
+        let end = drawn(&mut fx, window(1), left_edge(), at_ms(433));
+        assert_eq!(end, left_edge());
+        assert!(!fx.needs_frame(OUTPUT), "the last frame asks for none");
     }
     }
 
