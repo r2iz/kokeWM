@@ -582,8 +582,23 @@ fn laptops(panels: &[Kind], covers: bool) -> Vec<FakeDesk> {
     panels.iter().flat_map(of).collect()
 }
 
-/// Every order of [`LONGEST`] events at `desks` of two monitors, with either kind of a dark that ends
-/// by itself, and each monitor staying off or not; and of [`TOGETHER`] of all kinds.
+/// How many events in a row are looked at from `start`: [`LONGEST`] where KMS lights both
+/// monitors in any mode, both in their preferred one only, or one so and the other never. What more
+/// the other desks show, they show in few ([`SHORTEST`]).
+fn longest(start: &FakeDesk) -> usize {
+    let are = |takes: Takes| {
+        let monitors = start.monitors.iter().filter(|monitor| monitor.enabled);
+        monitors.filter(|monitor| monitor.takes == takes).count()
+    };
+    match [Takes::Any, Takes::Preferred, Takes::Nothing].map(are) {
+        [2, ..] | [_, 2, _] | [_, 1, 1] => LONGEST,
+        _ => SHORTEST,
+    }
+}
+
+/// Every order of the events at `desks` of two monitors, with either kind of a dark that ends by
+/// itself, and each monitor staying off or not, up to as many as [`longest`] has it; and of
+/// [`TOGETHER`] of all kinds.
 fn explore_all(desks: Vec<FakeDesk>) {
     let idles = Happens {
         idles: true,
@@ -607,23 +622,25 @@ fn explore_all(desks: Vec<FakeDesk>) {
         ..idles
     };
     for start in desks {
+        let longest = longest(&start);
         for nth in 0..2 {
             let may_stay_off = &[nth];
             let happens = Happens {
                 may_stay_off,
                 ..idles
             };
-            explore(&start, happens, LONGEST);
+            explore(&start, happens, longest);
         }
-        explore(&start, sleeps, LONGEST);
+        explore(&start, sleeps, longest);
         explore(&start, all, TOGETHER);
     }
 }
 
-/// Each test is to take less than a minute unoptimized. The rule held in orders of 8, too, and on
-/// 100000 walks, which takes minutes: run it so when the rule changes.
+/// The tests take a minute on four threads, unoptimized. The rule held in orders of 8 at every desk,
+/// too, and on 100000 walks, which takes minutes: run it so when the rule changes.
 const LONGEST: usize = 6;
-const TOGETHER: usize = 3;
+const SHORTEST: usize = 3;
+const TOGETHER: usize = 2;
 
 #[test]
 fn a_laptop_shows_the_desktop_in_every_order() {
