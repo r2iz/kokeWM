@@ -566,12 +566,20 @@ fn import_shaped(
             stride: p.stride,
         })
         .collect();
-    let mut extent =
-        layout::check_planes(d.format, d.modifier, (d.width, d.height), &spans, bo.size)?;
+    let extent = layout::check_planes(d.format, d.modifier, (d.width, d.height), &spans, bo.size)?;
     if extent.0 > info.max_extent.0 || extent.1 > info.max_extent.1 {
         return Err(ImportError::TooLarge);
     }
-    import_checked(shared, d, bo, usage, awaited, extent, shape)
+    import_checked(
+        shared,
+        d,
+        bo,
+        usage,
+        awaited,
+        extent,
+        shape,
+        Some((info.max_extent.1, &spans)),
+    )
 }
 
 /// All memory spans and device limits have been checked for this image.
@@ -581,8 +589,9 @@ fn import_checked(
     bo: PlaneBo,
     usage: ForeignUsage,
     awaited: bool,
-    extent: (u32, u32),
+    mut extent: (u32, u32),
     shape: ImportShape,
+    padding: Option<(u32, &[PlaneSpan])>,
 ) -> Result<ForeignImage, ImportError> {
     let category = usage.category();
     let dmabuf = d.planes[0]
@@ -645,7 +654,8 @@ fn import_checked(
     // Search only even heights in the next 512 rows. Alignment padding
     // between Y and UV means offset / pitch need not be an integer.
     let mut low = extent.1 / 2;
-    let mut high = extent.1.saturating_add(512).min(info.max_extent.1) / 2;
+    let (max_height, spans) = padding.unwrap_or((extent.1, &[]));
+    let mut high = extent.1.saturating_add(512).min(max_height) / 2;
     let (image, mut partial) = loop {
         // SAFETY: the format, modifier, flags, usage, view formats, plane count and extent were
         // checked against the format table, which was queried with the same shape; the extent
@@ -711,7 +721,7 @@ fn import_checked(
                         d.format,
                         d.modifier,
                         (extent.0, mid * 2),
-                        &spans,
+                        spans,
                         bo.size,
                     ) {
                         extent = candidate;
@@ -740,10 +750,14 @@ fn import_checked(
     let mut plane_views_counted = Vec::new();
     match FormatTable::sample_path(d.format) {
         Some(SamplePath::Planes(_)) if shape.view_formats.is_empty() => {
-            let view =
-                create_view(device, image, shape.format, false, Levels::all(1)).map_err(|e| {
-                    shared.allocation_error("vkCreateImageView(split NV12)", e, category)
-                })?;
+            let view = create_view(
+                device,
+                image,
+                shape.format,
+                vk::ComponentMapping::default(),
+                Levels::all(1),
+            )
+            .map_err(|e| shared.allocation_error("vkCreateImageView(split NV12)", e, category))?;
             partial.views.push(view);
             plane_views_counted.push(shared.census.track(census_keys::IMAGE_PLANE_VIEWS));
         }

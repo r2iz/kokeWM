@@ -94,6 +94,7 @@ pub(super) fn import(
         awaited,
         y_size,
         y_shape,
+        None,
     )?;
     let chroma = import_checked(
         shared,
@@ -103,6 +104,7 @@ pub(super) fn import(
         awaited,
         uv_size,
         uv_shape,
+        None,
     )?;
     Rc::get_mut(&mut image.0).expect("new luma image").chroma = Some(chroma);
     Ok(image)
