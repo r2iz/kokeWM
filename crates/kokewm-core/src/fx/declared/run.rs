@@ -17,6 +17,7 @@ use super::program::{
     Channel, ConfigTable, DeclaredEffect, FrameSymbol, Kind, LookChannel, Motion, Output, Source,
 };
 use super::start::StartContext;
+use crate::fx::EffectKind;
 use crate::fx::look::{ShaderLook, Squeeze, VisualState};
 
 /// Why a declared effect did not start.
@@ -235,7 +236,7 @@ impl Run {
     }
 
     /// Whether it gives where its window is drawn: the edges, a turn or a squeeze.
-    pub(crate) fn places(&self) -> bool {
+    fn places(&self) -> bool {
         self.effect.cases[self.case].outputs.iter().any(|output| {
             use Output::*;
             match output {
@@ -243,6 +244,18 @@ impl Run {
                 Alpha | Crossfade | ShaderParam => false,
             }
         })
+    }
+
+    /// Whether it leaves its window (a close's ghost) where it rests, faded or scaled about its
+    /// middle there and no more, as is told ahead: by what a policy's own effect declares. The
+    /// default package's declare every output (J-6170), and move it by a squeeze alone: one they
+    /// go on with, or squeezimize's own, which a ghost is not drawn in.
+    pub(crate) fn stays(&self) -> bool {
+        match self.effect.stands_for {
+            None => !self.places(),
+            Some(EffectKind::Squeezimize) if self.kind != Kind::Close => false,
+            Some(_) => !self.goes_on_squeezed,
+        }
     }
 
     /// The trigger it started on.

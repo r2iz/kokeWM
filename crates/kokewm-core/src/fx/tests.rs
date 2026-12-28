@@ -1486,6 +1486,55 @@ fn a_window_squeezed_onto_another_output_is_drawn_there() {
 }
 
 on_both_paths! {
+/// kokeWM's own effects draw a window off its rest by a squeeze alone, which is told ahead
+/// ([`Fx::leaves_its_rest`]): squeezimize's, or one that the effect after it goes on with. The
+/// others draw it within its rest, unbent and unturned.
+#[test]
+fn only_a_squeeze_takes_a_window_off_its_rest() {
+    let of = |effect| TransitionChoice::Animate(spec(effect, 400, Curve::wf_linear()));
+    let id = window(1);
+    let start = at_ms(10_000);
+    let stays = |fx: &mut Driven, from: MonoTime| {
+        for ms in (0..=400).step_by(40) {
+            let t = after(from, ms);
+            let look = frame(fx, LEFT, id, t);
+            assert!(!fx.leaves_its_rest(id, t), "+{ms}");
+            assert!(look.squeeze.is_none() && look.mesh.is_none(), "+{ms}: {look:?}");
+            assert_eq!(look.rotation, 0.0, "+{ms}: {look:?}");
+            let (r, d) = (rest(), look.drawn);
+            let across = r.left() <= d.left() + 1e-9 && d.right() <= r.right() + 1e-9;
+            let down = r.top() <= d.top() + 1e-9 && d.bottom() <= r.bottom() + 1e-9;
+            assert!(across && down, "+{ms}: {look:?}");
+        }
+    };
+    for choice in [
+        fade(400),
+        zoom(400),
+        of(EffectKind::Zap),
+        of(EffectKind::Slide),
+        of(EffectKind::Crossfade),
+        // Squeezed into nothing, it fades.
+        of(EffectKind::Squeezimize),
+    ] {
+        let mut fx = quiet_desktop();
+        fx.show(id, &choice, start);
+        stays(&mut fx, start);
+        let hidden = after(start, 1000);
+        fx.hide(id, &choice, hidden);
+        stays(&mut fx, hidden);
+    }
+
+    let mut fx = quiet_desktop();
+    fx.hide(id, &squeezimize(400), start);
+    assert!(fx.leaves_its_rest(id, after(start, 200)));
+    fx.show(id, &fade(400), after(start, 200));
+    let look = frame(&mut fx, LEFT, id, after(start, 300));
+    assert!(look.squeeze.is_some(), "{look:?}");
+    assert!(fx.leaves_its_rest(id, after(start, 300)), "it goes on squeezed");
+}
+}
+
+on_both_paths! {
 #[test]
 fn tilted_windows_stay_planar_during_a_drag_and_shrink_towards_the_minimize_target() {
     let mut fx = quiet_desktop();

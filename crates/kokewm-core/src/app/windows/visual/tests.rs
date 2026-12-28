@@ -28,6 +28,8 @@ use crate::testkit::recording::RecordingRenderer;
 use crate::wm::WindowId;
 use crate::wm::ops::WmOp;
 
+mod awaited;
+
 /// A 60 Hz refresh, near enough.
 const REFRESH: Duration = Duration::from_millis(16);
 

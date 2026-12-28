@@ -367,14 +367,15 @@ impl State {
     }
 
     /// Output `output`'s frame (of `area`) for `target` draws `picked`
-    /// ([`Self::windows_drawn_on`]): a shown window that rests on the output (as
-    /// [`Self::outputs_drawing`] has it) but is not picked, and whose look at `target` is in
-    /// motion as the picking judged it (a crossfade bringing it in from another output), makes
-    /// the output ask for its next frame ([`crate::fx::Fx::awaits`]) while that look moves (a
-    /// finite motion: until it comes in and the output draws its motion itself). Without it,
-    /// only the outputs that drew the window in motion asked, and the one it comes to rest on
-    /// was not asked again unless something else asked it (judgment-log 146.7). fx has begun
-    /// the frame.
+    /// ([`Self::windows_drawn_on`]): a window that is not picked but may come to the output, and
+    /// whose look at `target` is in motion as the picking judged it, makes the output ask for its
+    /// next frame ([`crate::fx::Fx::awaits`]) while that look moves (a finite motion: until it
+    /// comes in and the output draws its motion itself, or ends). It is a shown window that rests
+    /// on the output (as [`Self::outputs_drawing`] has it: a crossfade brings it in from another
+    /// output), or one whose change draws it off its rest, shown or hidden by it (into a taskbar
+    /// on this output, or out of it). Without it, only the outputs that drew the window in motion
+    /// asked, and the one it comes to was not asked again unless something else asked it
+    /// (judgment-log 146.7). fx has begun the frame.
     pub(in crate::app) fn await_windows_on(
         &mut self,
         output: OutputId,
@@ -382,10 +383,15 @@ impl State {
         picked: &BTreeSet<WindowId>,
         target: MonoTime,
     ) {
-        let awaited: Vec<(WindowId, Rect<f64, GlobalLogical>)> = (self.windows.shown())
+        let awaited: Vec<(WindowId, Rect<f64, GlobalLogical>)> = (self.windows.stacked())
             .filter(|&(id, ..)| !picked.contains(&id) && !self.fx.rests(id, target))
-            .filter(|&(id, record, frame)| {
-                (self.drawn_at(id, record.window(), frame).iter()).any(|r| r.intersects(area))
+            .filter(|&(id, record, frame, shown)| {
+                let rests_here = || {
+                    (self.drawn_at(id, record.window(), frame).iter()).any(|r| r.intersects(area))
+                };
+                let comes =
+                    (shown || self.fx.vanishing(id, target)) && self.fx.leaves_its_rest(id, target);
+                comes || (shown && rests_here())
             })
             .filter_map(|(id, ..)| Some((id, self.windows.rect(id)?)))
             .collect();

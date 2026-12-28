@@ -18,9 +18,10 @@
 //!
 //! Frames: an output whose last frame drew a window in motion needs another
 //! ([`Fx::needs_frame`]); the frame that draws every window at its end is the last one
-//! (ADR-027 decision 7). So does an output whose last frame was for a target before a change
-//! took effect, which that frame draws nothing of, and one that still shows a ghost that ended
-//! (`fx::ghost`): the frame that erases it is its last.
+//! (ADR-027 decision 7). So does an output that awaits a window in motion which may come to it
+//! ([`Fx::awaits`]), one whose last frame was for a target before a change took effect, which
+//! that frame draws nothing of, and one that still shows a ghost that ended (`fx::ghost`): the
+//! frame that erases it is its last.
 //!
 //! Images: a window that closes is drawn on as a ghost of its last contents (`fx::ghost`),
 //! so is an overlay panel that unmaps, and a window grid puts elsewhere cross-fades from its
@@ -1384,12 +1385,25 @@ impl<G> Fx<G> {
         visual
     }
 
-    /// Window `id`, whose frame rests at `rest` on `output`, is not drawn on `output`'s frame
-    /// for `target` (after [`Fx::begin_frame`]): if its look at `target` is in motion (a
-    /// crossfade bringing it in from another output), the output needs another frame, as it
-    /// would drawing it, while that look moves (a finite motion: until the window comes in;
-    /// judgment-log 146.7). Its look is the one the picking judged for the same frame: a
-    /// declared run is not evaluated again.
+    /// Whether the change of window `id` that a frame for `target` sees may draw it off where it
+    /// rests, as is told ahead: squeezed into its target or out of it, or by a policy's own
+    /// effect that gives where it is drawn ([`Run::stays`]). Where it goes is not told.
+    pub(crate) fn leaves_its_rest(&self, id: WindowId, target: MonoTime) -> bool {
+        self.transitions
+            .get(&id)
+            .is_some_and(|t| match &t.at(target).0.motion {
+                Motion::Animated { into, .. } => into.is_some(),
+                Motion::Declared(run) => !run.stays(),
+                Motion::AtOnce => false,
+            })
+    }
+
+    /// Window `id`, whose frame rests at `rest`, is not drawn on `output`'s frame for `target`
+    /// (after [`Fx::begin_frame`]), and may come there: it rests on the output (a crossfade
+    /// brings it in from another: judgment-log 146.7), or its change may take it anywhere
+    /// ([`Self::leaves_its_rest`]). If its look at `target` is in motion, the output needs
+    /// another frame, as it would drawing it. Its look is the one the picking judged for the
+    /// same frame: a declared run is not evaluated again.
     pub(crate) fn awaits(
         &mut self,
         output: OutputId,
@@ -1695,8 +1709,8 @@ impl<G> Fx<G> {
 
     /// Whether `output` needs another frame: its latest frame drew something in motion (a
     /// window, a ghost, a surface in its fade, the start's cover, an output level on its way),
-    /// awaited a window in motion that rests on it or came before a change took effect, or it
-    /// still shows a ghost that ended.
+    /// awaited a window in motion that may come to it ([`Fx::awaits`]) or came before a change
+    /// took effect, or it still shows a ghost that ended.
     pub(crate) fn needs_frame(&self, output: OutputId) -> bool {
         self.moving.contains(&output) || self.leftovers.contains_key(&output)
     }

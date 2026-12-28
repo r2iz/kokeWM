@@ -185,12 +185,11 @@ impl GhostMotion {
     }
 
     /// Whether it leaves the ghost where its window closed, faded or scaled about its middle there
-    /// and no more, as is told ahead: by what a policy's own effect declares.
+    /// and no more, as is told ahead ([`Run::stays`]).
     fn stays(&self) -> bool {
         match self {
             Self::Built { into, .. } => into.is_none(),
-            Self::Declared { run, .. } if run.effect().shapes_ghosts() => !run.places(),
-            Self::Declared { run, .. } => !run.goes_on_squeezed(),
+            Self::Declared { run, .. } => run.stays(),
         }
     }
 
