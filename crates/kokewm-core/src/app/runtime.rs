@@ -758,6 +758,7 @@ impl Runtime {
                 sockets: Vec::new(),
                 check: None,
                 vars: Vec::new(),
+                restart_vars: Vec::new(),
                 exit: plain_exit,
             };
             if let Err(e) = services.add(self, ServiceId::Startup(n), spec) {
@@ -821,6 +822,7 @@ impl Runtime {
             sockets: Vec::new(),
             check: None,
             vars: host.vars,
+            restart_vars: host.restart_vars,
             exit: host_exit,
         })
     }

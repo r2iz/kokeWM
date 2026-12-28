@@ -38,6 +38,7 @@ const CACHE_ENV: &str = "KOKE_POLICY_CACHE";
 const STATUS_ENV: &str = "KOKE_POLICY_STATUS";
 const WATCH_ENV: &str = "KOKE_POLICY_WATCH";
 const NOTIFY_ENV: &str = "KOKE_POLICY_NOTIFY";
+const RETRY_ENV: &str = "KOKE_POLICY_RETRY";
 
 /// The policy process of a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +47,9 @@ pub(crate) struct PolicyHost {
     pub(crate) argv: Vec<String>,
     /// What it is told, over the services' environment.
     pub(crate) vars: Vec<(OsString, OsString)>,
+    /// What it is told besides when the user restarted it (`kokectl policy restart`): to try a
+    /// source put aside after it failed again.
+    pub(crate) restart_vars: Vec<(OsString, OsString)>,
     /// The policy it runs (`[policy] source`, or the build's when it is not set).
     pub(crate) source: PolicySource,
     /// Whether the host builds the session's policy source.
@@ -111,13 +115,16 @@ pub(crate) fn policy_host(
     for (key, place) in places.into_iter().flatten() {
         vars.push((key.into(), place.into_os_string()));
     }
+    let mut restart_vars = Vec::new();
     if builds_source {
         vars.push((WATCH_ENV.into(), flag(config.watch)));
         vars.push((NOTIFY_ENV.into(), flag(config.notify)));
+        restart_vars.push((RETRY_ENV.into(), flag(true)));
     }
     Ok(Some(PolicyHost {
         argv,
         vars,
+        restart_vars,
         source,
         builds_source,
     }))
