@@ -4,6 +4,7 @@
 //! with it, by a user's shader too; where the pool refuses its images it keeps its bend and
 //! loses its glass's blur, or its decoration; a color-managed window keeps its color.
 
+use koke_geom::{OutputFrame, Transform};
 use koke_policy::contract::Curve;
 
 use super::*;
@@ -14,6 +15,7 @@ use crate::app::effects::glass_tests::{
 use crate::app::trial::BuildId;
 use crate::app::windows::closing::testing::{BEND, close_bent};
 use crate::fx::{DeclaredChoice, ShaderLook, Tilt};
+use crate::output::configure::HeadId;
 use crate::testkit::user_shaders::{cutting, install};
 
 mod clients;
@@ -269,6 +271,106 @@ fn bends_as_the_live_window(wire: u32, decoration: &str, turned: Option<Turn>) {
     finish(gpu, client, &[toplevel, behind[1], behind[0]]);
 }
 
+/// A low window that rests between two rows of pixels, on its way to a target far aside: each of
+/// its rows is as far on its way as the ghost's as it was as the window's, though a fraction of a
+/// px of the window's height is many across. So it is in a plain frame, in one that rounds its
+/// client, and where its client draws its own shadow around it.
+#[test]
+fn a_window_between_two_rows_of_pixels_closes_bent_as_it_was_on_the_gpu() {
+    let red = |corner_radius| {
+        let look = Style {
+            fill: Some(Fill::Solid(Color(0xFF00_00FF))),
+            corner_radius,
+            ..Style::default()
+        };
+        framed_looking((LOW.0 as u32, LOW.1 as u32), look, None)
+    };
+    for (what, wire, top, decoration) in [
+        ("plain", 120, 20.49, Some(red(None))),
+        ("plain", 180, 20.3, Some(red(None))),
+        ("rounded", 180, 20.3, Some(red(Some(16.0)))),
+        ("its-own", 120, 20.49, None),
+        ("its-own", 180, 20.3, None),
+    ] {
+        let what = format!("closing-bend-between-pixels-{what}-{wire}");
+        closes_bent_as_it_was(
+            &what,
+            Scale120::from_wire(wire).expect("a scale"),
+            top,
+            decoration,
+        );
+    }
+}
+
+/// The client area of a low window.
+const LOW: (i32, i32) = (120, 12);
+
+/// Maps a window of [`LOW`] at `at` whose client draws a shadow of 5 px around it.
+fn map_with_its_own_shadow(
+    gpu: &mut GpuFixture,
+    client: &mut TestClient,
+    at: (f64, f64),
+) -> (ClientToplevel, WindowId) {
+    const SHADOW: i32 = 5;
+    let toplevel = client.create_toplevel().expect("a toplevel");
+    gpu.fixture().roundtrip(client).expect("a roundtrip");
+    let (width, height) = (LOW.0 + 2 * SHADOW, LOW.1 + 2 * SHADOW);
+    client
+        .set_window_geometry(toplevel, [SHADOW, SHADOW, LOW.0, LOW.1])
+        .expect("a geometry");
+    client
+        .ack_configure_and_attach_shm(toplevel, ShmContents::White { width, height })
+        .expect("mapped");
+    client
+        .fill(toplevel, BLUE, [0, 0, 4096, 4096])
+        .expect("filled");
+    gpu.fixture().roundtrip(client).expect("a roundtrip");
+    let state = gpu.fixture().state_mut();
+    let id = state.windows().focus().expect("the new window");
+    let size = Size::new(f64::from(LOW.0), f64::from(LOW.1)).expect("a size");
+    let frame = Rect::new(Point::new(at.0, at.1), size).expect("a frame");
+    state.apply_effect(Effect::Wm(WmOp::Place(id, frame)));
+    (toplevel, id)
+}
+
+fn closes_bent_as_it_was(
+    what: &str,
+    scale: Scale120,
+    top: f64,
+    decoration: Option<UiSceneRevision>,
+) {
+    const T: f32 = 0.15;
+    let mut gpu = desk(what, scale);
+    let k = scale.as_f64();
+    gpu.set_output((640.0 * k) as i32, (200.0 * k) as i32, scale);
+    let mut client = gpu.fixture().connect().expect("a client");
+    let light = map_light(&mut gpu, &mut client);
+    let at = (12.0, top);
+    let (toplevel, id) = match decoration {
+        Some(decoration) => map_decorated_of(&mut gpu, &mut client, LOW, decoration, at),
+        None => map_with_its_own_shadow(&mut gpu, &mut client, at),
+    };
+    close_bent(gpu.fixture().state_mut(), Some(T));
+    let scene = scene_of(&mut gpu, MonotonicClock.now(), None);
+    let rest = shown(&mut gpu, &scene);
+    let now = MonotonicClock.now();
+    bend_live(&mut gpu, id, T, now);
+    let scene = scene_of(&mut gpu, after(now, 20), None);
+    assert!(scene.ghosts.is_empty(), "{what}: the live window");
+    let live = shown(&mut gpu, &scene);
+    assert!(live.bytes != rest.bytes, "{what}: the live window bent");
+    let state = gpu.fixture().state_mut();
+    let back = crate::fx::TransitionChoice::AtOnce;
+    state.fx_mut().show(id, &back, after(now, 20));
+
+    let start = close(&mut gpu, &mut client, toplevel);
+    let scene = scene_of(&mut gpu, after(start, 40), None);
+    assert_eq!(scene.ghosts.len(), 1, "{what}: its ghost");
+    let ghost = shown(&mut gpu, &scene);
+    assert_lies_as(&mut gpu, what, &live, &ghost);
+    finish(gpu, client, &[toplevel, light]);
+}
+
 /// How many of the glasses of `ghost` have their masks.
 fn masks_drawn(ghost: &crate::elements::scene::SceneGhost) -> usize {
     let masks = ghost.glass.masks.iter();
@@ -480,6 +582,23 @@ enum Gate {
     AfterTheClose,
 }
 
+/// The gate holds squeezimize back from now on (its markers in `markers`), and a zap not.
+fn hold_back(gpu: &mut GpuFixture, markers: &std::path::Path) {
+    let state = gpu.fixture().state_mut();
+    state.start_effects(Trials::open(TrialPlace {
+        state: Some(markers),
+        bypass: false,
+        build: BuildId::of("a1b2c3d4e5f6-000000000000-111111111111", || {
+            Err(std::io::ErrorKind::NotFound.into())
+        }),
+    }));
+    let now = MonotonicClock.now();
+    assert!(state.admit_heavy(Heavy::Squeezimize, now));
+    state.effects_mut().device_lost();
+    assert!(!state.effects().may_run(Heavy::Squeezimize));
+    assert!(state.effects().may_run(Heavy::Zap));
+}
+
 /// A bend is drawn on squeezimize's mesh: where the gate holds that back, the close runs what
 /// the rule says beside its effect (a fade here), frozen as such; held back while the ghost
 /// runs, the ghost goes on without its bend.
@@ -491,21 +610,6 @@ fn a_bend_the_gate_holds_back_closes_as_the_rule_says_beside_it_on_the_gpu() {
             Scale120::ONE,
         );
         let markers = tempfile::tempdir().expect("a directory");
-        let hold_back = |gpu: &mut GpuFixture| {
-            let state = gpu.fixture().state_mut();
-            state.start_effects(Trials::open(TrialPlace {
-                state: Some(markers.path()),
-                bypass: false,
-                build: BuildId::of("a1b2c3d4e5f6-000000000000-111111111111", || {
-                    Err(std::io::ErrorKind::NotFound.into())
-                }),
-            }));
-            let now = MonotonicClock.now();
-            assert!(state.admit_heavy(Heavy::Squeezimize, now));
-            state.effects_mut().device_lost();
-            assert!(!state.effects().may_run(Heavy::Squeezimize));
-            assert!(state.effects().may_run(Heavy::Zap));
-        };
         let mut client = gpu.fixture().connect().expect("a client");
         let light = map_light(&mut gpu, &mut client);
         let (toplevel, id) = map_decorated(&mut gpu, &mut client, red_framed(), AT);
@@ -517,7 +621,7 @@ fn a_bend_the_gate_holds_back_closes_as_the_rule_says_beside_it_on_the_gpu() {
         let scene = scene_of(&mut gpu, MonotonicClock.now(), None);
         shown(&mut gpu, &scene);
         if gate == Gate::BeforeTheClose {
-            hold_back(&mut gpu);
+            hold_back(&mut gpu, markers.path());
         }
         let start = close(&mut gpu, &mut client, toplevel);
         let state = gpu.fixture().state();
@@ -526,7 +630,7 @@ fn a_bend_the_gate_holds_back_closes_as_the_rule_says_beside_it_on_the_gpu() {
         let runs_it = gate != Gate::BeforeTheClose;
         assert_eq!(frozen.revision.is_some(), runs_it, "{gate:?}: {frozen:?}");
         if gate == Gate::AfterTheClose {
-            hold_back(&mut gpu);
+            hold_back(&mut gpu, markers.path());
         }
         let scene = scene_of(&mut gpu, after(start, 40), None);
         let [ghost] = &scene.ghosts[..] else {
@@ -546,6 +650,67 @@ fn a_bend_the_gate_holds_back_closes_as_the_rule_says_beside_it_on_the_gpu() {
         );
         finish(gpu, client, &[toplevel, light]);
     }
+}
+
+/// A window closes while all of it is in a taskbar on the next output, and the gate holds its
+/// bend back while its ghost is still there: the ghost is drawn without the bend, on the output
+/// its window rested on, and the other shows none of it.
+#[test]
+fn a_ghost_whose_bend_is_held_back_is_drawn_on_the_output_it_rests_on_on_the_gpu() {
+    let mut gpu = desk(
+        "a_ghost_whose_bend_is_held_back_is_drawn_on_the_output_it_rests_on",
+        Scale120::ONE,
+    );
+    let markers = tempfile::tempdir().expect("a directory");
+    let mut client = gpu.fixture().connect().expect("a client");
+    let light = map_light(&mut gpu, &mut client);
+    let (toplevel, id) = map_decorated(&mut gpu, &mut client, red_framed(), AT);
+    let left = gpu.fixture().output_id();
+    let size = Size::new(DESK.0, DESK.1).expect("a size");
+    let corner = Point::new(DESK.0, 0);
+    let beside = OutputFrame::new(corner, size, Scale120::ONE, Transform::Normal);
+    let beside = beside.expect("an output");
+    let right = (gpu.fixture()).plug_output("beside", beside, HeadId(7));
+    let scene = scene_of(&mut gpu, MonotonicClock.now(), None);
+    shown(&mut gpu, &scene);
+    let over_5_s = |effect, params, curve| TransitionSpec {
+        effect,
+        duration: Duration::from_secs(5),
+        curve,
+        params,
+    };
+    let fade = over_5_s(EffectKind::Fade, None, koke_anim::Curve::Linear);
+    let mut defaults = TransitionDefaults::AT_ONCE;
+    defaults.set(Trigger::Close, Some(fade));
+    let state = gpu.fixture().state_mut();
+    state.set_transition_defaults(defaults);
+    let button = Size::new(40.0, 10.0).expect("a size");
+    let target = Rect::new(Point::new(400.0, 150.0), button).ok();
+    let held = koke_anim::Curve::Lut(koke_anim::Lut::new(&[0.97, 0.97]).expect("a curve"));
+    let minimize = crate::fx::TransitionChoice::Animate(over_5_s(
+        EffectKind::Squeezimize,
+        Some(EffectParams::Squeezimize { target }),
+        held,
+    ));
+    state.fx_mut().hide(id, &minimize, MonotonicClock.now());
+
+    let start = close(&mut gpu, &mut client, toplevel);
+    let vk = gpu.renderer();
+    queue_snapshots(gpu.fixture().state_mut(), &mut vk.borrow_mut());
+    drop(vk);
+    // Whether each output draws the ghost, and if so whether bent.
+    let drawn = |gpu: &mut GpuFixture, ms| {
+        [left, right].map(|output| {
+            let scene = (gpu.fixture().state_mut()).scene_at(output, after(start, ms));
+            let looks = scene.ghosts.iter().map(|ghost| ghost.look.as_ref());
+            let bent = looks.map(|look| look.is_some_and(|look| look.visual.squeeze.is_some()));
+            bent.collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(drawn(&mut gpu, 40), [vec![], vec![true]], "in the taskbar");
+    hold_back(&mut gpu, markers.path());
+    assert_eq!(drawn(&mut gpu, 60), [vec![false], vec![]], "held back");
+    finish(gpu, client, &[toplevel, light]);
 }
 
 /// What a frame of a bent close costs on the GPU beside one of the same window closing with a

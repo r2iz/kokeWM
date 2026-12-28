@@ -27,8 +27,8 @@ use koke_ui::animate::Input;
 use super::compile;
 use crate::fx::declared::{Kind, StartContext};
 use crate::fx::{
-    CrossfadeId, DeclaredChoice, EffectKind, EffectParams, Fx, GroupSwitch, TransitionChoice,
-    TransitionSpec, VisualState, slide_step,
+    CrossfadeId, DeclaredChoice, EffectKind, EffectParams, Fx, GroupSwitch, ImageAtRest,
+    TransitionChoice, TransitionSpec, VisualState, slide_step,
 };
 use crate::input::OutputId;
 use crate::wm::{Desk, WindowId};
@@ -425,15 +425,18 @@ fn a_close_draws_the_built_in_ghost_from_rest_and_mid_open() {
             let built = pair.built.close(
                 id,
                 Desk::Monitors,
-                rest,
-                rest,
+                ImageAtRest::of(rest, rest),
                 &TransitionChoice::Animate(closing.clone()),
                 closed,
             );
             let choice = declared(&pair.ids, &closing, Kind::Close, false, rest);
-            let got = pair
-                .declared
-                .close(id, Desk::Monitors, rest, rest, &choice, closed);
+            let got = pair.declared.close(
+                id,
+                Desk::Monitors,
+                ImageAtRest::of(rest, rest),
+                &choice,
+                closed,
+            );
             let (Some(built), Some(got)) = (built, got) else {
                 panic!("{close:?} {at:?}: both close on a ghost");
             };
@@ -445,7 +448,7 @@ fn a_close_draws_the_built_in_ghost_from_rest_and_mid_open() {
                 pair.built.begin_frame(OUT, t);
                 pair.declared.begin_frame(OUT, t);
                 let ghosts = |fx: &mut Fx| -> Vec<Vec<(&'static str, f64)>> {
-                    fx.ghosts(OUT, Desk::Monitors, &output(), t)
+                    fx.ghosts(OUT, Desk::Monitors, &output(), t, true)
                         .iter()
                         .map(|g| {
                             vec![
@@ -1118,7 +1121,7 @@ fn ghosts_both(pair: &mut Pair, gate: &mut Gate, what: &str, t: MonoTime) {
     pair.built.begin_frame(OUT, t);
     pair.declared.begin_frame(OUT, t);
     let ghosts = |fx: &mut Fx| -> Vec<Vec<(&'static str, f64)>> {
-        fx.ghosts(OUT, Desk::Monitors, &output(), t)
+        fx.ghosts(OUT, Desk::Monitors, &output(), t, true)
             .iter()
             .map(|g| {
                 vec![
@@ -1188,15 +1191,14 @@ fn verify_a_close_during_a_crossfade() {
         let built = pair.built.close(
             id,
             Desk::Monitors,
-            new,
-            new,
+            ImageAtRest::of(new, new),
             &TransitionChoice::Animate(closing.clone()),
             t,
         );
         let choice = declared(&pair.ids, &closing, Kind::Close, false, new);
         let got = pair
             .declared
-            .close(id, Desk::Monitors, new, new, &choice, t);
+            .close(id, Desk::Monitors, ImageAtRest::of(new, new), &choice, t);
         let (Some(built), Some(got)) = (built, got) else {
             panic!("{close:?}: both close on a ghost");
         };
@@ -1451,15 +1453,14 @@ fn verify_a_close_during_a_slide() {
         let built = pair.built.close(
             b,
             Desk::Monitors,
-            rest,
-            rest,
+            ImageAtRest::of(rest, rest),
             &TransitionChoice::Animate(closing.clone()),
             t,
         );
         let choice = declared(&pair.ids, &closing, Kind::Close, false, rest);
         let got = pair
             .declared
-            .close(b, Desk::Monitors, rest, rest, &choice, t);
+            .close(b, Desk::Monitors, ImageAtRest::of(rest, rest), &choice, t);
         let (Some(built), Some(got)) = (built, got) else {
             panic!("{close:?}: both close on a ghost");
         };

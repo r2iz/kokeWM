@@ -25,6 +25,20 @@ pub(crate) fn before_placement<S>(
     Rect::from_edges(left, top, right, bottom).ok()
 }
 
+/// The part of `frame` that `area` is, both in one space: past it where it reaches out of it. All
+/// of it if the frame is empty.
+pub(crate) fn part_of<S>(area: Rect<f64, S>, frame: Rect<f64, S>) -> MeshPart {
+    if frame.is_empty() {
+        return MeshPart::WHOLE;
+    }
+    let across = |x: f64| (x - frame.left()) / frame.width();
+    let down = |y: f64| (y - frame.top()) / frame.height();
+    MeshPart {
+        u: [across(area.left()), across(area.right())],
+        v: [down(area.top()), down(area.bottom())],
+    }
+}
+
 impl VisualState {
     /// What the frame squeezes into, before its placement; `None` unless it squeezes.
     fn squeezed_into(&self) -> Option<Rect<f64, GlobalLogical>> {
@@ -53,12 +67,17 @@ impl VisualState {
         })
     }
 
-    /// The bounds of where the mesh that bends the frame draws `part`, which rests with it;
+    /// The bounds of where the mesh that bends the frame draws what lies in `area` as it rests;
     /// `None` if none does, or if it draws nothing.
     pub(crate) fn on_the_mesh(
         &self,
-        part: Rect<f64, GlobalLogical>,
+        area: Rect<f64, GlobalLogical>,
     ) -> Option<Rect<f64, GlobalLogical>> {
+        self.part_on_the_mesh(part_of(area, self.rest))
+    }
+
+    /// The same of `part` of the frame.
+    pub(crate) fn part_on_the_mesh(&self, part: MeshPart) -> Option<Rect<f64, GlobalLogical>> {
         if self.squeeze.is_none() && self.mesh.is_none() {
             return None;
         }
@@ -74,13 +93,6 @@ impl VisualState {
             }
             (None, Some(mesh)) => MeshSurface::Bezier(mesh.points().map(point)),
             (None, None) => return None,
-        };
-        let rest = self.rest;
-        let across = |x: f64| (x - rest.left()) / rest.width();
-        let down = |y: f64| (y - rest.top()) / rest.height();
-        let part = MeshPart {
-            u: [across(part.left()), across(part.right())],
-            v: [down(part.top()), down(part.bottom())],
         };
         let drawn = surface
             .part(part)

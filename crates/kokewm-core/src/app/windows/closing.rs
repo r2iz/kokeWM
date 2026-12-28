@@ -62,8 +62,10 @@ use std::rc::Rc;
 
 use koke_geom::{GlobalLogical, OutputFrame, Point, Rect, Scale120, Size};
 use koke_policy::contract::AnimationTrigger;
+use koke_render::ops::MeshPart;
 use smithay::backend::renderer::element::Id;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::utils::{Physical, Rectangle};
 use smithay::wayland::compositor::{BufferAssignment, SurfaceAttributes, with_states};
 
 pub(in crate::app) mod decorated;
@@ -82,12 +84,12 @@ use crate::capture::{AllNames, PictureOf};
 use crate::elements::effect::Radii;
 use crate::elements::ghost::{GhostGlass, GhostMask};
 use crate::elements::layer::ClientClip;
-use crate::elements::scene::{SceneGhost, SceneSnapshot, UnsettledMask};
+use crate::elements::scene::{SceneGhost, SceneSnapshot, UnsettledMask, frame_on_pixels};
 use crate::fx::{
-    CrossfadeId, EffectKind, EffectParams, GhostId, GhostLook, GhostPlace, Said, TransitionChoice,
-    TransitionSpec, Trigger,
+    CrossfadeId, EffectKind, EffectParams, GhostId, GhostLook, GhostPlace, ImageAtRest, Said,
+    TransitionChoice, TransitionSpec, Trigger, part_of,
 };
-use crate::geom_bridge::render_scale_to_smithay;
+use crate::geom_bridge::{rect_from_smithay, render_scale_to_smithay};
 use crate::input::OutputId;
 use crate::vk_smithay::VkRenderer;
 use crate::vk_smithay::renderer::layers::LayerRenderer;
@@ -157,10 +159,8 @@ pub(crate) struct WaitingSeed<W = SeedFor, T = VkTexture> {
 /// What a closing window's ghost starts from.
 pub(super) struct GhostStart {
     pub(super) seed: SnapshotSeed,
-    /// The window's frame where it rests.
-    pub(super) frame: Rect<f64, GlobalLogical>,
-    /// What the seed covers there.
-    pub(super) area: Rect<f64, GlobalLogical>,
+    /// The window's frame where it rests, and what the seed covers there.
+    pub(super) rest: ImageAtRest,
     /// What its image is dressed in, if it is.
     pub(super) decoration: Option<GhostDecoration<VkTexture>>,
     /// The window's client box in the seed's image and its rounded corners, if it is not
@@ -300,7 +300,7 @@ impl State {
             TransitionChoice::AtOnce | TransitionChoice::Animate(_) => None,
         };
         let desk = self.windows.desk(id);
-        if let Some(ghost) = (self.fx).close(id, desk, start.frame, start.area, &choice, now) {
+        if let Some(ghost) = (self.fx).close(id, desk, start.rest, &choice, now) {
             let texts =
                 (start.decoration.as_ref()).map_or_else(AllNames::default, |d| d.text_names());
             let what = SeedFor {
@@ -323,7 +323,7 @@ impl State {
                 declared,
                 revision,
                 fallback,
-                image: start.area,
+                image: start.rest.area,
             };
             self.freeze_close(ghost, freeze);
             self.redraw_moved();
@@ -492,23 +492,48 @@ impl State {
         };
         // Where the surface tree started: inside the decoration kokeWM drew around it.
         let insets = record.shown_insets;
-        let tree = surface_tree_origin(
-            record.window(),
-            Point::new(frame.left() + insets.left, frame.top() + insets.top),
-        );
+        let corner = Point::new(frame.left() + insets.left, frame.top() + insets.top);
+        let tree = surface_tree_origin(record.window(), corner);
         // A dressed ghost's image lies on its output's pixels as the window's last frame did.
         let area = match (&decoration, output) {
             (Some(_), Some((_, out))) => decorated::dressed_area(&seed, tree, &out),
             _ => seed_area(&seed, tree),
         }
         .ok_or(NoGhost::Gone)?;
+        let mut rest = ImageAtRest::of(frame, area);
+        let drawn = output.and_then(|(output, out)| {
+            self.part_as_drawn(id, seed.bounds(), corner, output, out.scale())
+        });
+        rest.part = drawn.unwrap_or(rest.part);
         Ok(GhostStart {
             seed,
-            frame,
-            area,
+            rest,
             decoration,
             clip,
         })
+    }
+
+    /// The part of window `id`'s frame that its image over `bounds` (px from its surface tree's
+    /// origin) is on a mesh, as output `output`'s frames (of `scale`) lay the window's own on it;
+    /// its geometry rests at `corner`.
+    fn part_as_drawn(
+        &self,
+        id: WindowId,
+        bounds: Rectangle<i32, Physical>,
+        corner: Point<f64, GlobalLogical>,
+        output: OutputId,
+        scale: Scale120,
+    ) -> Option<MeshPart> {
+        let latest = self.ui_paint.latest_pieces(id, output);
+        // What the decoration rounds the client by, though a frame had no layer to round it in.
+        let radii = match latest.filter(|latest| latest.scale() == scale) {
+            Some(latest) => latest.client_radii(),
+            None => self.undressed_ghost_radii(id, output, scale),
+        };
+        let (window, rest) = (self.windows.get(id)?.window(), self.windows.rect(id)?);
+        let rounded = radii != Radii::SQUARE;
+        let frame = frame_on_pixels(window, rounded, corner, rest, (0, 0).into(), scale).ok()?;
+        Some(part_of(rect_from_smithay(bounds).ok()?.to_f64(), frame))
     }
 
     /// The corners a ghost of window `id`'s surfaces alone (not dressed in its decoration) on
@@ -714,7 +739,11 @@ impl State {
         let (mut windows, mut panels) = (Vec::new(), Vec::new());
         let out = self.output_frame(output);
         let desk = self.outputs.desk_of(output);
-        let drawn = self.fx.ghosts(output, desk, area, target).into_iter();
+        let bends = self.effects.may_run(Effect::Squeezimize);
+        let drawn = self
+            .fx
+            .ghosts(output, desk, area, target, bends)
+            .into_iter();
         let drawn: Vec<_> = drawn
             .map(|ghost| {
                 let masks = ghost.image.masks.iter();

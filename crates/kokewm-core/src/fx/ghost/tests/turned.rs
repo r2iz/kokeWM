@@ -74,7 +74,7 @@ fn assert_drawn_as(
     covers: Rect<f64, GlobalLogical>,
 ) {
     fx.begin_frame(LEFT, target);
-    let ghosts = fx.ghosts(LEFT, Desk::Monitors, &output_area(LEFT), target);
+    let ghosts = fx.ghosts(LEFT, Desk::Monitors, &output_area(LEFT), target, true);
     let [ghost] = &ghosts[..] else {
         panic!("{what}: one ghost: {ghosts:?}");
     };
@@ -256,7 +256,7 @@ fn an_upright_windows_ghost_has_no_look() {
         for ms in [0, 90] {
             let t = after(now, ms);
             fx.begin_frame(LEFT, t);
-            let ghosts = fx.ghosts(LEFT, Desk::Monitors, &output_area(LEFT), t);
+            let ghosts = fx.ghosts(LEFT, Desk::Monitors, &output_area(LEFT), t, true);
             assert_eq!(ghosts.len(), 1);
             assert_eq!(ghosts[0].look, None, "{choice:?} after {ms} ms");
         }

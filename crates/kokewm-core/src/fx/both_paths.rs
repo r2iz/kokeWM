@@ -18,8 +18,8 @@ use koke_time::MonoTime;
 
 use super::declared::{Kind, StartContext};
 use super::{
-    CrossfadeId, DeclaredChoice, EffectKind, Fx, GhostId, GroupSwitch, Motion, TransitionChoice,
-    TransitionSpec, Trigger, slide_step,
+    CrossfadeId, DeclaredChoice, EffectKind, Fx, GhostId, GroupSwitch, ImageAtRest, Motion,
+    TransitionChoice, TransitionSpec, Trigger, slide_step,
 };
 use crate::input::OutputId;
 use crate::wm::{Desk, WindowId};
@@ -210,7 +210,8 @@ impl<G> Driven<G> {
         now: MonoTime,
     ) -> Option<GhostId> {
         let choice = self.on_path(choice, Trigger::Close, Kind::Close, false, frame);
-        self.fx.close(id, desk, frame, area, &choice, now)
+        self.fx
+            .close(id, desk, ImageAtRest::of(frame, area), &choice, now)
     }
 
     /// [`Fx::seed_crossfade`] of a size state.

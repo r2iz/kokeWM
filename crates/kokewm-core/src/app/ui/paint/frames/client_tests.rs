@@ -1166,7 +1166,7 @@ fn bent_windows_glasses_draw_no_more_rectangles_than_a_frame_may() {
 fn ghosts_masks_draw_what_the_windows_leave_of_a_frames_rectangles() {
     use crate::elements::ghost::GhostMask;
     use crate::elements::scene::SceneGhost;
-    use crate::fx::GhostLook;
+    use crate::fx::{GhostLook, part_of};
 
     let mut fixture = Fixture::new().expect("a fixture");
     let mut client = fixture.connect().expect("a client");
@@ -1214,6 +1214,7 @@ fn ghosts_masks_draw_what_the_windows_leave_of_a_frames_rectangles() {
             look: Some(GhostLook {
                 visual: bent(area),
                 area,
+                part: part_of(area, area),
             }),
         }
         .with_glasses([glasses[n].clone()].into(), masks, &out)

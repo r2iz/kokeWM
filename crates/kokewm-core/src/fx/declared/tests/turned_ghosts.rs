@@ -62,7 +62,13 @@ fn a_policys_own_close_is_laid_over_the_turn_as_over_a_live_windows() {
             let still = sample(&mut fx, window(2), now);
             fx.hide(window(2), &choice(id, Kind::Minimize, false), now);
             let chosen = choice(id, Kind::Close, false);
-            let ghost = fx.close(window(1), Desk::Monitors, rest(), covers, &chosen, now);
+            let ghost = fx.close(
+                window(1),
+                Desk::Monitors,
+                ImageAtRest::of(rest(), covers),
+                &chosen,
+                now,
+            );
             fx.give_ghost_image(ghost.expect("a ghost"), Some(()));
             fx.forget(window(1));
 

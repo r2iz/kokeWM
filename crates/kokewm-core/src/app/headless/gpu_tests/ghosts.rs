@@ -214,8 +214,6 @@ fn a_ghost_is_drawn_on_the_output_it_comes_to() {
         minimize(&mut s, true, taskbar, 100);
         settles_after_a_frame(&mut s, &mut client);
         assert_eq!(lit(&s.screen(1, &second)), 0, "in the taskbar");
-        // Past the time of every frame drawn: one for a time before the restore does not see it.
-        iterate_n(&mut s, &mut client, 20);
 
         let jumped = jumps(&mut s);
         let before = s.app.stop.frames();

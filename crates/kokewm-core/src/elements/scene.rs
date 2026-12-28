@@ -3055,29 +3055,42 @@ where
         .collect()
 }
 
-/// Where window `w`'s frame (`visual.rest`: its geometry and the decoration kokeWM draws
-/// around it) lies on `out` in physical pixels, its surface tree's origin at `loc`: its
-/// geometry placed as a capture of the window places it (`layer_geometry`), grown by the
-/// decoration's insets. A mesh at rest covers exactly this.
+/// Where window `w`'s frame lies on `out` in physical pixels, its surface tree's origin at `loc`
+/// ([`frame_on_pixels`]). A mesh at rest covers exactly this.
 fn mesh_frame(
     w: &SceneWindow,
     visual: &VisualState,
     loc: SmithayPoint<i32, Physical>,
     out: &OutputFrame,
 ) -> Result<Rect<f64, OutputPhysical>, GeomError> {
-    let geometry = if w.client_radii() == Radii::SQUARE {
-        let inner = layer_geometry(w.window.geometry(), out.scale());
-        Rectangle::new(loc + inner.loc, inner.size)
+    let rounded = w.client_radii() != Radii::SQUARE;
+    frame_on_pixels(&w.window, rounded, w.loc, visual.rest, loc, out.scale())
+}
+
+/// Where the frame of `window` (`rest`: its geometry, whose corner rests at `corner`, and the
+/// decoration kokeWM draws around it) lies in physical pixels at `scale`, its surface tree's
+/// origin at `tree`: its geometry placed as a capture of the window places it (`layer_geometry`),
+/// or its client's box if its corners are `rounded`, grown by the decoration's insets.
+pub(crate) fn frame_on_pixels(
+    window: &Window,
+    rounded: bool,
+    corner: Point<f64, GlobalLogical>,
+    rest: Rect<f64, GlobalLogical>,
+    tree: SmithayPoint<i32, Physical>,
+    scale: Scale120,
+) -> Result<Rect<f64, OutputPhysical>, GeomError> {
+    let geometry = if rounded {
+        super::layer::client_geometry(window, tree, scale)?
     } else {
-        super::layer::client_geometry(&w.window, loc, out.scale())?
+        let inner = layer_geometry(window.geometry(), scale);
+        Rectangle::new(tree + inner.loc, inner.size)
     };
     let client = rect_from_smithay(geometry)?.to_f64();
-    let k = out.scale().as_f64();
-    let size = w.window.geometry().size;
-    let rest = visual.rest;
-    let (left, top) = (w.loc.x() - rest.left(), w.loc.y() - rest.top());
-    let right = rest.right() - (w.loc.x() + f64::from(size.w));
-    let bottom = rest.bottom() - (w.loc.y() + f64::from(size.h));
+    let k = scale.as_f64();
+    let size = window.geometry().size;
+    let (left, top) = (corner.x() - rest.left(), corner.y() - rest.top());
+    let right = rest.right() - (corner.x() + f64::from(size.w));
+    let bottom = rest.bottom() - (corner.y() + f64::from(size.h));
     Rect::from_edges(
         client.left() - left * k,
         client.top() - top * k,

@@ -5,12 +5,17 @@
 
 use std::time::Duration;
 
+use koke_anim::Curve;
 use koke_geom::{GlobalLogical, OutputFrame, Point, Rect, Scale120, Size, Transform};
-use koke_time::Clock as _;
+use koke_time::{Clock as _, MonoTime};
 
 use super::desk_tests::{NAME, area, come, go, holds, rect_of, send, window_at};
+use crate::app::clock::MonotonicClock;
+use crate::app::clock::pinned::Pin;
 use crate::app::focus::{FocusTarget, Hit};
 use crate::app::policy::bridge::{Effect, policy_window};
+use crate::app::presentation::{FrameId, Redraw};
+use crate::fx::{EffectKind, EffectParams, TransitionDefaults, TransitionSpec, Trigger};
 use crate::input::{InputEvent, OutputId};
 use crate::output::configure::HeadId;
 use crate::testkit::client::{ClientToplevel, ShmContents, TestClient};
@@ -193,6 +198,61 @@ fn a_window_of_a_virtual_output_is_on_no_monitor() {
     let monitor = area(&fixture, fixture.output_id());
     assert!(rect_of(&fixture, window).intersects(&monitor));
     assert_only_on(&mut fixture, window, Some(made));
+}
+
+/// Output `on` draws a frame for `ms` after `start`: whether it asks for the next one.
+fn draws_on(fixture: &mut Fixture, on: OutputId, start: MonoTime, ms: u64) -> bool {
+    let state = fixture.state_mut();
+    let target = start.checked_add(Duration::from_millis(ms));
+    state.scene_at(on, target.expect("a time"));
+    state.take_redraw();
+    state.output_redrawn(on, Redraw::Submitted(FrameId(ms)));
+    state.take_redraw().animating.contains(&on)
+}
+
+/// Where a window goes that is minimized is not told ahead, so every output of its desk draws on
+/// until it is there; one of another desk does not, though the window goes to its very place.
+#[test]
+fn a_window_on_its_way_asks_no_frame_of_an_output_of_another_desk() {
+    for shared in [false, true] {
+        let start = MonotonicClock.now();
+        let _clock = Pin::at(start);
+        let mut fixture = Fixture::two_outputs().expect("a fixture");
+        fixture.bypass_trial_markers();
+        let (_app, window) = window_at(&mut fixture, 200.0, 100.0);
+        let (_, made) = come(&mut fixture);
+        if shared {
+            send(&mut fixture, window);
+        }
+        let monitors = fixture.output_ids();
+        let [left, right] = monitors[..2] else {
+            panic!("two monitors: {monitors:?}");
+        };
+        let over = area(&fixture, if shared { left } else { made });
+        let button = Size::new(100.0, 30.0).expect("a size");
+        let squeeze = TransitionSpec {
+            effect: EffectKind::Squeezimize,
+            duration: Duration::from_millis(300),
+            curve: Curve::wf_linear(),
+            params: Some(EffectParams::Squeezimize {
+                target: Rect::new(Point::new(over.left() + 100.0, 600.0), button).ok(),
+            }),
+        };
+        let mut defaults = TransitionDefaults::AT_ONCE;
+        defaults.set(Trigger::Minimize, Some(squeeze));
+        let state = fixture.state_mut();
+        state.set_transition_defaults(defaults);
+        state.apply_effect(Effect::Wm(WmOp::SetMinimized(window, true)));
+
+        for ms in [16, 150, 280] {
+            let asks = [left, right, made].map(|on| draws_on(&mut fixture, on, start, ms));
+            assert_eq!(
+                asks,
+                [!shared, !shared, shared],
+                "{ms} ms, shared: {shared}"
+            );
+        }
+    }
 }
 
 /// A dialog of a window goes where it is, and is drawn nowhere else.

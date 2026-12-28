@@ -19,14 +19,15 @@ use super::kir::Kir;
 use super::start::Origin;
 use super::*;
 use crate::fx::{
-    CpuMeter, DeclaredChoice, EffectKind, Fx, GhostLook, TransitionChoice, TransitionSpec,
-    VisualState,
+    CpuMeter, DeclaredChoice, EffectKind, Fx, GhostLook, ImageAtRest, TransitionChoice,
+    TransitionSpec, VisualState,
 };
 use crate::input::OutputId;
 use crate::testkit::log_capture::capture;
 use crate::wm::{Desk, WindowId};
 
 mod awaited_ghosts;
+mod awaited_windows;
 mod squeezed_ghosts;
 mod turned_ghosts;
 
@@ -1091,8 +1092,7 @@ fn many_ghosts_of_a_cheap_close_are_not_stopped_while_a_heavy_one_still_is() {
                 .close(
                     window(i),
                     Desk::Monitors,
-                    rest(),
-                    rest(),
+                    ImageAtRest::of(rest(), rest()),
                     &choice(1, Kind::Close, false),
                     at_ms(10_000),
                 )
@@ -1103,7 +1103,7 @@ fn many_ghosts_of_a_cheap_close_are_not_stopped_while_a_heavy_one_still_is() {
         for frame in 1..=200 {
             let t = at_ms(10_000 + frame * 7);
             fx.begin_frame(OUT, t);
-            fewest = fewest.min(fx.ghosts(OUT, Desk::Monitors, &output(), t).len());
+            fewest = fewest.min(fx.ghosts(OUT, Desk::Monitors, &output(), t, true).len());
         }
         (fx.cpu_watch().stops().len(), fewest)
     };
@@ -1174,7 +1174,13 @@ fn a_window_resized_mid_effect_is_followed_to_its_new_rest() {
 /// The ghost of window 1 closed at `now` as `chosen` says (resting at `rest()`), its image
 /// given; `None` if it closed at once.
 fn ghost(fx: &mut Fx, chosen: &TransitionChoice, now: MonoTime) -> Option<crate::fx::GhostId> {
-    let ghost = fx.close(window(1), Desk::Monitors, rest(), rest(), chosen, now)?;
+    let ghost = fx.close(
+        window(1),
+        Desk::Monitors,
+        ImageAtRest::of(rest(), rest()),
+        chosen,
+        now,
+    )?;
     fx.give_ghost_image(ghost, Some(()));
     Some(ghost)
 }
@@ -1182,7 +1188,7 @@ fn ghost(fx: &mut Fx, chosen: &TransitionChoice, now: MonoTime) -> Option<crate:
 /// The ghosts the frame for `t` draws, as (drawn, alpha).
 fn ghosts_at(fx: &mut Fx, t: MonoTime) -> Vec<(Rect<f64, GlobalLogical>, f64)> {
     fx.begin_frame(OUT, t);
-    fx.ghosts(OUT, Desk::Monitors, &output(), t)
+    fx.ghosts(OUT, Desk::Monitors, &output(), t, true)
         .iter()
         .map(|g| (g.drawn, g.alpha))
         .collect()
@@ -1219,7 +1225,7 @@ fn a_declared_close_runs_on_the_ghost_through_a_hot_reload() {
 /// How the frame for `t` draws each ghost beyond moving, scaling and fading it.
 fn ghost_looks(fx: &mut Fx, t: MonoTime) -> Vec<Option<GhostLook>> {
     fx.begin_frame(OUT, t);
-    let drawn = fx.ghosts(OUT, Desk::Monitors, &output(), t);
+    let drawn = fx.ghosts(OUT, Desk::Monitors, &output(), t, true);
     drawn.into_iter().map(|ghost| ghost.look).collect()
 }
 
@@ -1273,8 +1279,7 @@ fn a_policys_own_close_effect_bends_turns_and_shades_its_ghost() {
         let ghost = fx.close(
             window(1),
             Desk::Monitors,
-            rest(),
-            covers,
+            ImageAtRest::of(rest(), covers),
             &chosen,
             at_ms(10_000),
         );
@@ -1325,8 +1330,8 @@ fn a_ghosts_look_leaves_out_a_shader_its_frame_does_not_draw() {
             t: 0.5,
             into: rest(),
         });
-        let area = rest();
-        GhostLook { visual, area }.resolved()
+        let ImageAtRest { area, part, .. } = ImageAtRest::of(rest(), rest());
+        GhostLook { visual, area, part }.resolved()
     };
     use koke_render::UserVertex::{Mesh, Plane};
     assert_eq!(look(None, false), None, "no pipeline");
@@ -1368,8 +1373,7 @@ fn a_ghost_squeezed_onto_another_output_is_drawn_there() {
         let ghost = fx.close(
             window(1),
             Desk::Monitors,
-            away,
-            away,
+            ImageAtRest::of(away, away),
             &chosen,
             at_ms(10_000),
         );
@@ -1403,8 +1407,7 @@ fn a_ghost_squeezed_as_it_turns_is_drawn_on_the_output_it_crosses() {
     let ghost = fx.close(
         window(1),
         Desk::Monitors,
-        window_rest,
-        window_rest,
+        ImageAtRest::of(window_rest, window_rest),
         &chosen,
         at_ms(10_000),
     );
@@ -1412,14 +1415,15 @@ fn a_ghost_squeezed_as_it_turns_is_drawn_on_the_output_it_crosses() {
     let t = at_ms(10_050);
     fx.begin_frame(OUT, t);
     let look = fx
-        .ghosts(OUT, Desk::Monitors, &left, t)
+        .ghosts(OUT, Desk::Monitors, &left, t, true)
         .pop()
         .expect("a ghost")
         .look;
     let squeeze = look.expect("its look").visual.squeeze.expect("a squeeze");
     assert_eq!((squeeze.into.left(), squeeze.into.top()), (300.0, 1600.0));
     assert_eq!(
-        fx.ghosts(OutputId(2), Desk::Monitors, &right, t).len(),
+        fx.ghosts(OutputId(2), Desk::Monitors, &right, t, true)
+            .len(),
         1,
         "it crosses it"
     );

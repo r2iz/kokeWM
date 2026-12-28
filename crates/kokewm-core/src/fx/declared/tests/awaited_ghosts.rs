@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! L0: an output that a closed window's ghost has yet to come to draws on for it, from its first
-//! frame without it until the ghost is past; one it never comes to draws nothing for it.
+//! L0: while a closed window's ghost may move, every output draws on for it until its end, shown
+//! there or not; one that stays where its window closed has the outputs it lies on alone do so.
 
 use super::*;
 
@@ -30,22 +30,23 @@ fn moving(
     effect(id, &[Kind::Close], ends, values, outputs)
 }
 
-/// The frames of the output beside, a monitor as the window's own is, once window 1, resting at
-/// `frame` with an image of `covers`, closed by `effect`: when it drew each, and whether the ghost
-/// was on it.
-fn frames_beside(
+/// The frames of `asked` once window 1, resting at `frame` with an image of `covers`, closed by
+/// `effect`: when it drew each, and whether the ghost was on it. Both outputs draw one at the
+/// close, and then each only the frames it asks for.
+fn frames_of(
+    asked: OutputId,
     effect: DeclaredEffect,
     rotation: f64,
     frame: Rect<f64, GlobalLogical>,
     covers: Rect<f64, GlobalLogical>,
 ) -> Vec<(u64, bool)> {
-    frames_of([Desk::Monitors; 2], effect, rotation, frame, covers)
+    frames_on([Desk::Monitors; 2], asked, effect, rotation, frame, covers)
 }
 
-/// The same with the outputs of `desks`, the first the window's own. Both draw a frame at the
-/// close, and then each only those it asks for.
-fn frames_of(
+/// The same with the outputs of `desks`, the first the window's own.
+fn frames_on(
     desks: [Desk; 2],
+    asked: OutputId,
     effect: DeclaredEffect,
     rotation: f64,
     frame: Rect<f64, GlobalLogical>,
@@ -66,7 +67,13 @@ fn frames_of(
         frame,
         output(),
     )));
-    let ghost = fx.close(window(1), desks[0], frame, covers, &chosen, at_ms(10_000));
+    let ghost = fx.close(
+        window(1),
+        desks[0],
+        ImageAtRest::of(frame, covers),
+        &chosen,
+        at_ms(10_000),
+    );
     fx.give_ghost_image(ghost.expect("a ghost"), Some(()));
     fx.forget(window(1));
     let mut drew = Vec::new();
@@ -77,8 +84,8 @@ fn frames_of(
                 continue;
             }
             fx.begin_frame(output, t);
-            let shown = !fx.ghosts(output, desk, &area, t).is_empty();
-            if output == RIGHT {
+            let shown = !fx.ghosts(output, desk, &area, t, true).is_empty();
+            if output == asked {
                 drew.push((ms, shown));
             }
         }
@@ -91,12 +98,32 @@ fn linear(_: usize) -> Motion {
     Motion::Animation(timed(LONG, Curve::Linear))
 }
 
-/// It turns, it moves (its shadow first), it springs past its end, it comes and goes: the output
-/// beside its own, where none of it is at first, shows it when it comes, and erases it.
+/// Each value to its other end and back over these ms: the wait before it, the way there, the
+/// way back, and the time it stays after.
+fn there_and_back([wait, there, back, stay]: [u64; 4]) -> impl Fn(usize) -> Motion {
+    move |i: usize| {
+        let segment = |delay, duration, to| SegmentParts {
+            delay: Duration::from_millis(delay),
+            duration: Duration::from_millis(duration),
+            to,
+            curve: Curve::Linear,
+        };
+        Motion::Segments(vec![
+            segment(wait, there, 2 * i + 1),
+            segment(0, back, 2 * i),
+            segment(0, stay, 2 * i),
+        ])
+    }
+}
+
+/// It turns, it moves (its shadow first), it springs past its end, it comes and goes, however
+/// briefly: the output beside its own, where none of it is at first, shows it when it comes, and
+/// erases it.
 #[test]
 fn an_output_a_ghost_comes_to_draws_it_when_it_does() {
     let tall = rect(1720.0, 290.0, 1820.0, 790.0);
     let wide = rect(1500.0, 400.0, 1700.0, 500.0);
+    let near = rect(1570.0, 400.0, 1770.0, 500.0);
     let shadowed = rect(1460.0, 360.0, 1740.0, 540.0);
     let to = |r: Rect<f64, GlobalLogical>, by: f64| {
         vec![
@@ -105,15 +132,6 @@ fn an_output_a_ghost_comes_to_draws_it_when_it_does() {
             (r.right(), r.right() + by),
             (r.bottom(), r.bottom()),
         ]
-    };
-    let there_and_back = |i: usize| {
-        let half = |to: usize| SegmentParts {
-            delay: Duration::ZERO,
-            duration: Duration::from_millis(u64::from(LONG) / 2),
-            to,
-            curve: Curve::Linear,
-        };
-        Motion::Segments(vec![half(2 * i + 1), half(2 * i)])
     };
     let spring = |_| {
         Motion::Animation(Animation::Spring(SpringSpec {
@@ -128,33 +146,40 @@ fn an_output_a_ghost_comes_to_draws_it_when_it_does() {
     let turning = moving(1, &[(0.0, 1.47)], vec![Output::Rotation], linear);
     let shadow_only = reaching(moving(2, &to(wide, 200.0), EDGES.to_vec(), linear));
     let springing = reaching(moving(3, &to(wide, 210.0), EDGES.to_vec(), spring));
-    let visiting = moving(4, &to(wide, 300.0), EDGES.to_vec(), there_and_back);
+    let visits = |id, r, ms| {
+        reaching(moving(
+            id,
+            &to(r, 300.0),
+            EDGES.to_vec(),
+            there_and_back(ms),
+        ))
+    };
+    let visiting = visits(4, wide, [0, 500, 500, 0]);
+    let glancing = visits(5, near, [24, 44, 44, 1888]);
     let cases = [
         ("turning", turning, 0.1, tall, tall),
         ("its shadow", shadow_only, 0.0, wide, shadowed),
         ("a spring", springing, 0.0, wide, wide),
-        ("there and back", reaching(visiting), 0.0, wide, wide),
+        ("there and back", visiting, 0.0, wide, wide),
+        ("a glance", glancing, 0.0, near, near),
     ];
     for (what, effect, rotation, frame, covers) in cases {
-        let drew = frames_beside(effect, rotation, frame, covers);
+        let drew = frames_of(RIGHT, effect, rotation, frame, covers);
         assert_eq!(drew.first(), Some(&(0, false)), "{what}: not at first");
         let on: Vec<u64> = drew
             .iter()
             .filter(|(_, on)| *on)
             .map(|(ms, _)| *ms)
             .collect();
-        assert!(on.len() > 4, "{what}: it shows there: {drew:?}");
+        match what {
+            "a glance" => assert_eq!(on, [48, 64, 80], "{what}: {drew:?}"),
+            _ => assert!(on.len() > 4, "{what}: it shows there: {drew:?}"),
+        }
         let (last, shown) = *drew.last().expect("frames");
         assert!(
             !shown && last > *on.last().expect("shown"),
             "{what}: and is erased"
         );
-        if what == "there and back" {
-            assert!(
-                last < u64::from(LONG),
-                "it asks for none once it is past: {last}"
-            );
-        }
     }
 }
 
@@ -174,21 +199,22 @@ fn an_output_of_another_desk_draws_nothing_for_a_ghost_on_its_way() {
         effect.reach = 512.0;
         effect
     };
-    let shown = frames_beside(leaving(), 0.0, wide, wide);
+    let shown = frames_of(RIGHT, leaving(), 0.0, wide, wide);
     assert!(shown.iter().any(|(_, on)| *on), "the premise: {shown:?}");
     for desks in [
         [Desk::Monitors, Desk::Virtual(RIGHT)],
         [Desk::Virtual(OUT), Desk::Monitors],
     ] {
-        let drew = frames_of(desks, leaving(), 0.0, wide, wide);
+        let drew = frames_on(desks, RIGHT, leaving(), 0.0, wide, wide);
         assert_eq!(drew, [(0, false)], "{desks:?}");
     }
 }
 
-/// A ghost that never comes there asks nothing of the output beside its own: faded where it is
-/// (also if the effect says where), turned and still, or on its way off.
+/// A ghost that its effect says stays where its window closed asks nothing of the output beside
+/// it, turned by the user or not. One that says where it is drawn may come there, as far as is
+/// told: that output draws on until its end, and shows none of it if it does not.
 #[test]
-fn an_output_a_ghost_never_comes_to_draws_nothing_for_it() {
+fn an_output_draws_on_for_a_ghost_that_may_come_to_it() {
     let near = rect(1500.0, 400.0, 1900.0, 500.0);
     // Turned upright it is off the output beside, where it would rest.
     let over = rect(1600.0, 400.0, 2000.0, 500.0);
@@ -202,13 +228,41 @@ fn an_output_a_ghost_never_comes_to_draws_nothing_for_it() {
     let stays = moving(2, &edges(near, 0.0), placed.clone(), linear);
     let mut leaves = moving(3, &edges(near, -300.0), placed, linear);
     leaves.reach = 512.0;
-    for (what, effect, rotation, frame) in [
-        ("a fade", fades(), 0.0, near),
-        ("a fade that tells its place", stays, 0.0, near),
-        ("a turned fade", fades(), square, over),
-        ("on its way off", leaves, 0.0, near),
+    for (what, effect, rotation, frame, comes) in [
+        ("a fade", fades(), 0.0, near, false),
+        ("a turned fade", fades(), square, over, false),
+        ("a fade that tells its place", stays, 0.0, near, true),
+        ("on its way off", leaves, 0.0, near, true),
     ] {
-        let drew = frames_beside(effect, rotation, frame, frame);
-        assert_eq!(drew, [(0, false)], "{what}");
+        let drew = frames_of(RIGHT, effect, rotation, frame, frame);
+        assert!(drew.iter().all(|(_, shown)| !shown), "{what}: {drew:?}");
+        let last = match comes {
+            // The first frame past its end.
+            true => 1008,
+            false => 0,
+        };
+        assert_eq!(drew.last(), Some(&(last, false)), "{what}");
     }
+}
+
+/// A ghost that fades out and in again where it is: the output it lies on draws on while nothing
+/// of it shows, and draws it again.
+#[test]
+fn an_output_draws_on_for_a_ghost_that_shows_nothing_for_a_while() {
+    let here = rect(1000.0, 400.0, 1200.0, 500.0);
+    let blinks = moving(1, &[(1.0, 0.0)], vec![Output::Alpha], |i| {
+        let segment = |duration, to| SegmentParts {
+            delay: Duration::ZERO,
+            duration: Duration::from_millis(duration),
+            to,
+            curve: Curve::Linear,
+        };
+        let (whole, none) = (2 * i, 2 * i + 1);
+        let waits = [(100, none), (300, none), (100, whole), (100, none)];
+        Motion::Segments(waits.map(|(ms, to)| segment(ms, to)).to_vec())
+    });
+    let drew = frames_of(OUT, blinks, 0.0, here, here);
+    let shown = |ms: u64| drew.contains(&(ms, true));
+    assert!(shown(80) && !shown(240) && shown(480), "{drew:?}");
+    assert_eq!(drew.last(), Some(&(608, false)), "until its end");
 }
