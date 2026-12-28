@@ -314,6 +314,27 @@ fn a_pen_display_whose_monitor_went_takes_no_other_for_its_own() {
     assert_eq!(spans(&f), (Some(connector), "own-maker"));
 }
 
+/// Which of two monitors a pen display is on is no surer once one of them went.
+#[test]
+fn a_pen_display_that_may_be_on_either_monitor_is_not_on_the_one_left() {
+    let mut f = Fixture::two_outputs().expect("two outputs");
+    let mut heads = with_a_cintiq(&f);
+    for (head, model) in heads.iter_mut().zip(["0x3A5B", "0x3A5C"]) {
+        (head.identity.make, head.identity.model) = ("WAC".into(), model.into());
+    }
+    monitors(&mut f, heads.clone());
+    plug(&mut f, cintiq());
+    assert_eq!(spans(&f), (None, "own-ambiguous"));
+    monitors(&mut f, heads[..1].to_vec());
+    assert_eq!(spans(&f), (None, "own-ambiguous"));
+    // A pen is on every output meanwhile, as before.
+    assert_eq!(pointed(&mut f, [0.5, 0.5]), (1280.0, 400.0));
+    unplug(&mut f, TABLET);
+    plug(&mut f, cintiq());
+    let left = heads[0].identity.connector.clone();
+    assert_eq!(spans(&f), (Some(left), "own-maker"));
+}
+
 #[test]
 fn a_tablet_without_a_picture_stays_on_the_layout() {
     let mut f = Fixture::two_outputs().expect("two outputs");

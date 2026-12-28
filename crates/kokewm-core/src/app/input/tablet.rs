@@ -200,6 +200,10 @@ pub(super) fn monitors_changed(state: &mut State) {
     let mut plugged = std::mem::take(&mut state.input.tablets.plugged);
     for tablet in plugged.values_mut() {
         tablet.screen.look(state, &tablet.info);
+        if tablet.is_display() {
+            let output = &tablet.settings.output;
+            tablet.screen.tell_doubt(&tablet.info, output);
+        }
     }
     state.input.tablets.plugged = plugged;
 }

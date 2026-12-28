@@ -213,6 +213,7 @@ pub(super) fn monitors_changed(state: &mut State) {
     let mut screens = std::mem::take(&mut state.input.touches.screens);
     for screen in screens.values_mut() {
         screen.own.look(state, &screen.info);
+        screen.own.tell_doubt(&screen.info, &screen.settings.output);
     }
     state.input.touches.screens = screens;
 }
@@ -306,6 +307,9 @@ fn down(state: &mut State, name: Name, at: [f64; 2], leads: bool, stage: Stage, 
         return;
     }
     let touches = &mut state.input.touches;
+    if let Some(screen) = touches.screens.get_mut(&name.screen) {
+        screen.own.worked(laid.connector.as_deref());
+    }
     let id = touches.free_id();
     touches.landing = Landing(touches.landing.0 + 1);
     touches.fingers.push(Finger {
