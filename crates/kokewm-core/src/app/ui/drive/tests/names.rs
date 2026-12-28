@@ -291,6 +291,35 @@ fn a_title_the_slot_does_not_read_is_not_asked_for_while_no_rule_hides_the_forme
     }
 }
 
+/// What the slot reads of a window changes and comes back while the host is asked for its bar, and
+/// the host reads it in between: whatever the rules hide, the bar comes back to what it is now.
+#[test]
+fn a_name_the_slot_reads_that_comes_back_before_the_answer_is_shown_again() {
+    let title: [_; 2] = [("work", "News"), ("work", "Post")];
+    let app_id: [_; 2] = [("work", "News"), ("home", "News")];
+    for rules in ["", HIDES_BANK] {
+        for (inputs, [now, between]) in [(TITLE_ALONE, title), (APP_ID_ALONE, app_id)] {
+            let [says, said] = [now, between].map(|(app_id, title)| match inputs == TITLE_ALONE {
+                true => title,
+                false => app_id,
+            });
+            let mut w = Written::under(rules, inputs, now);
+            let id = w.asked_once();
+            w.says(between.0, between.1);
+            w.says(now.0, now.1);
+            w.sends_tree(said, Some(id));
+            assert_eq!(w.shows().0, said, "the setup");
+
+            let id = w.asked_once();
+            w.sends_tree(says, Some(id));
+            let name = format!("{}/{}", now.0, now.1);
+            assert_eq!(w.shows(), by(says, &[name.as_str()]), "{rules:?}");
+            w.settle();
+            assert_eq!(w.asked(), [0; 0], "{rules:?}");
+        }
+    }
+}
+
 /// The bar was made under a title a rule hides: the host is asked for it once, however many
 /// titles follow that none does.
 #[test]
@@ -441,6 +470,19 @@ fn a_title_that_changes_past_what_a_notice_tells_is_asked_for() {
     let names = [format!("work/{}", long("-public"))];
     assert_eq!(w.shows(), ("x".to_owned(), names.to_vec()));
     assert_eq!(w.asked(), [0; 0]);
+}
+
+/// What the host is told of the title is the same: nothing is asked, whenever it changed.
+#[test]
+fn a_title_that_changes_past_what_a_notice_tells_is_not_asked_for_while_no_rule_hides_it() {
+    let long = |end: &str| format!("{}{end}", "x".repeat(512));
+    let mut w = Written::under("", TITLE_ALONE, ("work", &long("-private")));
+    let id = w.asked_once();
+    w.says("work", &long("-public"));
+    w.sends_tree("x", Some(id));
+    w.says("work", &long("-secret"));
+    assert_eq!(w.asked(), [0; 0]);
+    assert_eq!(w.shows().0, "x");
 }
 
 /// A host's last batch is read with its end, and applied after it: its trees go by what that host

@@ -13,7 +13,7 @@
 //! | the host's going | every notice ends, nothing is told until the next host declares; then every window is told again |
 //! | the host sent the whole world again | after it may have lost changes ([`Rebuilds::host_resynced`]): every window it was told of is told once more, after the answer of the notice in flight; that answer, and those before, may be of the world the host held |
 //! | the order of the answers | an answer to a notice before the last one answered is not taken ([`ToldNotices`]); one past [`ANSWER_WAIT`] is, while no later one was |
-//! | a diff that may be of other names than the window's now | asked for once more if a rule hides one of those from a capture ([`Notices::hides`]; ADR-045), unless the last notice was told since the window is called so: at most a notice for each change of its names |
+//! | a diff that may be of other names than the window's now | asked for once more if the slot reads something else of one of those, or a rule hides one from a capture ([`Notices::hides`]; ADR-045), unless the last notice was told since the window is called so: at most a notice for each change of its names |
 //!
 //! The title and the app id are not in a notice (the host reads them in the world, which the
 //! app sends first); a change of either that the slot reads is a change of the inputs all the
@@ -34,6 +34,7 @@ use std::time::Duration;
 
 use koke_policy::contract::UiSlotId;
 use koke_time::MonoTime;
+use koke_ui::WindowFacts;
 
 use said::Said;
 
@@ -75,7 +76,8 @@ pub(crate) enum NoticeCause {
         title: bool,
         app_id: bool,
     },
-    /// Nothing: the window's diff may have been made while it was called something a rule hides.
+    /// Nothing: the window's diff may have been made while it was called something that the slot
+    /// reads otherwise, or that a rule hides.
     Again,
 }
 
@@ -126,6 +128,21 @@ pub(crate) struct RebuildValues {
     pub(crate) app_id: Option<String>,
 }
 
+impl RebuildValues {
+    /// Whether the slot reads something else of a window called `names`. Not told of names that
+    /// were not kept.
+    fn differ_under(&self, names: &Names) -> bool {
+        let read = WindowFacts {
+            title: &names.title,
+            app_id: &names.app_id,
+            ..WindowFacts::default()
+        };
+        let title = self.title.as_deref().is_some_and(|now| now != read.title());
+        let app_id = self.app_id.as_deref().is_some_and(|now| now != read.app_id);
+        !names.are_lost() && (title || app_id)
+    }
+}
+
 type Key = (UiSlotId, WindowId);
 
 #[derive(Clone, Debug)]
@@ -148,7 +165,7 @@ pub(crate) struct Rebuilds {
     flights: BTreeMap<Key, Flight>,
     queue: VecDeque<Key>,
     /// The windows whose diff may be of these names of before, which the last notice does not see
-    /// to: whether a rule hides one is asked as the notices are sent, not while they wait.
+    /// to: whether one matters is asked as the notices are sent, not while they wait.
     doubted: BTreeMap<Key, Vec<Arc<Names>>>,
     host_gone: bool,
 }
@@ -205,8 +222,8 @@ impl Rebuilds {
     }
 
     /// `window` draws a diff of `slot` made `under` these names: the host is asked for it once
-    /// more if it may be of another than the window's now that a rule hides, and the last notice
-    /// does not see to it.
+    /// more if it may be of another than the window's now that the slot reads otherwise or a rule
+    /// hides, and the last notice does not see to it.
     pub(crate) fn drawn(&mut self, slot: UiSlotId, window: WindowId, under: &SharedNames) {
         let key = (slot, window);
         self.doubted.remove(&key);
@@ -219,17 +236,20 @@ impl Rebuilds {
         }
     }
 
-    /// Has the diffs asked for again that may be of a name a rule hides now.
+    /// Has the diffs asked for again that may be of a name the slot reads otherwise now, or a rule
+    /// hides now.
     fn ask_again(&mut self, notices: &dyn Notices) {
         for (key, former) in std::mem::take(&mut self.doubted) {
-            if !notices.hides(&former) {
+            let Some(flight) = self.flights.get_mut(&key) else {
+                continue;
+            };
+            let misread = former.iter().any(|names| flight.latest.differ_under(names));
+            if !misread && !notices.hides(&former) {
                 continue;
             }
-            if let Some(flight) = self.flights.get_mut(&key) {
-                flight.again = true;
-                if !std::mem::replace(&mut flight.queued, true) {
-                    self.queue.push_back(key);
-                }
+            flight.again = true;
+            if !std::mem::replace(&mut flight.queued, true) {
+                self.queue.push_back(key);
             }
         }
     }

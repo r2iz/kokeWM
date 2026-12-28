@@ -296,18 +296,24 @@ fn a_notice_names_what_it_tells_anew() {
     assert_eq!(host.causes[0].to_string(), "first");
 }
 
-/// A window whose slot reads its title, with the host's diff it draws.
+/// A window whose slot reads its title or else its app id, with the host's diff it draws.
 struct Drawn {
     rebuilds: Rebuilds,
     host: Host,
     now: u64,
     diff: Option<SharedNames>,
+    reads_title: bool,
 }
 
 impl Drawn {
     /// Called `app_id` and `title`, which a rule hides as every name, the host asked for its
-    /// first diff.
+    /// first diff; the slot reads the title.
     fn new(app_id: &str, title: &str) -> Self {
+        Self::reading(true, app_id, title)
+    }
+
+    /// The same, of a slot that reads the title or else the app id.
+    fn reading(reads_title: bool, app_id: &str, title: &str) -> Self {
         let mut drawn = Self {
             rebuilds: Rebuilds::default(),
             host: Host {
@@ -316,6 +322,7 @@ impl Drawn {
             },
             now: 0,
             diff: None,
+            reads_title,
         };
         drawn.is_called(app_id, title);
         assert_eq!(drawn.asked(), ["first"]);
@@ -324,7 +331,8 @@ impl Drawn {
 
     fn is_called(&mut self, app_id: &str, title: &str) {
         let values = RebuildValues {
-            title: Some(title.into()),
+            title: self.reads_title.then(|| title.into()),
+            app_id: (!self.reads_title).then(|| app_id.into()),
             ..RebuildValues::default()
         };
         let called = (app_id, title);
@@ -424,10 +432,11 @@ fn a_former_name_is_asked_for_again_once_a_rule_hides_it() {
     assert_eq!(w.asked(), [""; 0]);
 }
 
-/// A name the window had for a moment, which the host may have made its diff of.
+/// A name the window had for a moment, which the host may have made its diff of, though the slot
+/// does not read what changed.
 #[test]
 fn a_former_name_a_rule_hides_is_asked_about_among_others() {
-    let mut w = Drawn::new("app", "news");
+    let mut w = Drawn::reading(false, "app", "news");
     w.host.hidden = "bank";
     for title in ["post", "bank", "news"] {
         w.is_called("app", title);
@@ -441,6 +450,70 @@ fn a_former_name_a_rule_hides_is_asked_about_among_others() {
     w.takes(Some(2));
     assert_eq!(w.titles(), ["post", "news"]);
     assert_eq!(w.asked(), [""; 0], "no rule hides that one");
+}
+
+/// What happens between a window, the loop and a host that reads the window's title in the world
+/// whenever it likes.
+#[derive(Copy, Clone, Debug)]
+enum Turn {
+    Called(&'static str),
+    /// A loop sends what waits: the host reads the title with a notice.
+    Loop,
+    Reads,
+    Answers,
+    /// The host sends a diff of what it read last, asked for or not.
+    Sends,
+}
+
+/// Whatever the order, no rule hiding anything: the host is asked no more often than the window's
+/// title changed, and what it made last says the title of now.
+#[test]
+fn a_title_the_slot_reads_is_drawn_in_the_end_and_asked_for_at_most_once_a_change() {
+    use Turn::*;
+    const TURNS: [Turn; 6] = [Called("news"), Called("bank"), Loop, Reads, Answers, Sends];
+    const LENGTH: u32 = 6;
+    for order in 0..TURNS.len().pow(LENGTH) {
+        let turns = (0..LENGTH).map(|n| TURNS[order / TURNS.len().pow(n) % TURNS.len()]);
+        let turns: Vec<Turn> = turns.collect();
+        let mut w = Drawn::new("app", "news");
+        w.host.hidden = "nothing";
+        let (mut now, mut read, mut drawn) = ("news", "news", "");
+        let (mut changes, mut asked) = (0, 0);
+        let mut waits = Some(1);
+        // In the end the loop runs and the host answers until nothing is asked.
+        let end = [Loop, Answers].into_iter().cycle().take(8);
+        for turn in turns.iter().copied().chain(end) {
+            match turn {
+                Called(title) => {
+                    changes += usize::from(title != now);
+                    now = title;
+                    w.is_called("app", title);
+                }
+                Loop => {
+                    let causes = w.asked();
+                    if !causes.is_empty() {
+                        asked += causes.len();
+                        waits = Some(asked as u32 + 1);
+                        read = now;
+                    }
+                }
+                Reads => read = now,
+                Answers => {
+                    if let Some(id) = waits.take() {
+                        w.takes(Some(id));
+                        drawn = read;
+                    }
+                }
+                Sends => {
+                    w.takes(None);
+                    drawn = read;
+                }
+            }
+        }
+        assert_eq!(waits, None, "{turns:?}: it is asked on and on");
+        assert_eq!(drawn, now, "{turns:?}");
+        assert!(asked <= changes, "{turns:?}: {asked} for {changes}");
+    }
 }
 
 /// Where the host refuses to answer, or says nothing, nothing asks it over and over.
