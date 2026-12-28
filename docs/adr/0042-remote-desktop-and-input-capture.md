@@ -102,7 +102,7 @@ fd を渡した後は kokeWM から閉じられない。セッションが書き
 
 ### 9. 対応していないものと上限
 
-相手から送られるタッチは受け取らない。kokeWM が扱うのは手元のタッチパネルだけである（[ADR-050](0050-touch-screens.md)）。そこで、`SupportedDeviceTypes` はキーボードとポインターを表す 3 を返す。タッチのメソッドは `NotSupported` を返す。
+相手から送られるタッチは、まだ受け取らない。後で作ると決めた（[検討事項](../design/open-items.md) の「リモート操作の相手からのタッチ」）。kokeWM が扱うのは手元のタッチパネルだけである（[ADR-050](0050-touch-screens.md)）。そこで、`SupportedDeviceTypes` はキーボードとポインターを表す 3 を返す。タッチのメソッドは `NotSupported` を返す。
 
 PipeWire に接続できず ScreenCast インターフェースを公開できないときも、RemoteDesktop インターフェースは公開する。その場合は、入力だけのセッションを使える。
 
