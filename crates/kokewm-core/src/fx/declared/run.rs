@@ -234,6 +234,17 @@ impl Run {
         self.goes_on_squeezed
     }
 
+    /// Whether it gives where its window is drawn: the edges, a turn or a squeeze.
+    pub(crate) fn places(&self) -> bool {
+        self.effect.cases[self.case].outputs.iter().any(|output| {
+            use Output::*;
+            match output {
+                DrawnLeft | DrawnTop | DrawnRight | DrawnBottom | Rotation | Squeeze => true,
+                Alpha | Crossfade | ShaderParam => false,
+            }
+        })
+    }
+
     /// The trigger it started on.
     pub(crate) fn kind(&self) -> Kind {
         self.kind
