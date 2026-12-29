@@ -10,6 +10,7 @@ use crate::testkit::locker::Locker;
 #[track_caller]
 fn ends(source: CastSource, asks: impl FnOnce(&mut Fixture)) {
     let mut fixture = Fixture::new().expect("a fixture");
+    fixture.state_mut().allow_virtual_monitors(true);
     let (handle, notices) = MutterHandle::recording();
     fixture.state_mut().link_portal(handle);
     let (_streams, stream, _reply) = start_of(&mut fixture, source, CursorMode::Embedded);

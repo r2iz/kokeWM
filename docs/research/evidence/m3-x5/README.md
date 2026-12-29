@@ -99,7 +99,7 @@ ScreenCast の順(`CreateSession` から `Closed` まで)、引数(`{}`、`curso
 
 xdg-desktop-portal 1.22.2、xdg-desktop-portal-gnome 51.0、mutter 51.2 での記録。`logs/virtual/` は偽の Mutter(`fixture_xdp_gnome_virtual`)、`logs/mutter-virtual/` は headless の本物の mutter(`fixture_x5_real_mutter_virtual`)。
 
-- **mutter 51.2 の `ScreenCast` の `Version` は 4 のまま**で、xdp-gnome 51 は 4 のときに `AvailableSourceTypes` 7(モニター、ウィンドウ、仮想)を出す。kokeWM が版を上げる必要はない。
+- **mutter 51.2 の `ScreenCast` の `Version` は 4 のまま**で、xdp-gnome 51 は 4 のときに `AvailableSourceTypes` 7(モニター、ウィンドウ、仮想)を出す。kokeWM が版を上げる必要はない。(2026-12-29 の追記: xdp-gnome 51.0 のソースでは、版によらず 7 を出す。`src/screencast.c` の `on_gnome_screen_cast_enabled`)
 - 選択画面は、仮想を許したアプリ(`types` に 4)に「Virtual Monitor」を 1 つ出す。モニターも許すと、モニターの一覧の最後に並ぶ。**仮想だけを許すと、初めから選ばれている**(Shift+Tab、Space で共有)。
 - 共有を押すと `CreateSession({})`、Session の `GetAll`(性質なし)、**`Session.RecordVirtual({"cursor-mode": 1})` → `o`**、Stream の `GetAll`(**`Parameters` は空**)、`Session.Start()`、`PipeWireStreamAdded(u node)`。閉じると `Session.Stop()` と `Closed()`。モニターの場合と順は同じで、大きさも名前も渡らない。
 - 記憶した選択(restore token)の 2 回目は、選択画面なしで `CreateSession` から同じ順に `RecordVirtual` を呼ぶ。

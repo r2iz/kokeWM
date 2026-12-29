@@ -8,10 +8,12 @@ use koke_pipewire::SizeRange;
 
 use super::*;
 use crate::app::census_keys::SCREENCAST_CASTS;
-use crate::app::portal::recorded;
+use crate::app::portal::{PortalQuery, recorded};
+use crate::app::screencast::switchable::SWITCHABLE;
 use crate::app::virtual_outputs::{MOST, mode};
 use crate::input::OutputId;
 use crate::output::configure::HeadId;
+use crate::testkit::log_capture::capture;
 
 /// What the consumers here take.
 const TAKEN: VideoFormat = VideoFormat {
@@ -20,8 +22,12 @@ const TAKEN: VideoFormat = VideoFormat {
     ..FORMAT
 };
 
+/// What the log tells of each refusal.
+const REFUSED: &str = "a virtual monitor is refused: [capture] virtual_monitor is off";
+
 /// The cast 7 of a virtual monitor on fake streams, its node placed: no format is taken yet.
 fn virtual_cast(fixture: &mut Fixture) -> (FakeCastStreams, FakeStream) {
+    fixture.state_mut().allow_virtual_monitors(true);
     let (streams, stream, reply) = start_of(fixture, CastSource::Virtual, CursorMode::Embedded);
     stream.ready(42);
     fixture.state_mut().dispatch_casts();
@@ -169,6 +175,91 @@ fn a_cast_ends_with_its_virtual_output() {
     fixture.state_mut().stop_cast(CastId::from_raw(10));
     assert!(starts(&mut fixture, 21), "room again");
     assert_eq!(fixture.census().count(SCREENCAST_CASTS), MOST as u64);
+}
+
+/// Unless `[capture] virtual_monitor` is on, a cast of one is refused, once it is recorded and
+/// at its start, and nothing is left of it; the other casts start.
+#[test]
+fn a_virtual_monitor_is_refused_unless_turned_on() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let (_app, _toplevel) = mapped(&mut fixture);
+    let window = fixture.state().portal_windows()[0].id;
+    let streams = FakeCastStreams::default();
+    fixture.state_mut().serve_casts(Box::new(streams.clone()));
+    let before = fixture.census();
+
+    let (answer, recorded) = Reply::channel();
+    let (start, started) = Reply::channel();
+    let ((), log) = capture(|| {
+        let state = fixture.state_mut();
+        state.answer_portal(PortalQuery::RecordVirtual(answer));
+        state.start_cast(request(7, CastSource::Virtual), start);
+    });
+    assert_eq!(recorded.wait_blocking(LONG), Err(ReplyError::Dropped));
+    assert_eq!(started.wait_blocking(LONG), Err(ReplyError::Dropped));
+    let told = log.lines(REFUSED);
+    assert_eq!(told.len(), 2, "{log:?}");
+    assert!(told.iter().all(|line| line.level == tracing::Level::WARN));
+    assert!(streams.opened().is_empty());
+    assert_eq!(wanted(&fixture), []);
+    fixture.state_mut().refresh_published();
+    assert_census_eq!(before, fixture.census());
+
+    let others = [
+        monitor("fixture-1"),
+        CastSource::Window { id: window },
+        CastSource::Window { id: SWITCHABLE },
+    ];
+    for (n, source) in others.into_iter().enumerate() {
+        let (answer, _reply) = Reply::channel();
+        let state = fixture.state_mut();
+        state.start_cast(request(8 + n as u64, source.clone()), answer);
+        assert_eq!(streams.opened().len(), n + 1, "{source:?}");
+    }
+}
+
+/// A reload that turns the virtual monitors off refuses the next one alone: the one that runs
+/// goes on, in another size its consumer takes too. One that turns them on lets the next start.
+#[test]
+fn a_reload_decides_on_the_next_virtual_monitor_alone() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let (streams, stream) = virtual_cast(&mut fixture);
+    let recorded = |fixture: &mut Fixture| {
+        let (answer, reply) = Reply::channel();
+        let query = PortalQuery::RecordVirtual(answer);
+        fixture.state_mut().answer_portal(query);
+        reply.wait_blocking(LONG).is_ok()
+    };
+    assert!(recorded(&mut fixture));
+
+    let ((), log) = capture(|| fixture.state_mut().allow_virtual_monitors(false));
+    let told = log.lines("the virtual monitors of shares");
+    assert_eq!(told.len(), 1, "{log:?}");
+    assert_eq!(told[0].field("virtual_monitor"), Some("false"));
+    assert!(!recorded(&mut fixture));
+    let (answer, reply) = Reply::channel();
+    let state = fixture.state_mut();
+    state.start_cast(request(8, CastSource::Virtual), answer);
+    assert_eq!(reply.wait_blocking(LONG), Err(ReplyError::Dropped));
+
+    take(&mut fixture, &stream, TAKEN);
+    let made = fixture.follow_virtual_outputs();
+    assert_eq!(made.len(), 1, "of the one that runs");
+    let wider = VideoFormat {
+        width: 1024,
+        ..TAKEN
+    };
+    take(&mut fixture, &stream, wider);
+    assert_eq!(wanted(&fixture), [(1024, 600, 60_000)]);
+    assert_eq!(fixture.follow_virtual_outputs(), made);
+    assert!(!stream.dropped());
+
+    fixture.state_mut().allow_virtual_monitors(true);
+    assert!(recorded(&mut fixture));
+    let (answer, _reply) = Reply::channel();
+    let state = fixture.state_mut();
+    state.start_cast(request(9, CastSource::Virtual), answer);
+    assert_eq!(streams.opened().len(), 2);
 }
 
 /// The source the face records of output `id`.

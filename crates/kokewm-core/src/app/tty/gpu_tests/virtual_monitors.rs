@@ -72,6 +72,7 @@ fn share(
     let streams = FakeCastStreams::default();
     let state = s.app.runtime.state_mut();
     state.serve_casts(Box::new(streams.clone()));
+    state.allow_virtual_monitors(true);
     let id = CastId::from_raw(1);
     let (answer, _reply) = Reply::channel();
     let request = CastRequest {

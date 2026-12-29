@@ -149,7 +149,7 @@ KMS が点灯を拒否した出力については消灯理由を保持し、次�
 
 `Start()` はストリーム登録後に 1 回だけ許可する。各 `start_cast` の応答を待ち、`PipeWireStreamAdded(u)` を送ってから戻る。1 件でも失敗した場合は、タイムアウト後に開始する可能性のあるものにも `stop_cast` を送り、セッションを閉じる。
 
-`Stop()` に応答したとき、`cast_closed(id)` を受け取ったとき、または所有者が切断したときに残りのキャストを停止し、`Closed()` を送ってオブジェクトを削除する。`RecordArea` と、ストリーム単位の `Start` と `Stop` は公開しない。`RecordVirtual` は 2026-12-27 から公開する。
+`Stop()` に応答したとき、`cast_closed(id)` を受け取ったとき、または所有者が切断したときに残りのキャストを停止し、`Closed()` を送ってオブジェクトを削除する。`RecordArea` と、ストリーム単位の `Start` と `Stop` は公開しない。`RecordVirtual` は 2026-12-27 から公開する。`[capture] virtual_monitor` が `false`（デフォルト）の間は、`Failed` で断る（[ADR-051](0051-switchable-shares-and-virtual-monitors.md) の決定 20）。
 
 ### 14. PipeWire の接続先を限定する
 

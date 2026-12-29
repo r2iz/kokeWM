@@ -28,6 +28,9 @@ pub(crate) struct CaptureConfig {
     /// `switchable_share`: whether the portal's dialog lists a share whose contents the user
     /// switches while it runs (on by default; ADR-051).
     pub(crate) switchable_share: bool,
+    /// `virtual_monitor`: whether a share can have a monitor made for it (off by default;
+    /// ADR-051).
+    pub(crate) virtual_monitor: bool,
     /// `[[capture.hide]]`: any rule that matches hides.
     pub(crate) hide: Vec<HideRule>,
 }
@@ -184,6 +187,9 @@ pub(super) struct Settings {
     /// portal's dialog.
     #[garde(skip)]
     switchable_share: bool,
+    /// Let a share have a monitor made for it: the virtual monitor of the portal's dialog.
+    #[garde(skip)]
+    virtual_monitor: bool,
     /// Windows and panels that captures show as black. Any matching rule hides.
     #[garde(dive)]
     #[serde(deserialize_with = "super::wire::tables")]
@@ -198,6 +204,7 @@ impl Default for Settings {
             policy_cursor: PolicyCursorCapture::default(),
             window_decoration: WindowDecorationCapture::default(),
             switchable_share: true,
+            virtual_monitor: false,
             hide: Vec::new(),
         }
     }
@@ -279,6 +286,7 @@ impl Settings {
             policy_cursor: self.policy_cursor,
             window_decoration: self.window_decoration,
             switchable_share: self.switchable_share,
+            virtual_monitor: self.virtual_monitor,
             hide: (self.hide.into_iter())
                 .map(HideSettings::into_rule)
                 .collect(),

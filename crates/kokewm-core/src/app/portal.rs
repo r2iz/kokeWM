@@ -68,6 +68,8 @@ pub(crate) enum PortalQuery {
     Windows(Answer<Vec<WindowEntry>>),
     /// A new connection for the portal's dialogs.
     ServiceConnection(Answer<OwnedFd>),
+    /// Whether a cast may have a monitor made for it.
+    RecordVirtual(Answer<()>),
     /// A screen cast to start (`app::screencast`).
     StartCast(CastRequest, Answer<CastStarted>),
     /// A screen cast to stop.
@@ -136,6 +138,12 @@ impl MutterBackend for PortalBackend {
     fn open_service_connection(&self) -> Reply<OwnedFd> {
         let (answer, reply) = Reply::channel();
         self.ask(PortalQuery::ServiceConnection(answer));
+        reply
+    }
+
+    fn record_virtual(&self) -> Reply<()> {
+        let (answer, reply) = Reply::channel();
+        self.ask(PortalQuery::RecordVirtual(answer));
         reply
     }
 
@@ -374,6 +382,11 @@ impl State {
                 }
                 Err(e) => tracing::warn!(%e, "cannot open a connection for the portal's dialogs"),
             },
+            PortalQuery::RecordVirtual(answer) => {
+                if self.allows_virtual_monitors() {
+                    answer.send(());
+                }
+            }
             PortalQuery::StartCast(request, answer) => self.start_cast(request, answer),
             PortalQuery::StopCast(id) => self.stop_cast(id),
             PortalQuery::Screenshot(request, answer) => self.take_screenshot(request, answer),

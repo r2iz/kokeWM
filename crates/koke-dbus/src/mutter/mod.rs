@@ -72,6 +72,12 @@ pub trait MutterBackend: Send + Sync {
     /// (`ServiceChannel.OpenWaylandServiceConnection`). Dropping the answer refuses it.
     fn open_service_connection(&self) -> Reply<OwnedFd>;
 
+    /// Lets a cast have a monitor made for it (`ScreenCast.Session.RecordVirtual`). Dropping
+    /// the answer refuses it, as a compositor that makes none does.
+    fn record_virtual(&self) -> Reply<()> {
+        Reply::channel().1
+    }
+
     /// Starts the screen cast `request` (`ScreenCast.Session.Start`): answered once its
     /// PipeWire node is there. Dropping the answer refuses it (the session closes).
     fn start_cast(&self, request: CastRequest) -> Reply<CastStarted>;

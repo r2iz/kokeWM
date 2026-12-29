@@ -1396,6 +1396,21 @@ fn the_switchable_share_is_offered_unless_turned_off() {
     );
 }
 
+/// `[capture] virtual_monitor` (ADR-051): off unless turned on, beside the other keys.
+#[test]
+fn a_virtual_monitor_is_shared_only_if_turned_on() {
+    assert!(!Config::default().capture.virtual_monitor);
+    assert!(!parse("").expect("a configuration").capture.virtual_monitor);
+    let config = parse("[capture]\nswitchable_share = true\n").expect("a configuration");
+    assert!(!config.capture.virtual_monitor);
+    let config = parse("[capture]\nvirtual_monitor = true\n").expect("a configuration");
+    assert!(config.capture.virtual_monitor);
+    assert_eq!(
+        problem_paths("[capture]\nvirtual_monitor = \"yes\"\n"),
+        BTreeSet::from(["capture.virtual_monitor".to_owned()])
+    );
+}
+
 /// `[capture] window_decoration` (judgment-log 144.3): `"frame"` (the default) or `"none"`,
 /// beside the other keys of the section; another value is a problem at its path, and a word
 /// that is not one names the words.

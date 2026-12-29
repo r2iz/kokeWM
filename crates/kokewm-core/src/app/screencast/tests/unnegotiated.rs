@@ -51,6 +51,7 @@ fn a_cast_without_a_format_wakes_no_output() {
         let start = MonotonicClock.now();
         let clock = Pin::at(start);
         let mut fixture = Fixture::new().expect("a fixture");
+        fixture.state_mut().allow_virtual_monitors(true);
         let what = format!("{source:?}");
         let (_streams, stream, _reply) = start_of(&mut fixture, source, CursorMode::Hidden);
         stream.ready(42);
@@ -84,9 +85,11 @@ fn a_cast_without_a_format_puts_off_no_other() {
     let own = fixture.state().capture_deadline();
     assert!(own > Some(MonotonicClock.now()), "{own:?}");
 
+    fixture.state_mut().allow_virtual_monitors(true);
     let (answer, _reply) = Reply::channel();
     let request = request_with(8, CastSource::Virtual, CursorMode::Hidden);
     fixture.state_mut().start_cast(request, answer);
+    assert_eq!(fixture.state().casts_running(), 2);
     fixture.state_mut().refresh_published();
     assert_eq!(fixture.state().capture_deadline(), own);
 }

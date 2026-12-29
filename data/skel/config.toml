@@ -144,12 +144,13 @@
 ## line Alt+Super and the left button drew), "fisheye-toggle" (a fisheye lens about the
 ## pointer, on or off), "share-focused-window", "share-focused-output" and "share-nothing"
 ## (what a switchable share shows: see [capture]), "send-to-virtual-output" (the focused
-## window to the virtual monitor of a share, or back from it), "pointer-to-virtual-output"
-## (likewise the pointer, which does not go there by itself; of these five, the keys of a
-## remote control do "share-nothing" only), or "none" to remove the default of its keys) or a
-## table of one of spawn (a command's arguments, not a shell line), vt (a VT to switch to) and
-## action, with the flags repeat, when_locked, when_inhibited and ime_key (all false by
-## default). A binding of the same keys replaces the default. The defaults are:
+## window to the virtual monitor of a share, or back from it: see [capture]),
+## "pointer-to-virtual-output" (likewise the pointer, which does not go there by itself; of
+## these five, the keys of a remote control do "share-nothing" only), or "none" to remove
+## the default of its keys) or a table of one of spawn (a command's arguments, not a shell
+## line), vt (a VT to switch to) and action, with the flags repeat, when_locked,
+## when_inhibited and ime_key (all false by default). A binding of the same keys replaces the
+## default. The defaults are:
 ##   "Mod+Shift+E" = "exit"                     # press it twice within 2 s
 ##   "Mod+Return" = { spawn = ["alacritty"] }
 ##   "Mod+R" = { spawn = ["wofi", "--show", "drun"] }
@@ -353,11 +354,16 @@
 ##   "Mod+Shift+W" = "share-focused-window"
 ##   "Mod+Shift+O" = "share-focused-output"
 ##   "Mod+Shift+N" = "share-nothing"
+## virtual_monitor: whether a share can have a monitor made for it ("Virtual Monitor" in the
+## portal's dialog; only the windows you send there show). Off by default: with unusual moves
+## a window you did not send can show too (docs/daily-use.md). The dialog lists it either
+## way; while this is off, a share of it fails. A change is for the shares started after it.
 #[capture]
 #indicator = "badge"
 #policy_cursor = "theme"
 #window_decoration = "frame"
 #switchable_share = true
+#virtual_monitor = false
 
 ## Agents: programs that see and operate windows for you (kokectl agent, the C# SDK).
 ## control = true lets them connect to this session. Each still asks for the window or the

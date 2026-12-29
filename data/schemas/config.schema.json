@@ -487,6 +487,11 @@
           "type": "boolean",
           "default": true
         },
+        "virtual_monitor": {
+          "description": "Let a share have a monitor made for it: the virtual monitor of the portal's dialog.",
+          "type": "boolean",
+          "default": false
+        },
         "window_decoration": {
           "description": "What a share of a window shows around it.",
           "allOf": [

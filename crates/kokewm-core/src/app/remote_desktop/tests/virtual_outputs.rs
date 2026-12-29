@@ -132,6 +132,7 @@ fn a_session_points_at_the_virtual_output_it_shares() {
 #[test]
 fn a_session_points_at_the_monitor_made_for_it() {
     let mut desk = Desk::new();
+    desk.fixture.state_mut().allow_virtual_monitors(true);
     let stream = cast(&mut desk, 7, CastSource::Virtual);
     desk.start_sharing(1, vec![CastId::from_raw(7)]);
     let mut ei = desk.connect(1, DeviceKinds::ALL);

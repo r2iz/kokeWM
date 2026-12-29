@@ -115,6 +115,7 @@ fn a_former_title_is_in_no_cast_pointed_at_its_window() {
     let streams = FakeCastStreams::default();
     let state = s.app.runtime.state_mut();
     state.serve_casts(Box::new(streams.clone()));
+    state.allow_virtual_monitors(true);
 
     let monitor = Cast::starts(&mut s, &streams, 1, CastSource::Virtual);
     monitor.takes(&mut s, VIRTUAL);

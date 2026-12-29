@@ -382,7 +382,7 @@ impl State {
     fn cast_source(&self, source: &CastSource) -> Option<(Subject, Option<SourceKey>)> {
         let key = match source {
             CastSource::Virtual => {
-                return (self.has_room_for_virtual_cast())
+                return (self.allows_virtual_monitors() && self.has_room_for_virtual_cast())
                     .then_some((Subject::Virtual(None), None));
             }
             CastSource::Window { id: SWITCHABLE } if self.offers_switchable_share() => {

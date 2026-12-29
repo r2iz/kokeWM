@@ -56,7 +56,9 @@ impl Share {
             source: CastSource::Virtual,
             cursor: CursorMode::Hidden,
         };
-        s.app.runtime.state_mut().start_cast(request, answer);
+        let state = s.app.runtime.state_mut();
+        state.allow_virtual_monitors(true);
+        state.start_cast(request, answer);
         let stream = streams.opened().last().expect("a stream").clone();
         stream.ready(1);
         Self {

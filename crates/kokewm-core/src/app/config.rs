@@ -240,6 +240,14 @@ impl State {
         self.apply_config(config);
     }
 
+    /// Turns `[capture] virtual_monitor` on or off, as a reload does.
+    #[cfg(test)]
+    pub(crate) fn allow_virtual_monitors(&mut self, allow: bool) {
+        let mut config = self.config().clone();
+        config.capture.virtual_monitor = allow;
+        self.use_config(config);
+    }
+
     /// Makes `config` the current configuration, with its bindings for the backend's Mod (and
     /// the switcher's default keys for it while it may run).
     fn apply_config(&mut self, config: Config) {
@@ -376,6 +384,14 @@ impl State {
                 "the switchable share in the portal's dialog"
             );
             self.portal_windows_changed();
+        }
+        let virtual_monitor = self.config().capture.virtual_monitor;
+        if virtual_monitor != previous.capture.virtual_monitor {
+            tracing::info!(
+                virtual_monitor,
+                by = "configuration",
+                "the virtual monitors of shares"
+            );
         }
         if self.config().capture.hide != previous.capture.hide {
             let rules = self.config().capture.hide.len();

@@ -7,6 +7,8 @@
 //! - The cast shows black until the output is there in the size of the stream's buffers, and
 //!   again while the output changes.
 //! - If the output cannot be made, or shows no more, the cast ends.
+//! - `[capture] virtual_monitor` lets them start (off by default). One that runs goes on when a
+//!   reload turns it off.
 
 use koke_dbus::mutter::CastId;
 use koke_pipewire::{SizeRange, StreamOffer, VideoFormat};
@@ -24,6 +26,15 @@ const SIZE: (u32, u32) = (1920, 1080);
 const LEAST: (u32, u32) = (640, 480);
 
 impl State {
+    /// Whether the configuration lets a cast have a monitor made for it (a WARN if not).
+    pub(in crate::app) fn allows_virtual_monitors(&self) -> bool {
+        let allowed = self.config().capture.virtual_monitor;
+        if !allowed {
+            tracing::warn!("a virtual monitor is refused: [capture] virtual_monitor is off");
+        }
+        allowed
+    }
+
     /// Whether one more cast of a virtual monitor can start (a WARN if not).
     pub(super) fn has_room_for_virtual_cast(&self) -> bool {
         let casts = self.screencast.casts.iter();

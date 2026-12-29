@@ -614,6 +614,7 @@ fn a_consumer_chooses_the_size_of_a_virtual_monitor_on_a_private_pipewire() {
     let remote = PipeWireRemote::new(sandbox.pipewire_remote()).unwrap();
     let config = client_config(&pipewire);
     let mut fixture = Fixture::new().expect("a fixture");
+    fixture.state_mut().allow_virtual_monitors(true);
     let streams = PipeWireStreams::new(remote.clone(), config.clone());
     fixture.state_mut().serve_casts(Box::new(streams));
     let reader_pw = PipeWire::connect(&remote, &config).expect("the reader's connection");

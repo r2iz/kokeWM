@@ -376,6 +376,10 @@ impl MutterBackend for FakeMutterBackend {
         }
     }
 
+    fn record_virtual(&self) -> Reply<()> {
+        self.reply(|| ())
+    }
+
     /// Starts each cast on the node numbered as its id (plus 100).
     fn start_cast(&self, request: CastRequest) -> Reply<CastStarted> {
         let node = u32::try_from(request.id.get()).unwrap_or(u32::MAX - 100) + 100;

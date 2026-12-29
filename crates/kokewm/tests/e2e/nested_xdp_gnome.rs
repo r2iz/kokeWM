@@ -18,6 +18,9 @@
 //! - `nested_xdp_gnome_virtual_monitor` (ADR-051): the dialog's virtual monitor is an output of
 //!   the size its consumer takes, there while it is shared; a window sent to it is in the
 //!   frames, and is back on the monitor at the end.
+//! - `nested_xdp_gnome_virtual_monitor_refused` (ADR-051): unless the configuration turns them
+//!   on, a virtual monitor picked in the dialog fails the application's Start, also one
+//!   remembered from when they were on, whose dialog comes again; the next share works.
 //! - `nested_xdp_gnome_contract`: the calls of X5's record, with its outcomes: a ScreenCast
 //!   through the dialog, again with its restore token and no dialog, a screenshot the
 //!   permission store allows, and an interactive one the user cancels on kokewm's pick
@@ -75,6 +78,11 @@ const CONFIG: &str = concat!(
     "[ime]\nenabled = false\n\n[portal]\nmutter = true\n",
     crate::sway::still_animations!()
 );
+/// [`CONFIG`], with virtual monitors for the shares.
+const WITH_VIRTUAL_MONITORS: &str = concat!(
+    "[ime]\nenabled = false\n\n[portal]\nmutter = true\n\n[capture]\nvirtual_monitor = true\n",
+    crate::sway::still_animations!()
+);
 /// How long a portal request may take: the activation of the portal stack, xdp-gnome's
 /// start, the dialog.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -123,8 +131,22 @@ impl GnomeSession {
             portals.join("kokewm-portals.conf"),
         )
         .expect("the portals' sample, installed");
-        fs::write(config.join("kokewm/config.toml"), CONFIG).expect("kokewm's configuration");
-        Self { pipewire, sway }
+        let session = Self { pipewire, sway };
+        session.configure(CONFIG);
+        session
+    }
+
+    /// kokewm's configuration is `text`, once it starts or reads it again.
+    fn configure(&self, text: &str) {
+        let config = self.sway.dir(SandboxDir::Config);
+        fs::write(config.join("kokewm/config.toml"), text).expect("kokewm's configuration");
+    }
+
+    /// The running `kokewm` takes `text` as its configuration.
+    fn reconfigure(&self, kokewm: &Kokewm, text: &str) {
+        self.configure(text);
+        let response = ask(self, kokewm, &Request::ConfigReload);
+        assert!(matches!(response, Response::Ok(_)), "{response:?}");
     }
 
     /// Starts kokewm nested in the sway, its output's content changing at every frame (so
@@ -471,15 +493,8 @@ impl App {
         self.screencast_of(label, MONITOR, restore, user)
     }
 
-    /// As [`Self::screencast`], of the source types `types` (1 monitors, 2 windows, 4 virtual
-    /// monitors).
-    fn screencast_of(
-        &mut self,
-        label: &str,
-        types: u32,
-        restore: Option<&str>,
-        user: impl FnOnce(),
-    ) -> Cast {
+    /// The first two steps of a screen cast of the source types `types`: its session.
+    fn select(&mut self, label: &str, types: u32, restore: Option<&str>) -> OwnedObjectPath {
         assert_eq!(self.property(label, SCREEN_CAST, "version"), 5);
         assert_eq!(
             self.property(label, SCREEN_CAST, "AvailableSourceTypes"),
@@ -526,17 +541,35 @@ impl App {
             || {},
         );
         assert_eq!((code, results.len()), (0, 0), "SelectSources: {results:?}");
+        session
+    }
 
+    /// Starts the screen cast of `session`, during which `user` acts: its code and results.
+    fn start(
+        &mut self,
+        label: &str,
+        session: &OwnedObjectPath,
+        user: impl FnOnce(),
+    ) -> (u32, Props) {
+        self.step(label, "Start");
+        let body = |options| (session.clone(), "", options);
+        self.request(SCREEN_CAST, "Start", body, user)
+    }
+
+    /// As [`Self::screencast`], of the source types `types` (1 monitors, 2 windows, 4 virtual
+    /// monitors).
+    fn screencast_of(
+        &mut self,
+        label: &str,
+        types: u32,
+        restore: Option<&str>,
+        user: impl FnOnce(),
+    ) -> Cast {
+        let session = self.select(label, types, restore);
         if restore.is_none() {
             self.step(label, "dialog");
         }
-        self.step(label, "Start");
-        let (code, results) = self.request(
-            SCREEN_CAST,
-            "Start",
-            |options| (session.clone(), "", options),
-            user,
-        );
+        let (code, results) = self.start(label, &session, user);
         assert_eq!(code, 0, "Start: {results:?}");
         let streams: Vec<(u32, Props)> = results
             .get("streams")
@@ -1105,6 +1138,99 @@ fn nested_xdp_gnome_switchable_share() {
     assert!(failures.is_empty(), "failed exit checks: {failures:#?}");
 }
 
+/// kokewm's outputs.
+fn outputs(session: &GnomeSession, kokewm: &Kokewm) -> Vec<reply::Output> {
+    let Response::Ok(payload) = ask(session, kokewm, &Request::Outputs) else {
+        panic!("the outputs");
+    };
+    let outputs: reply::Outputs = reply::decode(payload).expect("the outputs");
+    outputs.outputs
+}
+
+/// How many sessions the ScreenCast face of kokewm has.
+fn cast_sessions(conn: &zbus::blocking::Connection) -> usize {
+    let nodes = zbus::blocking::fdo::IntrospectableProxy::builder(conn)
+        .destination(MUTTER_SCREEN_CAST)
+        .and_then(|b| b.path("/org/gnome/Mutter/ScreenCast"))
+        .and_then(|b| b.build())
+        .and_then(|proxy| Ok(proxy.introspect()?))
+        .expect("the face's tree");
+    if !nodes.contains("name=\"Session\"") {
+        return 0;
+    }
+    let sessions = zbus::blocking::fdo::IntrospectableProxy::builder(conn)
+        .destination(MUTTER_SCREEN_CAST)
+        .and_then(|b| b.path("/org/gnome/Mutter/ScreenCast/Session"))
+        .and_then(|b| b.build())
+        .and_then(|proxy| Ok(proxy.introspect()?))
+        .expect("the sessions");
+    sessions.matches("<node name=\"u").count()
+}
+
+/// What the portal answers a Start that failed.
+const FAILED: u32 = 2;
+
+#[test]
+fn nested_xdp_gnome_virtual_monitor_refused() {
+    let artifacts = Artifacts::new("nested_xdp_gnome_virtual_monitor_refused");
+    let mut session = GnomeSession::start(&artifacts);
+    let mut kokewm = session.start_kokewm(&artifacts);
+    let monitors = outputs(&session, &kokewm);
+    let mut app = App::connect(&session.address());
+    wait_for_name(&app.conn, MUTTER_SCREEN_CAST, true);
+    session.activate(&app.conn, &kokewm);
+    let ends = |app: &App| {
+        let none = || (cast_sessions(&app.conn) == 0).then_some(());
+        assert!(poll(TIMEOUT, POLL, none).is_some(), "a session stays");
+    };
+
+    let picked = app.select("off", VIRTUAL, None);
+    let (code, results) = app.start("off", &picked, || share_in_dialog(&mut session, &kokewm));
+    assert_eq!(code, FAILED, "{results:?}");
+    assert_eq!(outputs(&session, &kokewm), monitors);
+    ends(&app);
+    let cast = app.screencast("a monitor", None, || {
+        share_in_dialog(&mut session, &kokewm);
+    });
+    assert_monitor_stream(&cast, &session, &kokewm);
+    app.close("a monitor", &cast);
+    ends(&app);
+
+    session.reconfigure(&kokewm, WITH_VIRTUAL_MONITORS);
+    let cast = app.screencast_of("on", VIRTUAL, None, || {
+        share_in_dialog(&mut session, &kokewm);
+    });
+    let token = cast.restore_token.clone().expect("a restore token");
+    session.reconfigure(&kokewm, CONFIG);
+    assert_eq!(cast_sessions(&app.conn), 1, "the share that runs goes on");
+    app.close("on", &cast);
+    ends(&app);
+
+    // Remembered from then: xdp-gnome cannot start it, and shows its dialog after all.
+    let picked = app.select("remembered", VIRTUAL, Some(&token));
+    let (code, results) = app.start("remembered", &picked, || {
+        share_in_dialog(&mut session, &kokewm);
+    });
+    assert_eq!(code, FAILED, "{results:?}");
+    assert_eq!(outputs(&session, &kokewm), monitors);
+    // xdp-gnome forgets the session it made before the dialog, and never stops it.
+    assert!(cast_sessions(&app.conn) <= 1, "of the one remembered");
+    let cast = app.screencast("a monitor again", None, || {
+        share_in_dialog(&mut session, &kokewm);
+    });
+    assert_monitor_stream(&cast, &session, &kokewm);
+    app.close("a monitor again", &cast);
+    let log = kokewm.log();
+    let refused = "a virtual monitor is refused: [capture] virtual_monitor is off";
+    assert_eq!(log.matches(refused).count(), 3, "{log}");
+
+    drop(app);
+    kokewm.signal(Signal::SIGTERM);
+    kokewm.expect_exit(0, EXIT_TIMEOUT);
+    let failures = kokewm.exit_check_failures();
+    assert!(failures.is_empty(), "failed exit checks: {failures:#?}");
+}
+
 /// The size the consumer of the virtual monitor takes.
 const VIRTUAL_SIZE: (u32, u32) = (800, 600);
 
@@ -1112,15 +1238,10 @@ const VIRTUAL_SIZE: (u32, u32) = (800, 600);
 fn nested_xdp_gnome_virtual_monitor() {
     let artifacts = Artifacts::new("nested_xdp_gnome_virtual_monitor");
     let mut session = GnomeSession::start(&artifacts);
+    session.configure(WITH_VIRTUAL_MONITORS);
     let mut kokewm = session.start_kokewm(&artifacts);
     let mut windows = [SHARED, OTHER].map(|color| window_of(&kokewm, color));
-    let outputs = |session: &GnomeSession| {
-        let Response::Ok(payload) = ask(session, &kokewm, &Request::Outputs) else {
-            panic!("the outputs");
-        };
-        let outputs: reply::Outputs = reply::decode(payload).expect("the outputs");
-        outputs.outputs
-    };
+    let outputs = |session: &GnomeSession| outputs(session, &kokewm);
     let shared = |session: &GnomeSession| {
         let Response::Ok(payload) = ask(session, &kokewm, &Request::ToplevelList) else {
             panic!("the toplevels");

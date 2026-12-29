@@ -381,6 +381,12 @@ impl SessionFace {
             .check(self.n, caller.as_deref())
             .map_err(refused)?;
         let cursor = cursor_mode(&properties)?;
+        self.casts
+            .backend
+            .record_virtual()
+            .wait(self.casts.deadline)
+            .await
+            .map_err(call_error)?;
         let (source, parameters) = (CastSource::Virtual, Props::new());
         self.record(conn, caller.as_deref(), source, cursor, parameters)
             .await
