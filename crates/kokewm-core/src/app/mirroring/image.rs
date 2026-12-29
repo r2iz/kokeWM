@@ -65,10 +65,13 @@ impl SourceScene {
         // What only the source's scanout shows, and what its planes and captures were asked.
         scene.indicator = None;
         scene.scanout_panels.clear();
+        scene.scanout_overlays.clear();
         scene.scanout_shapes.clear();
         scene.scanout = None;
-        scene.hdr_cursor = None;
+        scene.encoded_cursor = None;
+        scene.joined_cursor = None;
         scene.captures.clear();
+        scene.redacted.clear();
         Self {
             scene,
             cursor,
@@ -97,6 +100,8 @@ pub(crate) struct Composed {
 pub(crate) struct MirrorImage {
     /// The source's frame, upright: its pixels before its transform.
     frame: OutputFrame,
+    /// The source's frame as the latest scene was composed.
+    source: OutputFrame,
     target: AdaptTarget,
     scene: OutputScene,
     shared: SharedScene,
@@ -122,12 +127,12 @@ impl HidesDesktop for MirrorImage {
 }
 
 impl MirrorImage {
-    /// An image of nothing yet, for a source shown in `frame` (upright) and a mirror whose
-    /// color asks `target`.
+    /// An image of nothing yet, for a `source` shown in that frame, `frame` if it is upright, and
+    /// a mirror whose color asks `target`.
     fn new(
         vk: &mut VkRenderer,
         census: &Census,
-        frame: OutputFrame,
+        [frame, source]: [OutputFrame; 2],
         target: AdaptTarget,
     ) -> Result<Self, FrameError> {
         let size = frame.mode_size();
@@ -136,6 +141,7 @@ impl MirrorImage {
         let pixels = u64::from(size.w().unsigned_abs()) * u64::from(size.h().unsigned_abs());
         Ok(Self {
             frame,
+            source,
             target,
             shared,
             scene,
@@ -158,6 +164,11 @@ impl MirrorImage {
     /// Whether the image is of the color a mirror that asks `target` shows.
     pub(crate) fn is_for(&self, target: AdaptTarget) -> bool {
         self.target == target
+    }
+
+    /// The frame its source was shown in then.
+    pub(crate) fn source(&self) -> OutputFrame {
+        self.source
     }
 
     /// The image as the mirror's scene carries it.
@@ -189,7 +200,8 @@ impl MirrorImage {
         {
             return kept.draw(vk, source, blurs);
         }
-        let mut made = Self::new(vk, census, frame, target).inspect_err(|_| *image = None)?;
+        let made = Self::new(vk, census, [frame, source.frame], target);
+        let mut made = made.inspect_err(|_| *image = None)?;
         let composed = made.draw(vk, source, blurs)?;
         *image = Some(made);
         Ok(composed)
@@ -209,6 +221,7 @@ impl MirrorImage {
         let color = SceneColor {
             surfaces: scene.surface_colors.clone(),
             target: self.target,
+            ..SceneColor::default()
         };
         let torn = std::mem::replace(&mut self.torn, true);
         let age = usize::from(self.scene.is_known() && !torn);
@@ -262,6 +275,7 @@ impl MirrorImage {
                     }
                 };
                 self.torn = false;
+                self.source = source.frame;
                 self.hides_desktop = source.hides_desktop();
                 self.show(zoomed(&self.frame, source.warp));
                 Ok(composed)
@@ -327,8 +341,13 @@ fn zoomed(frame: &OutputFrame, warp: Option<PostWarp>) -> Rectangle<f64, Physica
 mod tests {
     use koke_geom::{OutputFrame, Point, Scale120, Size, Transform};
 
-    use super::{upright, zoomed};
-    use crate::elements::scene::PostWarp;
+    use smithay::backend::renderer::element::Id;
+    use smithay::backend::renderer::utils::CommitCounter;
+    use smithay::utils::Rectangle;
+
+    use super::{SourceScene, upright, zoomed};
+    use crate::elements::scanout::ScanoutShapeElement;
+    use crate::elements::scene::{PostWarp, SceneSnapshot};
 
     fn frame(transform: Transform) -> OutputFrame {
         OutputFrame::new(
@@ -352,6 +371,20 @@ mod tests {
         );
         let plain = frame(Transform::Normal);
         assert_eq!(upright(&plain).expect("a frame"), plain);
+    }
+
+    /// An overlay of the policy's, say (ADR-047).
+    #[test]
+    fn what_the_sources_scanout_alone_shows_is_not_mirrored() {
+        let at = Rectangle::new((0, 0).into(), (8, 8).into());
+        let picture =
+            ScanoutShapeElement::picture(Id::new(), CommitCounter::default(), (), at, 1.0);
+        let scene = SceneSnapshot {
+            scanout_overlays: vec![picture],
+            ..SceneSnapshot::default()
+        };
+        let mirrored = SourceScene::new(scene, frame(Transform::Normal));
+        assert!(mirrored.scene.scanout_overlays.is_empty());
     }
 
     #[test]

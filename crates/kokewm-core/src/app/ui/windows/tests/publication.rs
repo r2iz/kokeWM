@@ -121,7 +121,7 @@ fn a_result_prepared_over_a_revision_the_other_lane_replaced_is_asked_for_again(
         "the configured lane asks over A"
     );
     p.app.worker.finish();
-    p.app.ui.set_title(window(1), "another title");
+    p.app.set_title(1, "another title");
     assert_eq!(p.run().published, [], "the maximize waits for its commit");
     p.app.worker.finish();
     assert_eq!(p.run().published, [window(1)], "B, on the now lane");
@@ -203,7 +203,7 @@ fn hover_held_across_a_configure_while_its_prepared_result_is_in_flight() {
             .pointer_motion(window(1), Some(UiPoint::new(11.0, 10.0).into())),
         "the pointer stays on the same nodes"
     );
-    p.app.ui.set_title(window(1), "another title");
+    p.app.set_title(1, "another title");
     p.run();
     assert!(hover(&p), "kept while the result is on its way");
     p.app.worker.finish();

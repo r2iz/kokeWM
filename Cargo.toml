@@ -20,6 +20,8 @@ koke-anim = { path = "crates/koke-anim" }
 # M7 E0 (ADR-007, M7 E0 addendum; m7-plan 4.3): the intermediate form (KIR1) and its solver.
 koke-ir = { path = "crates/koke-ir" }
 koke-color = { path = "crates/koke-color" }
+# ADR-048: what the users' ICC profiles make of an output's colors.
+koke-correction = { path = "crates/koke-correction" }
 koke-resource = { path = "crates/koke-resource" }
 koke-gpu = { path = "crates/koke-gpu" }
 koke-render = { path = "crates/koke-render" }
@@ -36,6 +38,9 @@ koke-text = { path = "crates/koke-text" }
 # selected by the crates that use it, never here, so that no member inherits
 # backend features by accident.
 smithay = { git = "https://github.com/Smithay/smithay.git", rev = "24647fc8d00131eb7f388efed26e35ea316b0018", default-features = false }
+# The input devices' settings (kokewm-core only; ADR-049). The version is Smithay's; the feature
+# is the oldest libinput that kokeWM runs with.
+input = { version = "0.10.0", default-features = false, features = ["libinput_1_28"] }
 
 # Vulkan (koke-gpu only; and kokewm-core's WSI test client, a dev-dependency: m5b-plan E1).
 # ash is the same version as Smithay's; gpu-allocator's
@@ -111,9 +116,13 @@ resvg = { version = "=0.47.0", default-features = false }
 # cost per node, cosmic-text's fallback chain under ja-JP). unicode-script is the version
 # cosmic-text uses: its `Script` is in the signature of cosmic-text's `Fallback`, which
 # koke-text implements (KokeFallback: CJK by the locale's language subtag).
+# unicode-segmentation is what cosmic-text splits a text by where it reads which face sets it
+# (`grapheme_indices(true)`): koke-text chooses a face for each of the same parts, so both take
+# the one version, and an update of cosmic-text is to be checked for how it splits.
 taffy = { version = "=0.12.1", default-features = false, features = ["std", "flexbox", "block_layout", "content_size"] }
 cosmic-text = { version = "=0.19.0", default-features = false, features = ["std", "swash", "fontconfig"] }
 unicode-script = "0.5.8"
+unicode-segmentation = "1.13.3"
 # The glyph image's source (a color bitmap is straight alpha, a color outline premultiplied):
 # the version and features cosmic-text 0.19.0 takes, named by koke-text's raster only.
 swash = { version = "0.2.10", default-features = false, features = ["std", "scale"] }

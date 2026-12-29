@@ -35,7 +35,7 @@ pub struct DeviceKinds {
 }
 
 impl DeviceKinds {
-    /// Every kind kokeWM has (no touchscreen).
+    /// Every kind a session has (no touchscreen).
     pub const ALL: Self = Self {
         keyboard: true,
         pointer: true,
@@ -62,8 +62,9 @@ impl DeviceKinds {
 /// answered by dropping the answer.
 #[derive(Debug)]
 pub enum RemoteRequest {
-    /// Starts the session: its input is taken from now on.
-    Start(RemoteId, Answer<LockKeys>),
+    /// Starts the session, with the casts of the screen cast session that goes with it (each
+    /// is started after it): its input is taken from now on.
+    Start(RemoteId, Vec<CastId>, Answer<LockKeys>),
     /// The session ended: everything it holds goes up. One that is not there is no error.
     Stop(RemoteId),
     /// An input of the session.

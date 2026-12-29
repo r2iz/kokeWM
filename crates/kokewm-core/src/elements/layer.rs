@@ -468,7 +468,7 @@ pub(crate) fn sample_client<T>(
     let whole = Rectangle::from_size((f64::from(layer.size.w), f64::from(layer.size.h)).into());
     Some(Sampled {
         texture,
-        src: cropped_src(whole, Transform::Normal, geometry, client.to_f64()),
+        src: cropped_src(whole, Transform::Normal, geometry.to_f64(), client.to_f64()),
         transform: Transform::Normal,
     })
 }

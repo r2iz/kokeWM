@@ -9,24 +9,37 @@ use koke_pipewire::{AllocError, BufferAllocator, BufferMemory, Memory, Plane};
 use rustix::fs::{MemfdFlags, SealFlags};
 use smithay::backend::allocator::{Allocator as _, Buffer as _, Fourcc, Modifier};
 
+use super::limits::Share;
 use crate::app::nested::HostAllocator;
 
 /// The allocator of a cast's buffers.
 pub(crate) struct CastAllocator {
     /// GBM on the render node; none: memfds only.
     gbm: Option<HostAllocator>,
+    /// The memory set aside for them.
+    share: Share,
 }
 
 impl CastAllocator {
-    /// Makes dmabufs with `gbm` (none: memfds only) and memfds.
-    pub(crate) fn new(gbm: Option<HostAllocator>) -> Self {
-        Self { gbm }
+    /// Makes dmabufs with `gbm` (none: memfds only) and memfds, for as much as `share` takes.
+    pub(crate) fn new(gbm: Option<HostAllocator>, share: Share) -> Self {
+        Self { gbm, share }
+    }
+
+    /// Makes memfds alone, a budget of its own behind it.
+    #[cfg(test)]
+    pub(crate) fn memfds() -> Self {
+        Self::new(None, super::limits::Budget::new().share())
     }
 }
 
 impl BufferAllocator for CastAllocator {
     fn makes_dmabufs(&self) -> bool {
         self.gbm.is_some()
+    }
+
+    fn reserve(&mut self, bytes: u64) -> Result<(), AllocError> {
+        self.share.take(bytes)
     }
 
     fn dmabuf(

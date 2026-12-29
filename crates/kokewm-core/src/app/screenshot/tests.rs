@@ -19,15 +19,33 @@ use crate::testkit::fixture::{Fixture, OutputSpec};
 
 const WAIT: Duration = Duration::from_secs(10);
 
+/// [`Fixture::two_outputs`] at a tenth of its size, for the tests that write the whole desktop: a
+/// debug build works some 5 s on the picture of that one, half of what they wait.
+pub(super) const SMALL_DESKTOP: [OutputSpec; 2] = [
+    OutputSpec {
+        mode: (192, 120),
+        scale: 180,
+    },
+    OutputSpec {
+        mode: (128, 80),
+        scale: 120,
+    },
+];
+
 /// A fixture whose shots go to a temporary directory.
 fn fixture(outputs: usize) -> (Fixture, tempfile::TempDir) {
-    let mut fixture = if outputs == 1 {
+    let fixture = if outputs == 1 {
         Fixture::new()
     } else {
         Fixture::two_outputs()
-    }
-    .expect("a fixture");
-    let dir = tempfile::tempdir().expect("a directory");
+    };
+    with_shots_dir(fixture.expect("a fixture"))
+}
+
+/// `fixture` with a temporary directory its shots go to, in memory: a file synced on a busy disk
+/// takes seconds.
+pub(super) fn with_shots_dir(mut fixture: Fixture) -> (Fixture, tempfile::TempDir) {
+    let dir = tempfile::tempdir_in("/dev/shm").expect("a directory");
     fixture
         .state_mut()
         .set_screenshot_dir(dir.path().to_owned());
@@ -100,7 +118,8 @@ fn draw(fixture: &mut Fixture, n: usize, drawer: &mut FakeCaptureDrawer, image: 
 /// the larger scale (1.5), each output's pixels where it is.
 #[test]
 fn the_screen_is_drawn_by_each_output_and_written_to_a_new_file() {
-    let (mut fixture, dir) = fixture(2);
+    let desktop = Fixture::with_outputs(&SMALL_DESKTOP).expect("a fixture");
+    let (mut fixture, dir) = with_shots_dir(desktop);
     fixture.state_mut().take_redraw();
     let reply = shoot(&mut fixture, request(ShotKind::Screen, true));
     assert!(
@@ -134,18 +153,8 @@ fn the_screen_is_drawn_by_each_output_and_written_to_a_new_file() {
     fixture.settle(&mut []).unwrap();
     let mut first = FakeCaptureDrawer::new();
     let mut second = FakeCaptureDrawer::new();
-    draw(
-        &mut fixture,
-        0,
-        &mut first,
-        solid(1920, 1200, [200, 10, 10]),
-    );
-    draw(
-        &mut fixture,
-        1,
-        &mut second,
-        solid(1280, 800, [10, 200, 10]),
-    );
+    draw(&mut fixture, 0, &mut first, solid(192, 120, [200, 10, 10]));
+    draw(&mut fixture, 1, &mut second, solid(128, 80, [10, 200, 10]));
     fixture.settle(&mut []).unwrap();
 
     let written = reply
@@ -154,11 +163,11 @@ fn the_screen_is_drawn_by_each_output_and_written_to_a_new_file() {
         .expect("written");
     assert_eq!(written, dir.path().join("Screenshot.png"));
     let png = read_png(&written);
-    assert_eq!((png.0, png.1), (3840, 1200), "2560x800 logical at 1.5");
+    assert_eq!((png.0, png.1), (384, 120), "256x80 logical at 1.5");
     assert_eq!(rgb_at(&png, 0, 0), [200, 10, 10]);
-    assert_eq!(rgb_at(&png, 1919, 1199), [200, 10, 10]);
-    assert_eq!(rgb_at(&png, 1920, 0), [10, 200, 10]);
-    assert_eq!(rgb_at(&png, 3839, 1199), [10, 200, 10]);
+    assert_eq!(rgb_at(&png, 191, 119), [200, 10, 10]);
+    assert_eq!(rgb_at(&png, 192, 0), [10, 200, 10]);
+    assert_eq!(rgb_at(&png, 383, 119), [10, 200, 10]);
 }
 
 /// An area is cut out of the outputs under it, at their scale: here only the first.
@@ -330,7 +339,7 @@ fn a_shot_past_the_size_limits_fails_at_once() {
 /// not refused: each output draws, and the picture is the desktop at 1.
 #[test]
 fn the_screen_of_mixed_scales_past_the_limits_at_the_largest_is_taken_at_a_smaller_one() {
-    let mut fixture = Fixture::with_outputs(&[
+    let desktop = Fixture::with_outputs(&[
         OutputSpec {
             mode: (12_000, 10),
             scale: 120,
@@ -341,10 +350,7 @@ fn the_screen_of_mixed_scales_past_the_limits_at_the_largest_is_taken_at_a_small
         },
     ])
     .expect("a fixture");
-    let dir = tempfile::tempdir().expect("a directory");
-    fixture
-        .state_mut()
-        .set_screenshot_dir(dir.path().to_owned());
+    let (mut fixture, _dir) = with_shots_dir(desktop);
     let reply = shoot(&mut fixture, request(ShotKind::Screen, false));
     let mut drawers = [FakeCaptureDrawer::new(), FakeCaptureDrawer::new()];
     for (n, (drawer, mode)) in drawers
@@ -457,16 +463,12 @@ fn a_shot_whose_output_changed_before_it_was_read_back_fails() {
 fn a_shot_whose_output_changed_after_it_was_read_back_is_written() {
     use koke_geom::{OutputFrame, Point};
     for gone in [false, true] {
-        let (mut fixture, dir) = fixture(2);
+        let desktop = Fixture::with_outputs(&SMALL_DESKTOP).expect("a fixture");
+        let (mut fixture, dir) = with_shots_dir(desktop);
         let reply = shoot(&mut fixture, request(ShotKind::Screen, false));
         let mut first = FakeCaptureDrawer::new();
         let mut second = FakeCaptureDrawer::new();
-        draw(
-            &mut fixture,
-            1,
-            &mut second,
-            solid(1280, 800, [10, 200, 10]),
-        );
+        draw(&mut fixture, 1, &mut second, solid(128, 80, [10, 200, 10]));
         fixture.settle(&mut []).unwrap();
         let id = fixture.output_ids()[1];
         if gone {
@@ -483,12 +485,7 @@ fn a_shot_whose_output_changed_after_it_was_read_back_is_written() {
             fixture.state_mut().output_changed(id, moved);
         }
         fixture.settle(&mut []).unwrap();
-        draw(
-            &mut fixture,
-            0,
-            &mut first,
-            solid(1920, 1200, [200, 10, 10]),
-        );
+        draw(&mut fixture, 0, &mut first, solid(192, 120, [200, 10, 10]));
         fixture.settle(&mut []).unwrap();
         let written = reply
             .wait_blocking(WAIT)
@@ -496,9 +493,9 @@ fn a_shot_whose_output_changed_after_it_was_read_back_is_written() {
             .unwrap_or_else(|e| panic!("gone {gone}: written: {e:?}"));
         assert_eq!(written, dir.path().join("Screenshot.png"));
         let png = read_png(&written);
-        assert_eq!((png.0, png.1), (3840, 1200), "gone {gone}: as it was asked");
+        assert_eq!((png.0, png.1), (384, 120), "gone {gone}: as it was asked");
         assert_eq!(rgb_at(&png, 0, 0), [200, 10, 10], "gone {gone}");
-        assert_eq!(rgb_at(&png, 1920, 0), [10, 200, 10], "gone {gone}");
+        assert_eq!(rgb_at(&png, 192, 0), [10, 200, 10], "gone {gone}");
         assert_eq!(fixture.state().screenshots.in_flight.bytes(), 0);
     }
 }
@@ -532,4 +529,79 @@ fn a_shot_rides_no_frame_of_an_output_changed_since_it_was_asked() {
     assert!(matches!(answer, Ok(Err(_))), "{answer:?}");
     assert_eq!(fixture.state().screenshots.in_flight.bytes(), 0);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+/// A lock that begins fails every shot not read back whole yet, as the window shots': its
+/// picture would be the desktop's, or half the lock's. One read back is written, and one asked
+/// for under the lock shows the lock.
+#[test]
+fn a_lock_fails_the_shots_not_read_back() {
+    use crate::testkit::locker::Locker;
+
+    let failed = |reply: Reply<ShotResult>| {
+        let answer = reply.wait_blocking(WAIT).expect("an answer");
+        answer.expect_err("no picture").0
+    };
+    for drawn in [0, 1] {
+        let (mut fixture, _dir) = fixture(2);
+        let mut locker = Locker::connect(&mut fixture);
+        let reply = shoot(&mut fixture, request(ShotKind::Screen, false));
+        let mut drawers = [FakeCaptureDrawer::new(), FakeCaptureDrawer::new()];
+        let sizes = [(1920, 1200), (1280, 800)];
+        for n in 0..drawn {
+            let (w, h) = sizes[n];
+            draw(&mut fixture, n, &mut drawers[n], solid(w, h, [200, 10, 10]));
+        }
+        locker.lock(&mut fixture);
+        let why = failed(reply);
+        assert!(why.contains("locked"), "{drawn} drawn: {why}");
+        assert!(captures(&mut fixture, 1).is_empty(), "it rides no frame");
+    }
+
+    let (mut fixture, _dir) = fixture(1);
+    let mut locker = Locker::connect(&mut fixture);
+    let mut drawer = FakeCaptureDrawer::new();
+    let read = shoot(&mut fixture, request(ShotKind::Screen, false));
+    draw(
+        &mut fixture,
+        0,
+        &mut drawer,
+        solid(1280, 800, [200, 10, 10]),
+    );
+    fixture.state_mut().refresh_published();
+    locker.lock(&mut fixture);
+    let written = read.wait_blocking(WAIT).expect("an answer");
+    written.expect("read back before the lock");
+
+    let under = shoot(&mut fixture, request(ShotKind::Screen, false));
+    let id = fixture.output_ids()[0];
+    let scene = fixture.state_mut().scene_for(id);
+    assert!(scene.lock.is_some(), "it shows the lock");
+    drawer.paint(solid(1280, 800, [0, 0, 0]));
+    assert_eq!(drawer.draw(scene.captures), 1);
+    drawer.complete();
+    fixture.state_mut().refresh_published();
+    let written = under.wait_blocking(WAIT).expect("an answer");
+    written.expect("the lock's picture");
+}
+
+/// Under the lock no shot is of the focused window: the lock's picture cut to its rectangle
+/// would tell where it is and how large.
+#[test]
+fn a_locked_session_has_no_shot_of_the_focused_window() {
+    use crate::testkit::locker::Locker;
+
+    let (mut fixture, _dir) = fixture(1);
+    let mut locker = Locker::connect(&mut fixture);
+    let mut app = fixture.connect().expect("a client");
+    let _toplevel = fixture.map_toplevel(&mut app).expect("a window");
+    fixture.settle(&mut [&mut app]).expect("settled");
+    locker.lock(&mut fixture);
+    let kind = ShotKind::Window {
+        include_frame: false,
+    };
+    let reply = shoot(&mut fixture, request(kind, false));
+    let answer = reply.wait_blocking(Duration::ZERO).expect("an answer");
+    let why = answer.expect_err("no picture").0;
+    assert!(why.contains("locked"), "{why}");
 }

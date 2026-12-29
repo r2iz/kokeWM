@@ -38,7 +38,8 @@ pub(crate) const SWITCHED: &str = "a window's decoration switched its state set"
 pub(crate) const NOTICE: &str = "kokeWM asks the policy to rebuild a window's decoration";
 /// `app::ui`: the host answered a notice (`slot`, `window`, `rebuild_id`, `taken`).
 pub(crate) const ANSWER: &str = "the policy answered a rebuild of a window's decoration";
-/// `app::policy`: a window's patch kokeWM dropped (`why`: `Stale` for an old answer).
+/// `app::policy`: a window's patch kokeWM dropped (`why`: `Stale` for an answer of an old
+/// declaration; an answer dropped for a newer one's is an [`ANSWER`] not `taken` too).
 pub(crate) const DROPPED: &str = "dropping a window's UI patch";
 /// `app::ui`: the answers of a window [`ANSWER`] held back (its per-window budget, a host's
 /// flood: J-5088 (1)), told at the window's next answer after the period or as the window or
@@ -46,7 +47,7 @@ pub(crate) const DROPPED: &str = "dropping a window's UI patch";
 pub(crate) const ANSWERS_HELD: &str =
     "kokeWM held back lines of the policy's answers of a window's rebuilds";
 /// `app::policy`: the patches of a window [`DROPPED`] held back, as [`ANSWERS_HELD`]
-/// (`window`, `none` for those not in the world; `stale`, `unknown_window`,
+/// (`window`, `none` for those not in the world; `stale`, `unknown_window`, `superseded`,
 /// `no_longer_applies`).
 pub(crate) const DROPS_HELD: &str = "kokeWM held back lines of dropping a window's UI patch";
 /// `app::effects`: a window's glass on an output as it starts and changes (`window`,

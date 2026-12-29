@@ -41,19 +41,25 @@ use super::input_codes::BTN_LEFT;
 #[cfg(test)]
 use crate::app::actions::Launcher;
 #[cfg(test)]
-use crate::app::census_keys::CLIENTS;
+use crate::app::census_keys::{CLIENTS, FENCE_WAITS};
 use crate::app::dmabuf::rejection::{Rejection, RejectionKind};
 #[cfg(test)]
 use crate::app::supervisor::ServiceId;
+#[cfg(test)]
+use crate::app::virtual_outputs::{VirtualId, Wanted};
 use crate::app::{
     AppData, DmabufImporter, ImportFailed, InsertClientError, State, clean_up_ended,
     process_deferred, security_context,
 };
 #[cfg(test)]
 use crate::app::{BackendControl, ConfigureMode, ControlError, actions, input};
+#[cfg(test)]
+use crate::config::Config;
 use crate::input::OutputId;
 #[cfg(test)]
-use crate::input::{InputEvent, KeySource};
+use crate::input::touch::{FingerAction, FingerChange, TouchFrame};
+#[cfg(test)]
+use crate::input::{DeviceId, DeviceInfo, InputEvent, KeySource};
 use crate::output::configure::HeadId;
 #[cfg(test)]
 use crate::output::configure::{DesiredColor, KmsStep, Power};
@@ -62,10 +68,10 @@ use koke_gpu::ImportFault;
 
 /// The most pump rounds any wait may take before it gives up.
 const MAX_ROUNDS: usize = 64;
-/// How many times [`Fixture::disconnect`] settles, a millisecond apart, for the compositor
-/// to see a client go (some seconds).
+/// How many times a wait for what happens outside the compositor and its clients (a process's
+/// exec, the GPU's fence) looks again, a millisecond apart (some seconds).
 #[cfg(test)]
-const DISCONNECT_ATTEMPTS: usize = 5_000;
+const TIMED_ATTEMPTS: usize = 5_000;
 /// The render node the fixture's dmabuf global names as its main device (226:128).
 const DMABUF_MAIN_DEVICE: (u32, u32) = (226, 128);
 /// The formats the fixture's dmabuf global advertises.
@@ -138,6 +144,9 @@ pub struct Fixture {
         expect(dead_code, reason = "read by the in-crate tests")
     )]
     outputs: Vec<FixtureOutput>,
+    /// The virtual outputs [`Self::follow_virtual_outputs`] made.
+    #[cfg(test)]
+    virtual_outputs: Vec<(VirtualId, FixtureOutput)>,
     /// What the injected input asked of the backend.
     #[cfg(test)]
     backend: FixtureBackend,
@@ -346,6 +355,10 @@ impl Fixture {
         let display = Display::new()?;
         let dh = display.handle();
         let mut state = State::new(&dh, Census::default());
+        // The CPU watch's lines are a release build's: on a loaded machine an evaluation of a
+        // debug build passes them, and the watch would end the effect a test looks at.
+        #[cfg(all(test, debug_assertions))]
+        state.leave_cpu_watch_out();
         let formats: FormatSet = DMABUF_FORMATS
             .into_iter()
             .map(|code| Format {
@@ -386,6 +399,8 @@ impl Fixture {
             data: LoopData { state },
             importer,
             outputs,
+            #[cfg(test)]
+            virtual_outputs: Vec::new(),
             #[cfg(test)]
             backend: FixtureBackend::default(),
             #[cfg(test)]
@@ -506,6 +521,53 @@ impl Fixture {
         id
     }
 
+    /// The virtual outputs that are wanted no more go, and those that are wanted come or change
+    /// their mode, as the runtime's virtual heads do it, but nothing draws them. Returns the
+    /// ids of those there are, the first wanted first.
+    #[cfg(test)]
+    pub(crate) fn follow_virtual_outputs(&mut self) -> Vec<OutputId> {
+        let state = &mut self.data.state;
+        let handle = self.display.handle();
+        let wanted: Vec<(VirtualId, Wanted)> = (state.virtual_outputs().iter())
+            .map(|(of, wanted)| (of, wanted.clone()))
+            .collect();
+        self.virtual_outputs.retain(|(of, head)| {
+            let stays = wanted.iter().any(|(wanted, _)| wanted == of);
+            if !stays {
+                assert!(state.remove_output(head.id), "the state showed it");
+                handle.remove_global::<State>(head.global.clone());
+            }
+            stays
+        });
+        for (of, wanted) in wanted {
+            let there = (self.virtual_outputs.iter_mut()).find(|(there, _)| *there == of);
+            let id = there.as_ref().map(|(_, head)| head.id);
+            let frame = (state.virtual_frame(wanted.mode.size, id)).expect("a place");
+            match there {
+                Some((_, head)) if head.frame != frame => {
+                    show_frame(&head.output, &frame);
+                    head.frame = frame;
+                    state.output_changed(head.id, frame);
+                }
+                Some(_) => {}
+                None => {
+                    let output = wanted.output();
+                    show_frame(&output, &frame);
+                    let id = state.add_virtual_output(of.get(), output.clone(), frame);
+                    let global = output.create_global::<State>(&handle);
+                    let head = FixtureOutput {
+                        output,
+                        id,
+                        global,
+                        frame,
+                    };
+                    self.virtual_outputs.push((of, head));
+                }
+            }
+        }
+        self.virtual_outputs.iter().map(|(_, o)| o.id).collect()
+    }
+
     /// Hands `event` to the compositor as a backend's input does, then carries out what
     /// it asked of the backend (which the fixture records: [`Self::backend`]). The clients
     /// see what it did after a [`roundtrip`](Self::roundtrip).
@@ -515,6 +577,14 @@ impl Fixture {
         for action in self.data.state.take_actions() {
             actions::carry_out(action, &mut self.backend);
         }
+        self.data.state.follow_placed_devices();
+    }
+
+    /// Uses `config` as a reload does, to the end of its loop iteration.
+    #[cfg(test)]
+    pub(crate) fn use_config(&mut self, config: Config) {
+        self.data.state.use_config(config);
+        self.data.state.follow_placed_devices();
     }
 
     /// Presses or releases the key of evdev code `key` (see `testkit::input_codes`).
@@ -607,6 +677,26 @@ impl Fixture {
     #[cfg(test)]
     pub(crate) fn backend(&self) -> &FixtureBackend {
         &self.backend
+    }
+
+    /// Plugs in a touch screen, `id`: the configuration says which outputs it spans.
+    #[cfg(test)]
+    pub(crate) fn plug_touch_screen(&mut self, id: DeviceId) {
+        self.inject(InputEvent::DeviceAdded(DeviceInfo {
+            touch: true,
+            ..DeviceInfo::new(id, "a touch screen")
+        }));
+    }
+
+    /// The one finger on touch screen `screen` does `action`.
+    #[cfg(test)]
+    pub(crate) fn finger(&mut self, screen: DeviceId, action: FingerAction) {
+        let time_us = self.next_input_time();
+        self.inject(InputEvent::Touch(TouchFrame {
+            screen,
+            changes: vec![FingerChange { slot: 0, action }],
+            time_us,
+        }));
     }
 
     /// A millisecond after the latest injected event.
@@ -753,12 +843,12 @@ impl Fixture {
     /// Disconnects `client` and pumps until the compositor has let it go. A process that
     /// another test of the binary spawns at that moment may hold the client's socket until
     /// it execs (the copy of the fd table), so this settles again, a millisecond apart,
-    /// [`DISCONNECT_ATTEMPTS`] times at most.
+    /// [`TIMED_ATTEMPTS`] times at most.
     #[cfg(test)]
     pub(crate) fn disconnect(&mut self, client: TestClient) -> Result<(), FixtureError> {
         let connected = self.census().count(CLIENTS);
         drop(client);
-        for _ in 0..DISCONNECT_ATTEMPTS {
+        for _ in 0..TIMED_ATTEMPTS {
             self.settle(&mut [])?;
             if self.census().count(CLIENTS) < connected {
                 return Ok(());
@@ -766,6 +856,23 @@ impl Fixture {
             std::thread::sleep(Duration::from_millis(1));
         }
         Err(FixtureError::DidNotConverge { rounds: MAX_ROUNDS })
+    }
+
+    /// Pumps until no commit of `client` waits for its buffer's fence. The GPU signals one in its
+    /// own time, which [`Self::pump_until`]'s rounds, with no wait between them, do not give it:
+    /// this looks again, a millisecond apart, [`TIMED_ATTEMPTS`] times at most.
+    #[cfg(test)]
+    pub(crate) fn await_fences(&mut self, client: &mut TestClient) -> Result<(), FixtureError> {
+        for _ in 0..TIMED_ATTEMPTS {
+            self.roundtrip(client)?;
+            if self.census().count(FENCE_WAITS) == 0 {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Err(FixtureError::DidNotConverge {
+            rounds: TIMED_ATTEMPTS,
+        })
     }
 
     /// Pumps until a round passes in which neither the compositor nor any of

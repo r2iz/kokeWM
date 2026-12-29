@@ -245,6 +245,7 @@ fn a_declared_frame_becomes_the_outputs_scene_nearest_first() {
         rest: Rect::new(loc, Size::new(64.0, 48.0).expect("a size")).expect("a rect"),
         revision: 1,
         decodes: Vec::new(),
+        names: crate::capture::AllNames::default(),
     }));
     let frame = fixture.state().output_frame(output).expect("the output");
     let placed = output_elements(&mut renderer, &scene, &frame, &mut OverlayCache::new())
@@ -325,6 +326,7 @@ fn check_expo_projection(rotation: f64, tilt: crate::fx::Tilt) {
         rest,
         revision: 1,
         decodes: Vec::new(),
+        names: crate::capture::AllNames::default(),
     }));
     let placed = output_elements(&mut renderer, &scene, &frame, &mut OverlayCache::new())
         .expect("the elements");
@@ -722,6 +724,7 @@ fn a_lifted_window_is_drawn_neither_in_place_nor_under_the_veil() {
                 rest: logical(400.0, 300.0, 64.0, 48.0),
                 revision: 1,
                 decodes: Vec::new(),
+                names: crate::capture::AllNames::default(),
             }));
         }
         let placed = output_elements(&mut renderer, scene, &frame, &mut OverlayCache::new())
@@ -1091,6 +1094,7 @@ fn a_cut_thumbnail_follows_its_window() {
             rest: logical(area.left() + x, area.top() + 100.0, wide, 48.0),
             revision: 1,
             decodes: Vec::new(),
+            names: crate::capture::AllNames::default(),
         }));
         let placed = output_elements(&mut renderer, scene, &frame, &mut OverlayCache::new())
             .expect("the elements");

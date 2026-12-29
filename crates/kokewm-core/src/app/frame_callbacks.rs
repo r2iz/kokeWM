@@ -70,6 +70,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use koke_geom::{GlobalLogical, Point};
 use koke_time::{Clock, MonoTime};
 use koke_timing::{ClockActions, ClockEvent, FallbackTimer, FrameClock, callback_due};
 use smithay::backend::renderer::element::Id;
@@ -95,7 +96,7 @@ use super::State;
 use super::presentation::{Redraw, take_feedback};
 use super::windows::root_surface;
 use crate::input::OutputId;
-use crate::wm::WindowId;
+use crate::wm::{Desk, WindowId};
 
 /// How an output's frames come, as one of them that answers its surfaces tells.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -1126,9 +1127,13 @@ impl State {
         if !self.input.pointer_inside() {
             return None;
         }
-        let at = self.pointer_location();
+        self.output_at(self.pointer_desk(), self.pointer_location())
+    }
+
+    /// The output of `desk` that `at` is on, if it is on one.
+    pub(super) fn output_at(&self, desk: Desk, at: Point<f64, GlobalLogical>) -> Option<OutputId> {
         self.outputs
-            .iter()
+            .on_desk(desk)
             .find(|(_, entry)| entry.frame.logical_rect().to_f64().contains_point(at))
             .map(|(id, _)| id)
     }

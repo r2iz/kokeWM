@@ -38,13 +38,19 @@ mod color_budget;
 mod counts;
 mod crossfades;
 mod ghosts;
+mod hidden;
+mod locked;
 mod losses;
+mod overlays;
 mod shader_losses;
 mod shares;
 mod shots;
+mod sky_losses;
 mod small_protocols;
 mod starts;
+mod switched;
 mod text_shadows;
+mod virtual_monitors;
 
 /// The most loop iterations any wait may take.
 const MAX_ITERATIONS: usize = 2_000;
@@ -797,7 +803,7 @@ fn the_badge_is_amber_while_a_remote_desktop_session_may_act() {
 
     let id = RemoteId::from_raw(1);
     let (answer, _started) = Reply::channel();
-    let [b, g, r] = after(&mut s, RemoteRequest::Start(id, answer));
+    let [b, g, r] = after(&mut s, RemoteRequest::Start(id, Vec::new(), answer));
     assert!(
         r > 200 && (120..200).contains(&g) && b < 50,
         "amber: {r} {g} {b}"
@@ -1517,9 +1523,10 @@ fn a_cursor_capture_shows_the_cursors_image() {
 #[test]
 fn a_metadata_cast_tells_the_cursors_image_as_rgba() {
     use koke_dbus::Reply;
-    use koke_dbus::mutter::{CastId, CastRequest, CastSource, CursorMode};
+    use koke_dbus::mutter::{CastId, CastRequest, CursorMode};
     use koke_pipewire::{CursorMeta, Memory, VideoFormat, XRGB8888};
 
+    use crate::app::portal::recorded;
     use crate::input::InputEvent;
     use crate::testkit::fake_cast_stream::FakeCastStreams;
 
@@ -1540,12 +1547,11 @@ fn a_metadata_cast_tells_the_cursors_image_as_rgba() {
     let streams = FakeCastStreams::default();
     state.serve_casts(Box::new(streams.clone()));
     let (answer, _reply) = Reply::channel();
+    let source = recorded(&state.outputs, "HEADLESS-1");
     state.start_cast(
         CastRequest {
             id: CastId::from_raw(1),
-            source: CastSource::Monitor {
-                connector: "HEADLESS-1".into(),
-            },
+            source,
             cursor: CursorMode::Metadata,
         },
         answer,
@@ -1634,13 +1640,14 @@ fn a_metadata_cast_tells_the_cursors_image_as_rgba() {
 #[test]
 fn an_embedding_metadata_cast_shows_the_policys_cursor_in_its_pixels() {
     use koke_dbus::Reply;
-    use koke_dbus::mutter::{CastId, CastRequest, CastSource, CursorMode};
+    use koke_dbus::mutter::{CastId, CastRequest, CursorMode};
     use koke_pipewire::{CursorMeta, Memory, VideoFormat, XRGB8888};
     use koke_policy::contract::{DeclareImage, Point as PolicyPoint};
 
     use crate::app::cursor::declared::{CursorDeclaration, CursorForm, CursorId, CursorScope};
     use crate::app::cursor::look::Look;
     use crate::app::policy::images::ImageKey;
+    use crate::app::portal::recorded;
     use crate::config::PolicyCursorCapture;
     use crate::input::InputEvent;
     use crate::testkit::fake_cast_stream::{FakeCastStreams, FakeStream, QueuedFrame};
@@ -1693,12 +1700,11 @@ fn an_embedding_metadata_cast_shows_the_policys_cursor_in_its_pixels() {
     let streams = FakeCastStreams::default();
     state.serve_casts(Box::new(streams.clone()));
     let (answer, _reply) = Reply::channel();
+    let source = recorded(&state.outputs, "HEADLESS-1");
     state.start_cast(
         CastRequest {
             id: CastId::from_raw(1),
-            source: CastSource::Monitor {
-                connector: "HEADLESS-1".into(),
-            },
+            source,
             cursor: CursorMode::Metadata,
         },
         answer,
@@ -1834,13 +1840,14 @@ fn an_embedding_metadata_cast_shows_the_policys_cursor_in_its_pixels() {
 #[test]
 fn an_image_metadata_cast_tells_the_policys_picture_as_rgba() {
     use koke_dbus::Reply;
-    use koke_dbus::mutter::{CastId, CastRequest, CastSource, CursorMode};
+    use koke_dbus::mutter::{CastId, CastRequest, CursorMode};
     use koke_pipewire::{CursorMeta, Memory, VideoFormat, XRGB8888};
     use koke_policy::contract::{DeclareImage, Point as PolicyPoint};
 
     use crate::app::cursor::declared::{CursorDeclaration, CursorForm, CursorId, CursorScope};
     use crate::app::cursor::look::Look;
     use crate::app::policy::images::ImageKey;
+    use crate::app::portal::recorded;
     use crate::config::PolicyCursorCapture;
     use crate::input::InputEvent;
     use crate::testkit::fake_cast_stream::FakeCastStreams;
@@ -1894,12 +1901,11 @@ fn an_image_metadata_cast_tells_the_policys_picture_as_rgba() {
     let streams = FakeCastStreams::default();
     state.serve_casts(Box::new(streams.clone()));
     let (answer, _reply) = Reply::channel();
+    let source = recorded(&state.outputs, "HEADLESS-2");
     state.start_cast(
         CastRequest {
             id: CastId::from_raw(1),
-            source: CastSource::Monitor {
-                connector: "HEADLESS-2".into(),
-            },
+            source,
             cursor: CursorMode::Metadata,
         },
         answer,

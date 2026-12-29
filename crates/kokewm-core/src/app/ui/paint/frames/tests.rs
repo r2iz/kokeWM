@@ -447,8 +447,9 @@ fn ghost_of(
         decodes: Vec::new(),
         glass: Default::default(),
         clip: None,
+        look: None,
     }
-    .with_glasses(glasses.into(), out)
+    .with_glasses(glasses.into(), Vec::new(), out)
 }
 
 /// The glasses of `pieces` (a scene's `Vec<UiPiece<T>>`), front to back.
@@ -481,7 +482,7 @@ fn glasses_in(
 #[test]
 fn a_ghosts_glass_is_made_under_its_map_and_admitted_after_the_windows() {
     use crate::elements::ui::UiPiece;
-    use crate::elements::ui::aero::{AeroFrame, GlassRights};
+    use crate::elements::ui::aero::{AeroFrame, GlassDrawn, GlassRights};
 
     let size = (64, 48);
     let mut fixture = Fixture::new().expect("a fixture");
@@ -544,11 +545,13 @@ fn a_ghosts_glass_is_made_under_its_map_and_admitted_after_the_windows() {
     let [glass] = &ghosts[..] else {
         panic!("the ghost's glass: {ghosts:?}");
     };
-    let map = scene.ghosts[0].glass.map.expect("the ghost's map");
+    let map = *(scene.ghosts[0].glass.drawn.as_ref())
+        .and_then(GlassDrawn::mapped)
+        .expect("the ghost's map");
     assert_eq!(map.alpha, 0.8, "at the ghost's alpha");
     assert_eq!(
-        glass.made_under(),
-        Some(&map.map),
+        glass.drawn(),
+        &GlassDrawn::Mapped(map),
         "made under the ghost's map"
     );
     assert_eq!(lying.rights(), GlassRights::Blurs);

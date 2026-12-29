@@ -195,7 +195,7 @@ fn a_mesh_glass_draws_within_its_mesh() {
             };
             s.mesh(source, &effect, dst, &[damage], TextureFilters::default())
                 .into_iter()
-                .filter_map(|op| mesh_glass_draw(&key, op))
+                .filter_map(|op| masked_glass_draw(&key, op))
                 .collect()
         };
         assert!(
@@ -286,6 +286,7 @@ fn an_image_fill_is_mapped_and_sampled_as_a_plane() {
                 copy,
                 anchor: koke_render::ops::ImageAnchor::Shape,
                 tile: true,
+                over_black: false,
                 tint: [0.25; 4],
             },
             &area(10.0, 10.0, 50.0, 30.0),

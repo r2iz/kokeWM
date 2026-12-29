@@ -38,6 +38,11 @@ impl XdgShellHandler for State {
         {
             self.refresh_window_icon(id, &surface);
         }
+        self.capture_names_changed();
+    }
+
+    fn title_changed(&mut self, _surface: ToplevelSurface) {
+        self.capture_names_changed();
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
@@ -75,9 +80,7 @@ impl XdgShellHandler for State {
     /// toplevel's next commit), and the outputs draw a dialog right in front of its new
     /// parent (`wm::Stack`).
     fn parent_changed(&mut self, surface: ToplevelSurface) {
-        if let Some(id) = self.window_of(surface.wl_surface())
-            && self.windows.set_facts(id, self.client_facts(&surface)) == Ok(true)
-        {
+        if self.toplevel_says_now(&surface) {
             self.redraw_scene();
         }
     }
@@ -132,9 +135,23 @@ impl XdgShellHandler for State {
 impl XdgDialogHandler for State {
     /// `set_modal` and its end count at once: the next click of the parent goes by them.
     fn dialog_hint_changed(&mut self, toplevel: ToplevelSurface) {
-        if let Some(id) = self.window_of(toplevel.wl_surface()) {
-            let _known = self.windows.set_facts(id, self.client_facts(&toplevel));
+        let _changed = self.toplevel_says_now(&toplevel);
+    }
+}
+
+impl State {
+    /// The window manager knows all that `toplevel`'s client says about it, before it commits
+    /// that, and so does its decoration: the policy may read any of it in the world. Whether
+    /// that changed.
+    fn toplevel_says_now(&mut self, toplevel: &ToplevelSurface) -> bool {
+        let Some(id) = self.window_of(toplevel.wl_surface()) else {
+            return false;
+        };
+        let changed = self.windows.set_facts(id, self.client_facts(toplevel)) == Ok(true);
+        if changed {
+            self.decoration_follows_names(id);
         }
+        changed
     }
 }
 

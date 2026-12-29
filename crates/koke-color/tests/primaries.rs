@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use koke_color::{ColorError, Mat3, Primaries, rgb_to_rgb};
+use koke_color::{ColorError, Mat3, PCS_WHITE, Primaries, rgb_to_pcs, rgb_to_rgb};
 
 /// ITU-R BT.2087-0 (linear BT.709 → BT.2020), printed to 4 decimals.
 const BT2087: [[f64; 3]; 3] = [
@@ -270,4 +270,28 @@ fn validated_primaries_need_the_white_strictly_inside() {
         );
     }
     assert!(Primaries::validated(r, g, b, [0.4, 0.4]).is_ok());
+}
+
+/// sRGB's colorants in the connection space, as the ICC's own sRGB profiles have them
+/// (s15Fixed16: 0.4361, 0.2225, 0.0139; ...).
+#[test]
+fn bt709_in_a_profiles_connection_space_is_srgbs_colorants() {
+    let m = rgb_to_pcs(&Primaries::BT709).unwrap().0;
+    let known = [
+        [0.4361, 0.3851, 0.1431],
+        [0.2225, 0.7169, 0.0606],
+        [0.0139, 0.0971, 0.7141],
+    ];
+    for (row, known) in m.iter().zip(known) {
+        for (v, known) in row.iter().zip(known) {
+            assert!((v - known).abs() < 3e-4, "{m:?}");
+        }
+    }
+    let white = Mat3(m).apply([1.0; 3]);
+    assert!(
+        white
+            .iter()
+            .zip(PCS_WHITE)
+            .all(|(a, b)| (a - b).abs() < 1e-12)
+    );
 }

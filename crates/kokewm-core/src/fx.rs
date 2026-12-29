@@ -18,8 +18,10 @@
 //!
 //! Frames: an output whose last frame drew a window in motion needs another
 //! ([`Fx::needs_frame`]); the frame that draws every window at its end is the last one
-//! (ADR-027 decision 7). So does an output that still shows a ghost that ended
-//! (`fx::ghost`): the frame that erases it is its last.
+//! (ADR-027 decision 7). So does an output that awaits a window in motion which may come to it
+//! ([`Fx::awaits`]), one whose last frame was for a target before a change took effect, which
+//! that frame draws nothing of, and one that still shows a ghost that ended (`fx::ghost`): the
+//! frame that erases it is its last.
 //!
 //! Images: a window that closes is drawn on as a ghost of its last contents (`fx::ghost`),
 //! so is an overlay panel that unmaps, and a window grid puts elsewhere cross-fades from its
@@ -41,6 +43,7 @@ pub(crate) mod declared;
 mod ghost;
 mod look;
 mod meshes;
+mod reach;
 #[cfg(test)]
 pub(crate) use meshes::programs as sim_programs;
 mod slide;
@@ -63,10 +66,11 @@ use koke_ui::animate::Precision;
 pub(crate) use crate::wm::turn::Tilt;
 use crate::wm::turn::WindowTurn;
 pub(crate) use crossfade::CrossfadeId;
-pub(crate) use ghost::{GhostId, GhostPlace};
+pub(crate) use ghost::{GhostId, GhostLook, GhostPlace, ImageAtRest};
 pub(crate) use look::{ShaderDrawn, ShaderLook, ShaderSecond, Squeeze, VisualState};
 pub(crate) use meshes::DeclaredSim;
 pub(crate) use meshes::SimulationChoice;
+pub(crate) use reach::{before_placement, part_of};
 pub(crate) use slide::{GroupSwitch, slide_step};
 pub(crate) use transition::{DeclaredChoice, EffectKind, EffectParams, Said, TransitionSpec};
 pub(crate) use transition::{TransitionChoice, TransitionDefaults, Trigger};
@@ -88,7 +92,7 @@ pub(crate) trait CpuMeter: std::fmt::Debug {
 /// No meter: every evaluation takes no time (fx's own tests and a kokeWM before the app
 /// gives its clock).
 #[derive(Debug)]
-struct NoCpu;
+pub(crate) struct NoCpu;
 
 impl CpuMeter for NoCpu {
     fn taken(&self) -> Duration {
@@ -122,8 +126,9 @@ pub(crate) struct Fx<G = ()> {
     /// The outputs' levels other than their rests (their screen zooms and lenses).
     levels: BTreeMap<(OutputId, OutputLevel), Level>,
     /// The outputs whose latest frame drew something in motion (a window, a ghost, a surface
-    /// in its fade, the start's cover, an output level on its way), or awaited a window in
-    /// motion that rests on it ([`Fx::awaits`]).
+    /// in its fade, the start's cover, an output level on its way), awaited a window in
+    /// motion that rests on it ([`Fx::awaits`]), or came before a change
+    /// ([`Fx::comes_before_a_change`]).
     moving: BTreeSet<OutputId>,
     /// Closed windows drawn on, the oldest first.
     ghosts: Vec<Ghost<G>>,
@@ -363,6 +368,12 @@ impl Transition {
             .partition_point(|step| step.effective_at <= target)
             .max(1);
         &mut self.steps[seen - 1]
+    }
+
+    /// Whether a frame for `target` sees the window as it was before its latest change.
+    fn changes_after(&self, target: MonoTime) -> bool {
+        let (_, replaced) = self.at(target);
+        replaced
     }
 
     /// What a frame sees at `target`: the look and whether the window is in motion there,
@@ -1291,9 +1302,9 @@ impl<G> Fx<G> {
 
     /// Where window `id`, whose frame rests at `rest`, is drawn at `target`, for an output to
     /// pick the windows it draws: the bounds of `parts` (where its frame, shadow and surfaces
-    /// are at rest) and of its wobbly mesh, under its [`VisualState::projection`] (turned,
-    /// scaled, on a crossfade's way: J-1222), but not slid with its group: a slide is its
-    /// output's view of the group, drawn on that output alone.
+    /// are at rest) under its [`VisualState::projection`] (turned, scaled, on a crossfade's way:
+    /// J-1222), and on the mesh that bends it ([`VisualState::on_the_mesh`]), but not slid with
+    /// its group: a slide is its output's view of the group, drawn on that output alone.
     pub(crate) fn drawn_bounds(
         &self,
         id: WindowId,
@@ -1303,12 +1314,11 @@ impl<G> Fx<G> {
     ) -> Vec<Rect<f64, GlobalLogical>> {
         let (visual, _) = self.look_with(id, rest, target, false);
         let placement = visual.projection();
-        let mesh = visual.mesh.as_ref().map(WobblyMesh::bounds);
+        let on_the_plane = |part| Some(placement.project(part).ok()?.bounds());
         parts
             .iter()
-            .copied()
-            .chain(mesh)
-            .filter_map(|part| placement.project(part).ok().map(|quad| quad.bounds()))
+            .flat_map(|&part| [on_the_plane(part), visual.on_the_mesh(part)])
+            .flatten()
             .collect()
     }
 
@@ -1342,6 +1352,19 @@ impl<G> Fx<G> {
                 None => Startup::Done,
             };
         }
+        if self.comes_before_a_change(output, target) {
+            self.moving.insert(output);
+        }
+    }
+
+    /// Whether `output`'s frame for `target` sees a window, or the output's slide, as it was
+    /// before a change that takes effect later: at the target of another output's frame, which
+    /// had the simulation past this one's. The output may draw nothing in motion there, and yet
+    /// have the change to draw. Which of the outputs do is not asked: the frames up to the
+    /// change are few.
+    fn comes_before_a_change(&self, output: OutputId, target: MonoTime) -> bool {
+        let mut windows = self.transitions.values().chain(self.placed.values());
+        windows.any(|t| t.changes_after(target)) || self.slides.changes_after(output, target)
     }
 
     /// How window `id`, whose frame rests at `rest`, looks on `output`'s frame for
@@ -1362,12 +1385,25 @@ impl<G> Fx<G> {
         visual
     }
 
-    /// Window `id`, whose frame rests at `rest` on `output`, is not drawn on `output`'s frame
-    /// for `target` (after [`Fx::begin_frame`]): if its look at `target` is in motion (a
-    /// crossfade bringing it in from another output), the output needs another frame, as it
-    /// would drawing it, while that look moves (a finite motion: until the window comes in;
-    /// judgment-log 146.7). Its look is the one the picking judged for the same frame: a
-    /// declared run is not evaluated again.
+    /// Whether the change of window `id` that a frame for `target` sees may draw it off where it
+    /// rests, as is told ahead: squeezed into its target or out of it, or by a policy's own
+    /// effect that gives where it is drawn ([`Run::stays`]). Where it goes is not told.
+    pub(crate) fn leaves_its_rest(&self, id: WindowId, target: MonoTime) -> bool {
+        self.transitions
+            .get(&id)
+            .is_some_and(|t| match &t.at(target).0.motion {
+                Motion::Animated { into, .. } => into.is_some(),
+                Motion::Declared(run) => !run.stays(),
+                Motion::AtOnce => false,
+            })
+    }
+
+    /// Window `id`, whose frame rests at `rest`, is not drawn on `output`'s frame for `target`
+    /// (after [`Fx::begin_frame`]), and may come there: it rests on the output (a crossfade
+    /// brings it in from another: judgment-log 146.7), or its change may take it anywhere
+    /// ([`Self::leaves_its_rest`]). If its look at `target` is in motion, the output needs
+    /// another frame, as it would drawing it. Its look is the one the picking judged for the
+    /// same frame: a declared run is not evaluated again.
     pub(crate) fn awaits(
         &mut self,
         output: OutputId,
@@ -1597,15 +1633,7 @@ impl<G> Fx<G> {
         let in_place = self.in_place_alpha(id);
         visual.alpha *= self.opacity(id) * in_place;
         visual.in_place = in_place;
-        visual.rotation = turned(visual.rotation, self.rotation(id));
-        visual.tilt = self.tilt(id);
-        // The mesh renderer is affine. Keep the tilted plane intact as it minimizes.
-        if !visual.tilt.is_flat()
-            && let Some(squeeze) = visual.squeeze.take()
-        {
-            visual.drawn = crossfade::between(visual.drawn, squeeze.into, squeeze.t);
-        }
-        (visual, moving)
+        (visual.turned_by(self.window_turn(id)), moving)
     }
 
     /// Where the default package's crossfade or slide (`place`) of window `id`, resting at
@@ -1681,7 +1709,8 @@ impl<G> Fx<G> {
 
     /// Whether `output` needs another frame: its latest frame drew something in motion (a
     /// window, a ghost, a surface in its fade, the start's cover, an output level on its way),
-    /// or awaited a window in motion that rests on it, or it still shows a ghost that ended.
+    /// awaited a window in motion that may come to it ([`Fx::awaits`]) or came before a change
+    /// took effect, or it still shows a ghost that ended.
     pub(crate) fn needs_frame(&self, output: OutputId) -> bool {
         self.moving.contains(&output) || self.leftovers.contains_key(&output)
     }
@@ -1866,6 +1895,7 @@ impl<G> Fx<G> {
                 Interrupted::Nothing => None,
             },
         };
+        let squeezed_into = going_on.as_ref().and_then(|going_on| going_on.into);
         let cpu = Rc::clone(&self.cpu);
         let spent_from = cpu.taken();
         let started = Run::start(
@@ -1873,6 +1903,7 @@ impl<G> Fx<G> {
             &context,
             &self.config,
             taken,
+            squeezed_into,
             now,
             self.solver.get_mut(),
         );
@@ -2103,21 +2134,6 @@ fn timing_of(spec: &TransitionSpec) -> Timing {
             _ => None,
         },
     }
-}
-
-/// A declared effect's rotation `effect` added to a window's own `own`, kept in (−π, π] (the
-/// own one alone as it is).
-fn turned(effect: f64, own: f64) -> f64 {
-    if effect == 0.0 {
-        return own;
-    }
-    let sum = effect + own;
-    let (pi, tau) = (std::f64::consts::PI, std::f64::consts::TAU);
-    if sum > -pi && sum <= pi {
-        return sum;
-    }
-    let kept = sum - (sum / tau).round() * tau;
-    if kept <= -pi { kept + tau } else { kept }
 }
 
 /// The mesh `wobbly` draws its window on at `target`, the window's frame resting at `rest`:

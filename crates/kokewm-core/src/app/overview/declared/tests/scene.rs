@@ -209,14 +209,14 @@ fn the_tint_and_the_clip_are_the_nodes() {
             brightness: 1.0,
             alpha: 1.0
         }));
-    let group_node = frame.nodes[0];
+    let group_node = &frame.nodes[0];
     assert_eq!(group_node.clip, rect(0.0, 0.0, 1000.0, 500.0));
     let corners = group_node.quad.corners();
     assert!(close(corners[2].x(), 500.0) && close(corners[2].y(), 250.0));
     // Its map takes its clip (the output) to where its unit square's homography puts it.
     let far = group_node.map.map(p(1000.0, 500.0)).expect("it maps");
     assert!(close(far.x(), 500.0) && close(far.y(), 250.0), "{far:?}");
-    let window_node = frame.nodes[3];
+    let window_node = &frame.nodes[3];
     assert_eq!(window_node.clip, rect(100.0, 100.0, 100.0, 100.0));
     // Item 1's window node: half size, moved 500 right: it shows (100..200)² at (550..600, 50..100).
     let hit = frame

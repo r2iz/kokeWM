@@ -14,6 +14,7 @@ use crate::app::clock::pinned::Pin;
 use crate::app::overview::{End, Mode};
 use crate::app::policy::bridge::Effect;
 use crate::app::screenshot::{Due, ShotLook};
+use crate::config::ModContext;
 use crate::elements::layer::layer_geometry;
 use crate::output::capture::{CaptureEncode, HostImage};
 use crate::testkit::client::{
@@ -706,4 +707,29 @@ fn the_desktop_is_taken_only_at_rest() {
     });
     assert!(taken);
     assert!(rig.answer(viewer).is_ok());
+}
+
+/// ADR-045 decision 4: a window hidden from every capture is not observed; one hidden from the
+/// shares alone is.
+#[test]
+fn a_window_hidden_from_every_capture_is_not_observed() {
+    for (from, refused) in [("shares", false), ("captures", true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let rules = format!("[[capture.hide]]\ntitle = \"Vault\"\nfrom = \"{from}\"\n");
+        std::fs::write(dir.path().join("config.toml"), rules).unwrap();
+        let mut rig = Rig::new(ONE);
+        let (mut client, toplevel, id) = rig.window((100.0, 100.0));
+        let viewer = rig.view(1, Scope::Window(id));
+        rig.state()
+            .start_config(Some(dir.path().to_owned()), ModContext::Tty);
+        client.set_title(toplevel, "Vault").unwrap();
+        client.commit(toplevel).unwrap();
+        rig.fixture.roundtrip(&mut client).unwrap();
+        let observed = rig.observe(viewer);
+        if refused {
+            assert_eq!(observed, Err(ObserveError::ProtectedContent));
+        } else {
+            assert!(observed.is_ok(), "{observed:?}");
+        }
+    }
 }

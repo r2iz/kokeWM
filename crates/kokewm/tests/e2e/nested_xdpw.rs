@@ -284,6 +284,7 @@ fn read(remote: PipeWireRemote, config: PathBuf, node: u32) -> Vec<ReadFrame> {
     let accepts = StreamOffer {
         width: 1280,
         height: 720,
+        sizes: None,
         max_fps: 60,
         formats: [XRGB8888, ARGB8888]
             .map(|fourcc| FormatOffer {

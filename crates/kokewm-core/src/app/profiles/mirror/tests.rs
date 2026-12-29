@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use super::{
     Candidate, MirrorFallback, MirrorProblem, MirrorWish, Mirroring, check, mirrors_itself, problem,
 };
+use crate::app::corrections::CorrectionFiles;
 use crate::app::profiles::{HeadMatch, OutputSettings, Profile};
 use crate::output::configure::{HeadId, HeadIdentity, Shows};
 
@@ -198,6 +199,7 @@ fn profile(matcher: HeadMatch, wish: Option<MirrorWish>) -> Profile {
     Profile {
         matcher,
         settings: OutputSettings::default(),
+        correction: CorrectionFiles::default(),
         mirror: Mirroring {
             wish,
             fallback: None,

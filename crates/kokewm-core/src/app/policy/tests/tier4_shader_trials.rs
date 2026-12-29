@@ -24,16 +24,15 @@ use crate::testkit::fixture::Fixture;
 
 const BUILD: &str = "a1b2c3d4e5f6-000000000000-111111111111";
 
-/// The session's trial markers in `state`, as `session_trials` opens them.
+/// The session's trial markers in `state`, as `session_trials` opens them: the first
+/// session's there, or the next one's after it ended.
 fn start_trials(hosted: &mut Hosted, state: &Path) {
-    hosted
-        .fixture
-        .state_mut()
-        .start_effects(Trials::open(TrialPlace {
-            state: Some(state),
-            bypass: false,
-            build: BuildId::of(BUILD, || Err(std::io::ErrorKind::NotFound.into())),
-        }));
+    let trials = Trials::reopen(|| TrialPlace {
+        state: Some(state),
+        bypass: false,
+        build: BuildId::of(BUILD, || Err(std::io::ErrorKind::NotFound.into())),
+    });
+    hosted.fixture.state_mut().start_effects(trials);
 }
 
 fn hex(key: &[u8]) -> String {

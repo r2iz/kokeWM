@@ -42,4 +42,7 @@ pub enum ColorError {
     /// (the tone-mapped capture).
     #[error("the encode is not one to one")]
     NotOneToOne,
+    /// A 3D LUT may not have that many nodes an axis ([`Lut3::SIZES`](crate::Lut3::SIZES)).
+    #[error("a 3D LUT has 2 to 65 nodes an axis, not {0}")]
+    LutSize(usize),
 }

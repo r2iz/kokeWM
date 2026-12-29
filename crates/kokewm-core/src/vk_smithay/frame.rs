@@ -13,6 +13,8 @@ use koke_gpu::{DeviceId, SyncFile};
 use koke_render::ops::{BlendMode, DrawOp, TextureColor};
 use koke_render::{BackdropKey, FrameRecorder};
 use koke_resource::census::Census;
+use smithay::backend::allocator::Modifier;
+use smithay::backend::renderer::element::memory::MemoryBuffer;
 use smithay::backend::renderer::sync::SyncPoint;
 use smithay::backend::renderer::{Color32F, ContextId, Frame};
 use smithay::utils::{Buffer, Physical, Point, Rectangle, Size, Transform};
@@ -20,7 +22,10 @@ use smithay::utils::{Buffer, Physical, Point, Rectangle, Size, Transform};
 use super::coverage::SceneFrame;
 use super::error::VkSmithayError;
 use super::fence::{VkFence, fence_to_wait};
-use super::frame_ops::{self, FrameCall, FrameSpace, PlaneSource, TextureFilters, backdrop_effect};
+use super::formats::{mem_row_bytes, shm_format};
+use super::frame_ops::{
+    self, FrameCall, FrameSpace, PlaneSource, TextureFilters, TextureInfo, backdrop_effect,
+};
 use super::renderer::capture::{self, CaptureImages, Riding};
 use super::texture::{VkFramebuffer, VkTexture};
 use super::texture_table::TextureTable;
@@ -30,7 +35,10 @@ use crate::elements::effect::{
     BackdropEffect, EffectOps, FillPaint, GlassBlur, MeshEffect, PlaneEffect, PlaneTexture,
     RoundedArea, SdfShape, ShapePlace, UserSecond, UserShade, UserSurface,
 };
+use crate::elements::fold::Piece;
 use crate::elements::scanout::ScanoutOps;
+use crate::elements::sky::SkyLook;
+use crate::geom_bridge::buffer_size_from_smithay;
 use crate::output::PresentError;
 
 /// A frame being recorded on one output.
@@ -69,6 +77,8 @@ pub(crate) struct VkFrame<'frame, 'buffer> {
     warped: bool,
     /// How the draws mix with the scene, between `EffectOps::begin_blend` and `end_blend`.
     blend: Option<BlendMode>,
+    /// What the draws are cut in, between `EffectOps::begin_pieces` and `end_pieces`.
+    pieces: Option<Vec<koke_render::ops::Piece>>,
 }
 
 impl<'frame, 'buffer> VkFrame<'frame, 'buffer> {
@@ -111,6 +121,7 @@ impl<'frame, 'buffer> VkFrame<'frame, 'buffer> {
             filters,
             encode,
             blend: None,
+            pieces: None,
         }
     }
 
@@ -135,6 +146,46 @@ impl<'frame, 'buffer> VkFrame<'frame, 'buffer> {
     ) -> Result<PlaneSource<koke_render::Texture>, VkSmithayError> {
         let tex = self.textures.resolve(texture.texture)?.clone();
         Ok(PlaneSource::of(texture, tex, texture.texture.info()))
+    }
+
+    /// The built-in draw of `source` on `surface`, which a user's shader draws as.
+    fn user_surface(
+        &self,
+        source: PlaneSource<koke_render::Texture>,
+        surface: &UserSurface,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+    ) -> Option<DrawOp<koke_render::Texture>> {
+        let (space, filters) = (self.space, self.filters);
+        match surface {
+            UserSurface::Plane(effect) => space.plane_op(source, effect, dst, damage, filters),
+            UserSurface::Mesh(effect) => space.mesh_op(source, effect, dst, damage, filters),
+        }
+    }
+
+    /// Records the glass of `backdrop` that `drawn`, the draw of its mask, covers
+    /// ([`aero::masked_glass_draw`]). As `draw_glass`: a blur of an unsubmitted frame or of
+    /// another scene draws nothing (warned once), and the blur is counted drawn once something
+    /// of it is.
+    fn record_masked_glass(
+        &mut self,
+        backdrop: &VkBackdrop,
+        drawn: Option<DrawOp<koke_render::Texture>>,
+    ) {
+        if self.recorder.backdrop_area(&backdrop.0).is_none() {
+            static WARNED: Once = Once::new();
+            WARNED.call_once(|| {
+                tracing::warn!(
+                    "a window's masked glass of an unsubmitted frame or of another scene draws \
+                     nothing (warned once)"
+                );
+            });
+            return;
+        }
+        if let Some(op) = drawn.and_then(|op| aero::masked_glass_draw(&backdrop.0, op)) {
+            self.recorder.glass_drawn(&backdrop.0);
+            self.record(op);
+        }
     }
 
     /// `Frame::render_texture_from_to` with its samples read in `color`
@@ -179,10 +230,10 @@ impl<'frame, 'buffer> VkFrame<'frame, 'buffer> {
         Ok(())
     }
 
-    /// Records `op` (mixed by the blend set, if any) in the cursor's draws while they are
-    /// recorded, otherwise in both the GPU frame and the scene's repair.
+    /// Records `op` (in the pieces set, mixed by the blend set, if any) in the cursor's draws
+    /// while they are recorded, otherwise in both the GPU frame and the scene's repair.
     fn record(&mut self, op: DrawOp<koke_render::Texture>) {
-        let op = aero::blended(self.blend, op);
+        let op = aero::blended(self.blend, aero::in_pieces(self.pieces.as_deref(), op));
         match &mut self.cursor {
             Some(cursor) => cursor.ops.push(op),
             None => {
@@ -456,12 +507,7 @@ impl EffectOps for &mut VkFrame<'_, '_> {
                 koke_render::ops::UserSecond::Backdrop(backdrop.0.clone())
             }
         };
-        let (space, filters) = (self.space, self.filters);
-        let op = match surface {
-            UserSurface::Plane(effect) => space.plane_op(source, effect, dst, damage, filters),
-            UserSurface::Mesh(effect) => space.mesh_op(source, effect, dst, damage, filters),
-        };
-        if let Some(op) = op {
+        if let Some(op) = self.user_surface(source, surface, dst, damage) {
             self.record(frame_ops::user_draw(op, second, shade));
         }
         Ok(())
@@ -592,9 +638,6 @@ impl EffectOps for &mut VkFrame<'_, '_> {
         Ok(())
     }
 
-    /// As `draw_glass`: a blur of an unsubmitted frame or of another scene draws nothing
-    /// (warned once); a mask of another renderer is `StaleTexture` and draws nothing. The blur
-    /// is counted drawn once the mesh draws something of it.
     fn draw_mesh_glass(
         &mut self,
         backdrop: &VkBackdrop,
@@ -603,22 +646,26 @@ impl EffectOps for &mut VkFrame<'_, '_> {
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
     ) -> Result<(), VkSmithayError> {
-        if self.recorder.backdrop_area(&backdrop.0).is_none() {
-            static WARNED: Once = Once::new();
-            WARNED.call_once(|| {
-                tracing::warn!(
-                    "a bent window's glass of an unsubmitted frame or of another scene draws \
-                     nothing (warned once)"
-                );
-            });
-            return Ok(());
-        }
         let source = self.plane_source(mask)?;
         let mesh = (self.space).mesh_op(source, effect, dst, damage, self.filters);
-        if let Some(op) = mesh.and_then(|op| aero::mesh_glass_draw(&backdrop.0, op)) {
-            self.recorder.glass_drawn(&backdrop.0);
-            self.record(op);
-        }
+        self.record_masked_glass(backdrop, mesh);
+        Ok(())
+    }
+
+    fn draw_shaded_glass(
+        &mut self,
+        backdrop: &VkBackdrop,
+        mask: PlaneTexture<'_, VkTexture>,
+        surface: &UserSurface,
+        shade: &UserShade,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+    ) -> Result<(), VkSmithayError> {
+        let source = self.plane_source(mask)?;
+        let clear = koke_render::ops::UserSecond::Clear;
+        let drawn = (self.user_surface(source, surface, dst, damage))
+            .map(|op| frame_ops::user_draw(op, clear, shade));
+        self.record_masked_glass(backdrop, drawn);
         Ok(())
     }
 
@@ -636,6 +683,21 @@ impl EffectOps for &mut VkFrame<'_, '_> {
             Ok::<_, VkSmithayError>((textures.resolve(t)?.clone(), t.info()))
         })?;
         if let Some(op) = aero::fill(&self.space, paint, area, place, dst, damage, self.filters) {
+            self.record(op);
+        }
+        Ok(())
+    }
+
+    /// A texture of another renderer is `StaleTexture` and draws nothing.
+    fn draw_sky(
+        &mut self,
+        texture: &VkTexture,
+        look: &SkyLook,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+    ) -> Result<(), VkSmithayError> {
+        let tex = self.textures.resolve(texture)?.clone();
+        if let Some(op) = self.space.sky(tex, look, dst, damage) {
             self.record(op);
         }
         Ok(())
@@ -664,6 +726,14 @@ impl EffectOps for &mut VkFrame<'_, '_> {
 
     fn end_blend(&mut self) {
         self.blend = None;
+    }
+
+    fn begin_pieces(&mut self, pieces: &[Piece]) {
+        self.pieces = Some(self.space.pieces(pieces).unwrap_or_default());
+    }
+
+    fn end_pieces(&mut self) {
+        self.pieces = None;
     }
 }
 
@@ -724,6 +794,37 @@ impl CursorOps for &mut VkFrame<'_, '_> {
         {
             self.recorder.draw_cursor(cursor.region, cursor.ops);
         }
+        Ok(())
+    }
+
+    fn draw_pixels(
+        &mut self,
+        pixels: &MemoryBuffer,
+        at: Point<i32, Physical>,
+    ) -> Result<(), VkSmithayError> {
+        let (format, size) = (pixels.format(), pixels.size());
+        let layout = shm_format(format).ok_or(VkSmithayError::UnsupportedFormat {
+            fourcc: format,
+            modifier: Modifier::Linear,
+        })?;
+        let tex = self.recorder.compositor_texture(
+            layout,
+            buffer_size_from_smithay(size).map_err(|_| VkSmithayError::InvalidSize)?,
+            mem_row_bytes(size.w)?,
+            pixels,
+        )?;
+        let dst = Rectangle::new(at, (size.w, size.h).into());
+        self.draw(FrameCall::Texture {
+            tex,
+            info: TextureInfo::new(size, Some(format), false),
+            src: Rectangle::from_size(size.to_f64()),
+            dst,
+            damage: &[Rectangle::from_size(dst.size)],
+            opaque: &[],
+            src_transform: Transform::Normal,
+            alpha: 1.0,
+            color: TextureColor::BLEND_SPACE,
+        });
         Ok(())
     }
 }

@@ -34,6 +34,16 @@ fn no_momentum_from_jitter_or_identical_timestamps() {
     assert_eq!(motion.target(350_000, false, false), None);
 }
 
+/// Under a tenth of the way is no swipe, however fast.
+#[test]
+fn a_tenth_of_the_way_is_the_least_that_counts() {
+    for (way, target) in [(0.09, None), (0.11, Some(1))] {
+        let mut motion = Travel::new(0, 300);
+        motion.update(way, 20_000);
+        assert_eq!(motion.target(20_000, false, false), target, "{way}");
+    }
+}
+
 #[test]
 fn returning_from_overshoot_immediately_moves_the_visible_page() {
     let mut travel = Travel::new(0, 0);

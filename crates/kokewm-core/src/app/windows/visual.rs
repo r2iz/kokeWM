@@ -252,9 +252,11 @@ impl State {
     }
 
     /// Window `id` unmapped or went: fx draws nothing of it any more, and its next map opens
-    /// from a launch origin of its own.
+    /// from a launch origin of its own, straight, whatever still drags it.
     pub(super) fn forget_visual(&mut self, id: WindowId) {
+        self.end_turn_of(id);
         self.fx.forget(id);
+        self.straighten_unmapped_resize(id);
         self.launch_unmapped(id);
     }
 
@@ -268,7 +270,7 @@ impl State {
     /// frame: a window or a ghost (fx), the overview or the cube, a decoration (moving now: a
     /// backend watches what starts), a live cursor, a stale glass past the blur area that
     /// waits to blur again (judgment-log 134), a button of the agent controls, a flash of the
-    /// bell.
+    /// bell, an overlay of the policy's.
     pub(crate) fn output_animating(&self, id: OutputId) -> bool {
         self.output_animating_at(id, self.clock.now())
     }
@@ -278,12 +280,14 @@ impl State {
         self.fx.needs_frame(id)
             || self.overview_needs_frame(id)
             || self.cube_needs_frame(id)
+            || self.sky_needs_frame(id)
             || self.declared_draw_needs_frame(id)
             || self.decorations_animating_at(id, target)
             || self.cursor_animating(id)
             || self.kept_glasses_need_frame(id)
             || self.agent_ui_moves(id, target)
             || self.bell_needs_frame(id, target)
+            || self.overlays_move(id, target)
     }
 
     /// Output `id`'s frame for `target` begins (its scene is made): when it is told drawn
@@ -334,16 +338,21 @@ impl State {
         }
     }
 
-    /// The windows drawn in `area` (an output's logical area) for the frame of `target`,
-    /// front to back: the shown windows and those fx draws on their way out, where fx draws
-    /// them; each with its frame at rest and whether it is shown. fx has begun the frame.
+    /// The windows drawn on `output` for the frame of `target`, front to back: the shown
+    /// windows of its desk and those fx draws on their way out, where fx draws them; each with its frame at rest and whether it is shown. fx has begun the frame.
     pub(in crate::app) fn windows_drawn_on(
         &self,
-        area: &Rect<f64, GlobalLogical>,
+        output: OutputId,
         target: MonoTime,
     ) -> Vec<(WindowId, Rect<f64, GlobalLogical>, bool)> {
+        let desk = self.outputs.desk_of(output);
+        let Some(area) = self.output_frame(output) else {
+            return Vec::new();
+        };
+        let area = area.logical_rect().to_f64();
         self.windows
             .stacked()
+            .filter(|&(id, ..)| self.windows.desk(id) == desk)
             .filter(|&(id, _, _, shown)| shown || self.fx.vanishing(id, target))
             .filter(|&(id, record, frame, _)| {
                 let parts = self.drawn_at(id, record.window(), frame);
@@ -354,34 +363,38 @@ impl State {
                         .fx
                         .drawn_bounds(id, rest, &parts, target)
                         .iter()
-                        .any(|r| r.intersects(area)),
-                    None => parts.iter().any(|r| r.intersects(area)),
+                        .any(|r| r.intersects(&area)),
+                    None => parts.iter().any(|r| r.intersects(&area)),
                 }
             })
             .filter_map(|(id, _, _, shown)| Some((id, self.windows.rect(id)?, shown)))
             .collect()
     }
 
-    /// Output `output`'s frame (of `area`) for `target` draws `picked`
-    /// ([`Self::windows_drawn_on`]): a shown window that rests on the output (as
-    /// [`Self::outputs_drawing`] has it) but is not picked, and whose look at `target` is in
-    /// motion as the picking judged it (a crossfade bringing it in from another output), makes
-    /// the output ask for its next frame ([`crate::fx::Fx::awaits`]) while that look moves (a
-    /// finite motion: until it comes in and the output draws its motion itself). Without it,
-    /// only the outputs that drew the window in motion asked, and the one it comes to rest on
-    /// was not asked again unless something else asked it (judgment-log 146.7). fx has begun
-    /// the frame.
+    /// Output `output`'s frame for `target` draws `picked`
+    /// ([`Self::windows_drawn_on`]): a window of its desk that is not picked but may come to it, and
+    /// whose look at `target` is in motion as the picking judged it, makes the output ask for its
+    /// next frame ([`crate::fx::Fx::awaits`]) while that look moves (a finite motion: until it
+    /// comes in and the output draws its motion itself, or ends). It is a shown window that rests
+    /// on the output (as [`Self::outputs_drawing`] has it: a crossfade brings it in from another
+    /// output), or one whose change draws it off its rest, shown or hidden by it (into a taskbar
+    /// on this output, or out of it). Without it, only the outputs that drew the window in motion
+    /// asked, and the one it comes to was not asked again unless something else asked it
+    /// (judgment-log 146.7). fx has begun the frame.
     pub(in crate::app) fn await_windows_on(
         &mut self,
         output: OutputId,
-        area: &Rect<f64, GlobalLogical>,
         picked: &BTreeSet<WindowId>,
         target: MonoTime,
     ) {
-        let awaited: Vec<(WindowId, Rect<f64, GlobalLogical>)> = (self.windows.shown())
+        let desk = self.outputs.desk_of(output);
+        let awaited: Vec<(WindowId, Rect<f64, GlobalLogical>)> = (self.windows.stacked())
             .filter(|&(id, ..)| !picked.contains(&id) && !self.fx.rests(id, target))
-            .filter(|&(id, record, frame)| {
-                (self.drawn_at(id, record.window(), frame).iter()).any(|r| r.intersects(area))
+            .filter(|&(id, ..)| self.windows.desk(id) == desk)
+            .filter(|&(id, _, _, shown)| {
+                let comes =
+                    (shown || self.fx.vanishing(id, target)) && self.fx.leaves_its_rest(id, target);
+                comes || (shown && self.outputs_drawing(id).any(|drawing| drawing == output))
             })
             .filter_map(|(id, ..)| Some((id, self.windows.rect(id)?)))
             .collect();
@@ -463,7 +476,17 @@ impl State {
         rest: Rect<f64, GlobalLogical>,
         target: MonoTime,
     ) -> VisualState {
-        let mut visual = self.fx.sample(output, id, rest, target);
+        let visual = self.fx.sample(output, id, rest, target);
+        self.drawn_look(output, visual)
+    }
+
+    /// `visual`, a look fx gives a window or a ghost, as output `output` draws it on this frame:
+    /// a declared effect's shader as the app draws it, the squeeze only while its path may run.
+    pub(in crate::app) fn drawn_look(
+        &mut self,
+        output: OutputId,
+        mut visual: VisualState,
+    ) -> VisualState {
         // A declared effect's shader, as the app draws it on this frame (wave G).
         if let Some(look) = visual.shader.as_mut() {
             look.drawn = self.user_shader_drawn(output, look);

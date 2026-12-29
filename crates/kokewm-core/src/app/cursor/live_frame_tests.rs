@@ -338,7 +338,7 @@ fn a_pressed_style_that_grows_the_root_is_drawn_in_the_rest_box() {
         (pressed.picture.size.w(), pressed.picture.size.h()),
         (16, 16)
     );
-    assert_eq!((pressed.rect.width(), pressed.rect.height()), (16.0, 16.0));
+    assert_eq!((pressed.size.w(), pressed.size.h()), (16.0, 16.0));
     assert_eq!(
         &pressed.picture.pixels[..4],
         [0, 255, 0, 255],
@@ -517,7 +517,7 @@ fn leaving_a_clients_surface_does_not_wait_on_the_pointer() {
     fixture.pointer_at(600.0, 600.0);
     fixture.roundtrip(&mut client).expect("a roundtrip");
     let drawn = frame(&mut fixture, id, later(0)).expect("drawn off the client");
-    assert_eq!(drawn.rect.origin().x(), 600.0);
+    assert_eq!(drawn.picture.loc.x(), 600.0);
 }
 
 /// J-8452: while a client's drag-and-drop goes on (begun on the press, its button still down),
@@ -558,7 +558,7 @@ fn a_drag_keeps_it_pressed_and_its_move_draws_the_icon_and_the_cursor() {
     assert!(scene.drag_icon.is_some(), "the icon");
     let drawn = scene.cursor_decoration.expect("the live cursor");
     assert_eq!(alpha(&drawn), 128, "still pressed");
-    assert_eq!(drawn.rect.origin().x(), 100.0);
+    assert_eq!(drawn.picture.loc.x(), 100.0);
     fixture.button(BTN_LEFT, false);
     fixture.settle(&mut [&mut source]).expect("settled");
 }

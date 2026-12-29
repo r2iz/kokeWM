@@ -36,6 +36,8 @@ mod bounded_loop;
 mod capture;
 #[path = "gpu_tests/color.rs"]
 mod color;
+#[path = "gpu_tests/correction.rs"]
+mod correction;
 #[path = "gpu_tests/cursor.rs"]
 mod cursor;
 #[path = "gpu_tests/cursor_color.rs"]
@@ -56,14 +58,20 @@ mod offscreen;
 mod overflow;
 #[path = "gpu_tests/pass_times.rs"]
 mod pass_times;
+#[path = "gpu_tests/piece.rs"]
+mod piece;
 #[path = "gpu_tests/pipeline_time.rs"]
 mod pipeline_time;
 #[path = "gpu_tests/pq.rs"]
 mod pq;
 #[path = "gpu_tests/scanout.rs"]
 mod scanout;
+#[path = "gpu_tests/shaded_mask.rs"]
+mod shaded_mask;
 #[path = "gpu_tests/single_pass.rs"]
 mod single_pass;
+#[path = "gpu_tests/sky.rs"]
+mod sky;
 #[path = "gpu_tests/snapshot.rs"]
 mod snapshot;
 #[path = "gpu_tests/split.rs"]

@@ -30,7 +30,9 @@
 //!   leaves it. None shows while the session is locked, off the outputs, or while the cursor
 //!   is hidden; one that replaces the plain cursor not while kokeWM shows its own shape (its
 //!   grabs' and its decorations' edges). The plane policy reads both
-//!   ([`facts::scene_cursor_facts`]: `CursorFacts::Decorated`, `FrameFacts::cursor_decoration`).
+//!   ([`facts::scene_cursor_facts`]: `CursorFacts::Policy`, `FrameFacts::cursor_decoration`):
+//!   one that replaces the plain cursor takes the cursor plane as a theme's image does, one
+//!   that decorates it with it, as one picture (`elements::joined`).
 //! - A live cursor of the policy's (version 5, m8-plan 3.2; [`live`]): its tree plays against
 //!   the pointer and the buttons held anywhere as the input comes ([`State::cursor_moved`], the
 //!   pointer's buttons, a cancel by the VT, the pointer leaving the outputs or the lock); it
@@ -52,10 +54,10 @@ pub(super) mod declared;
 #[cfg(all(test, feature = "testkit"))]
 mod decoration_tests;
 mod drawn;
+pub(super) mod encoded;
 pub(super) mod facts;
 #[cfg(all(test, feature = "gpu-tests"))]
 mod gpu_tests;
-pub(super) mod hdr;
 pub(crate) mod live;
 #[cfg(all(test, feature = "testkit"))]
 mod live_frame_tests;
@@ -72,6 +74,8 @@ pub(crate) mod path;
 pub(super) mod pictures;
 #[cfg(all(test, feature = "testkit"))]
 mod plane_tests;
+#[cfg(all(test, feature = "testkit"))]
+mod policy_plane_tests;
 pub(super) mod raster;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
@@ -82,7 +86,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::sync::PoisonError;
 
-use koke_geom::{GlobalLogical, OutputPhysical, Point, Rect, Scale120, Size};
+use koke_geom::{OutputPhysical, Point, Rect, Scale120, Size};
 use koke_policy::contract::WindowRole;
 use koke_resource::census::Census;
 use koke_time::{Clock, MonoTime};
@@ -100,9 +104,10 @@ use self::declared::{
 };
 use self::drawn::DrawnPictures;
 use self::look::Picture;
+use super::State;
 use super::focus::{FocusTarget, Hit};
+use super::pointer_surfaces::TreePlace;
 use super::policy::images::{ImageKey, ImagePins, UnknownImage};
-use super::{State, pointer_surfaces};
 use crate::config::{CursorConfig, PolicyCursorCapture, cursor_theme_name};
 #[cfg(test)]
 use crate::cursor::CursorImages;
@@ -152,6 +157,9 @@ pub(super) struct PointerCursor {
     /// What the client that has the tool of a tablet asked for, shown instead while one has
     /// the tool that leads the pointer.
     tool: Option<CursorImageStatus>,
+    /// The pointer is where a finger is, or left it: nothing shows there, kokeWM's own shape
+    /// neither.
+    touched: bool,
     /// The compositor's own shape, shown instead while set.
     overridden: Option<CursorIcon>,
     settings: CursorSettings,
@@ -185,6 +193,7 @@ impl PointerCursor {
         Self {
             requested: CursorImageStatus::default_named(),
             tool: None,
+            touched: false,
             overridden: None,
             images: theme_images(&settings, census),
             settings,
@@ -205,9 +214,17 @@ impl PointerCursor {
         self.overridden
     }
 
+    /// Whether the pointer is where a finger is, or left it.
+    pub(super) fn is_touched(&self) -> bool {
+        self.touched
+    }
+
     /// What shows: the compositor's shape, else what was asked for (the default shape for a
     /// cursor surface that is gone).
     fn shown(&self) -> CursorImageStatus {
+        if self.touched {
+            return CursorImageStatus::Hidden;
+        }
         match (&self.overridden, self.asked()) {
             (Some(shape), _) => CursorImageStatus::Named(*shape),
             (None, CursorImageStatus::Surface(surface)) if !surface.is_alive() => {
@@ -217,8 +234,12 @@ impl PointerCursor {
         }
     }
 
-    /// What the client under the tool, else the one under the pointer, asked for.
+    /// What the client under the tool, else the one under the pointer, asked for; nothing
+    /// under a finger.
     fn asked(&self) -> &CursorImageStatus {
+        if self.touched {
+            return &CursorImageStatus::Hidden;
+        }
         self.tool.as_ref().unwrap_or(&self.requested)
     }
 }
@@ -279,7 +300,7 @@ impl State {
     /// The cursor to draw on output `id`: none unless the pointer is on an output and the
     /// cursor touches this one, nor while a cursor of the policy's replaces it.
     pub(crate) fn scene_cursor(&mut self, id: OutputId) -> Option<SceneCursor> {
-        if !self.input.pointer_inside() {
+        if !self.input.pointer_inside() || !self.shows_pointer(id) {
             return None;
         }
         if self
@@ -329,13 +350,11 @@ impl State {
                     })
             }
             CursorImageStatus::Surface(surface) => {
-                let bounds = self.cursor_surface_bounds(&surface)?;
-                if !pointer_surfaces::touches(bounds, frame.logical_rect().to_f64()) {
+                let place = self.cursor_surface_place(&surface);
+                let at = place.corner_on(&frame)?;
+                if !place.is_on(&surface, &frame) {
                     return None;
                 }
-                let hotspot = hotspot_of(&surface);
-                let scaled = |v: i32| frame.scale().logical_edge_to_physical(v).ok();
-                let at = corner(Point::new(scaled(hotspot.x)?, scaled(hotspot.y)?))?;
                 Some(SceneCursor::Surface(SceneSurface {
                     surface,
                     loc: frame.physical_to_global(at),
@@ -488,18 +507,32 @@ impl State {
     ) -> Option<SceneCursorDecoration> {
         self.cursor.live_animating.remove(&id);
         self.settle_live_cursors();
+        if !self.shows_pointer(id) {
+            return None;
+        }
         let (cursor, hotspot, form, brightness) = self
             .policy_cursor_shown()
             .map(|c| (c.id, c.hotspot, c.form, c.brightness))?;
         let frame = self.outputs.get(id)?.frame;
-        let output = frame.logical_rect().to_f64();
-        let pointer = self.pointer_location();
-        let corner = Point::new(pointer.x() - hotspot.x, pointer.y() - hotspot.y);
+        // On the output's pixel grid as the plain cursor is ([`Self::scene_cursor`]): the two are
+        // the same pixels apart wherever the pointer is.
+        let tip = frame.snap(self.pointer_location()).ok()?;
+        let px = |logical: f64| frame.scale().logical_to_physical_f64(logical).round() as i32;
+        let corner = Point::new(
+            tip.x().checked_sub(px(hotspot.x))?,
+            tip.y().checked_sub(px(hotspot.y))?,
+        );
+        // By the pixels it covers: the output's logical size may end before its last pixel.
+        let shows = |size| {
+            SceneCursorDecoration::size_on(frame.scale(), size)
+                .and_then(|size| Rect::new(corner, size))
+                .is_ok_and(|drawn| drawn.intersects(&Rect::from_size(frame.physical_size())))
+        };
         let (picture, animating) = match self.cursor.declared.live_size(cursor) {
             Some((w, h)) => {
                 // Off this output it asks for no picture and no frame.
                 let size = Size::new(f64::from(w), f64::from(h)).ok()?;
-                if !Rect::new(corner, size).ok()?.intersects(&output) {
+                if !shows(size) {
                     return None;
                 }
                 let live = self.cursor.declared.live_picture(
@@ -529,21 +562,20 @@ impl State {
         };
         let (w, h) = picture.logical_size();
         let size = Size::new(w, h).ok()?;
-        let rect = Rect::new(corner, size).ok()?;
         let pixels = Size::new(
             i32::try_from(picture.width).ok()?,
             i32::try_from(picture.height).ok()?,
         )
         .ok()?;
-        let drawn = rect.intersects(&output).then(|| SceneCursorDecoration {
-            rect,
+        let drawn = shows(size).then(|| SceneCursorDecoration {
+            size,
             replaces: form == CursorForm::Replace,
             brightness,
             picture: SceneImage {
                 key: POLICY_CURSOR,
                 size: pixels,
                 pixels: picture.pixels,
-                loc: corner,
+                loc: frame.physical_to_global(corner),
             },
         });
         if drawn.is_some() && animating {
@@ -802,21 +834,10 @@ impl State {
         self.cursor.live_animating.retain(|id| drawn.contains(id));
     }
 
-    /// Where the cursor surface `surface` is on the desktop: the bounds of its tree, its
-    /// hotspot on the pointer.
-    pub(super) fn cursor_surface_bounds(
-        &self,
-        surface: &WlSurface,
-    ) -> Option<Rect<f64, GlobalLogical>> {
+    /// Where the cursor surface `surface` is on the desktop: its hotspot on the pointer.
+    pub(super) fn cursor_surface_place(&self, surface: &WlSurface) -> TreePlace {
         let hotspot = hotspot_of(surface);
-        let pointer = self.pointer_location();
-        pointer_surfaces::tree_bounds(
-            surface,
-            Point::new(
-                pointer.x() - f64::from(hotspot.x),
-                pointer.y() - f64::from(hotspot.y),
-            ),
-        )
+        TreePlace::held(self.pointer_location(), (hotspot.x, hotspot.y))
     }
 
     /// Shows `shape` instead of what the client asked for, or stops (`None`): the
@@ -934,11 +955,22 @@ impl State {
     /// the client under the pointer did, or stops (`None`: no client has the tool that leads
     /// the pointer).
     pub(super) fn tool_cursor(&mut self, image: Option<CursorImageStatus>) {
-        if self.cursor.tool == image {
-            return;
+        if self.cursor.tool != image {
+            self.change_cursor(|cursor| cursor.tool = image);
         }
+    }
+
+    /// Hides the cursor, as the pointer is where a finger is (`touched`), or shows it again.
+    pub(super) fn touch_cursor(&mut self, touched: bool) {
+        if self.cursor.touched != touched {
+            self.change_cursor(|cursor| cursor.touched = touched);
+        }
+    }
+
+    /// Changes whose cursor shows: a surface that no longer does leaves the outputs.
+    fn change_cursor(&mut self, change: impl FnOnce(&mut PointerCursor)) {
         let before = self.cursor_surface();
-        self.cursor.tool = image;
+        change(&mut self.cursor);
         if let Some((old, _)) = before
             && self.cursor_surface().is_none_or(|(now, _)| now != old)
         {
@@ -1073,7 +1105,7 @@ fn policy_capture(
     )
     .ok()?;
     let decoration = SceneCursorDecoration {
-        rect: Rect::new(loc, Size::new(w, h).ok()?).ok()?,
+        size: Size::new(w, h).ok()?,
         replaces,
         brightness,
         picture: SceneImage {

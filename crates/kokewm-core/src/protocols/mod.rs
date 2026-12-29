@@ -11,6 +11,7 @@ pub(crate) mod color_management;
 pub(crate) mod color_representation;
 pub(crate) mod drm_lease;
 pub(crate) mod foreign_toplevel;
+pub(crate) mod gamma_control;
 pub(crate) mod idle_notify;
 pub(crate) mod input_method_v2;
 pub(crate) mod no_memory;

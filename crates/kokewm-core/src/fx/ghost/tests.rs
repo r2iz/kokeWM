@@ -16,7 +16,10 @@ use crate::fx::{
     EffectKind, EffectParams, Fx, GhostPlace, InPlace, SurfaceKey, TransitionChoice, TransitionSpec,
 };
 use crate::input::OutputId;
-use crate::wm::WindowId;
+use crate::wm::{Desk, WindowId};
+
+mod squeezed;
+mod turned;
 
 const LEFT: OutputId = OutputId(1);
 const RIGHT: OutputId = OutputId(2);
@@ -91,7 +94,7 @@ fn frame_of(
     target: MonoTime,
 ) -> Vec<(Image, Rect<f64, GlobalLogical>, f64)> {
     fx.begin_frame(output, target);
-    fx.ghosts(output, &output_area(output), target)
+    fx.ghosts(output, Desk::Monitors, &output_area(output), target, true)
         .into_iter()
         .map(|g| (g.image.clone(), g.drawn, g.alpha))
         .collect()
@@ -266,6 +269,34 @@ fn a_ghost_maps_its_area_as_the_window_frame() {
 }
 
 on_both_paths! {
+/// A closed window fades where it was shown alone: over a virtual output's place, or on it, it
+/// is on no output of another desk, and it ends with its own.
+#[test]
+fn a_ghost_shows_on_the_outputs_of_its_window_s_desk_alone() {
+    let mut fx = quiet_desktop();
+    let now = at_ms(10_000);
+    let shared = Desk::Virtual(RIGHT);
+    let image: Image = Rc::new("shared");
+    let ghost = fx
+        .close_on(shared, window(1), frame(), area(), &fade(250), now)
+        .expect("a ghost");
+    fx.give_ghost_image(ghost, Some(image.clone()));
+    let at = after(now, 7);
+    assert!(frame_of(&mut fx, LEFT, at).is_empty(), "not on a monitor");
+    let over = output_area(LEFT);
+    assert!(fx.ghosts(LEFT, Desk::Virtual(LEFT), &over, at, true).is_empty());
+    assert_eq!(fx.ghosts(RIGHT, shared, &over, at, true).len(), 1);
+
+    let monitors: Image = Rc::new("a monitor's");
+    closed(&mut fx, &fade(250), now, &monitors);
+    fx.end_ghosts_of(shared);
+    assert_eq!(Rc::strong_count(&image), 1, "let go at once");
+    let drawn = frame_of(&mut fx, LEFT, at);
+    assert_eq!(drawn.len(), 1, "the monitors' goes on");
+}
+}
+
+on_both_paths! {
 /// m4-plan 3 の 37: the image goes as soon as the ghost ends (the session locked, the
 /// device lost); the outputs that showed it ask for the frame that erases it, and that
 /// frame is their last.
@@ -427,11 +458,11 @@ fn a_surface_fades_out_as_a_ghost_of_its_own_place() {
     let now = at_ms(10_000);
     let image: Image = Rc::new("panel");
     let ghost = fx
-        .fade_out(SurfaceKey(7), area(), &zoom(250), now)
+        .fade_out(SurfaceKey(7), Desk::Monitors, area(), &zoom(250), now)
         .expect("a ghost");
     fx.give_ghost_image(ghost, Some(image.clone()));
     fx.begin_frame(LEFT, after(now, 125));
-    let drawn = fx.ghosts(LEFT, &output_area(LEFT), after(now, 125));
+    let drawn = fx.ghosts(LEFT, Desk::Monitors, &output_area(LEFT), after(now, 125), true);
     assert_eq!(drawn.len(), 1);
     assert_eq!(drawn[0].place, GhostPlace::Surface);
     assert_eq!(
@@ -442,14 +473,14 @@ fn a_surface_fades_out_as_a_ghost_of_its_own_place() {
     assert!((drawn[0].alpha - 0.5).abs() < 0.05, "{}", drawn[0].alpha);
     drop(drawn);
     assert!(
-        fx.fade_out(SurfaceKey(8), area(), &TransitionChoice::AtOnce, now)
+        fx.fade_out(SurfaceKey(8), Desk::Monitors, area(), &TransitionChoice::AtOnce, now)
             .is_none()
     );
 
     let mut fx = quiet_desktop();
     closed(&mut fx, &fade(250), now, &image);
     fx.begin_frame(LEFT, after(now, 7));
-    let drawn = fx.ghosts(LEFT, &output_area(LEFT), after(now, 7));
+    let drawn = fx.ghosts(LEFT, Desk::Monitors, &output_area(LEFT), after(now, 7), true);
     assert_eq!(drawn[0].place, GhostPlace::Window);
 }
 }
@@ -506,5 +537,99 @@ fn what_is_under_way_counts_the_ghosts_crossfades_and_wobbles() {
             wobbling: 1,
         }
     );
+}
+}
+
+on_both_paths! {
+/// A close that moves, scales and fades a window where it is asks nothing of the output beside.
+#[test]
+fn a_ghost_that_stays_asks_nothing_of_the_output_beside() {
+    let image: Image = Rc::new("snapshot");
+    let zap = TransitionChoice::Animate(TransitionSpec {
+        effect: EffectKind::Zap,
+        duration: Duration::from_millis(250),
+        curve: Curve::wf_linear(),
+        params: None,
+    });
+    for choice in [fade(250), zoom(250), zap] {
+        for rotation in [0.0, 0.4] {
+            let mut fx = quiet_desktop();
+            fx.set_rotation(window(1), rotation);
+            let now = at_ms(10_000);
+            closed(&mut fx, &choice, now, &image);
+            assert_eq!(frame_of(&mut fx, LEFT, now).len(), 1);
+            assert!(frame_of(&mut fx, RIGHT, now).is_empty());
+            assert!(!fx.needs_frame(RIGHT), "{choice:?}, turned by {rotation}");
+        }
+    }
+}
+}
+
+on_both_paths! {
+/// A window minimized into the other output's taskbar and closed there comes back over its own
+/// output, where none of it is yet: that output draws on for it.
+#[test]
+fn a_ghost_that_comes_back_from_a_taskbar_is_drawn_on_the_output_it_comes_to() {
+    let image: Image = Rc::new("snapshot");
+    let now = at_ms(10_000);
+    let mut fx = quiet_desktop();
+    let into = TransitionChoice::Animate(TransitionSpec {
+        effect: EffectKind::Squeezimize,
+        duration: Duration::from_millis(250),
+        curve: Curve::wf_linear(),
+        params: Some(EffectParams::Squeezimize {
+            target: Some(rect(2500.0, 1040.0, 60.0, 40.0)),
+        }),
+    });
+    fx.hide(window(1), &into, now);
+    let mid = after(now, 249);
+    assert!(frame_of(&mut fx, LEFT, mid).is_empty());
+    closed(&mut fx, &fade(250), mid, &image);
+    let there = frame_of(&mut fx, RIGHT, mid).len();
+    let here = frame_of(&mut fx, LEFT, mid).len();
+    assert_eq!((there, here), (1, 0), "all of it in the taskbar");
+    let mut came = 0;
+    for ms in (16..400).step_by(16) {
+        for output in [LEFT, RIGHT] {
+            if fx.needs_frame(output) {
+                let drawn = frame_of(&mut fx, output, after(mid, ms)).len();
+                came += if output == LEFT { drawn } else { 0 };
+            }
+        }
+    }
+    assert!(came > 4, "it came back: {came}");
+    assert!(!fx.needs_frame(LEFT) && !fx.needs_frame(RIGHT), "and ended");
+}
+}
+
+on_both_paths! {
+/// The gate holds the bend back while all of the ghost is in the other output's taskbar: from the
+/// next frame on the ghost is drawn where its window rests, by that output, and the other erases
+/// what it showed.
+#[test]
+fn a_ghost_held_back_its_bend_is_drawn_where_its_window_rests() {
+    let image: Image = Rc::new("snapshot");
+    let now = at_ms(10_000);
+    let mut fx = quiet_desktop();
+    let into = TransitionChoice::Animate(TransitionSpec {
+        effect: EffectKind::Squeezimize,
+        duration: Duration::from_millis(250),
+        curve: Curve::wf_linear(),
+        params: Some(EffectParams::Squeezimize {
+            target: Some(rect(2500.0, 1040.0, 60.0, 40.0)),
+        }),
+    });
+    fx.hide(window(1), &into, now);
+    let mid = after(now, 249);
+    closed(&mut fx, &fade(250), mid, &image);
+    let mut drawn = |t: MonoTime, bends: bool| {
+        [LEFT, RIGHT].map(|output| {
+            fx.begin_frame(output, t);
+            fx.ghosts(output, Desk::Monitors, &output_area(output), t, bends).len()
+        })
+    };
+    assert_eq!(drawn(mid, true), [0, 1], "all of it in the taskbar");
+    assert_eq!(drawn(after(mid, 16), false), [1, 0], "held back");
+    assert!(fx.needs_frame(LEFT));
 }
 }

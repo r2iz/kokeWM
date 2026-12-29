@@ -40,9 +40,9 @@ use std::time::Duration;
 use koke_dbus::logind::SleepDelay;
 use koke_time::{Clock, MonoTime};
 
-use super::State;
 use super::input_capture::CaptureEnd;
 use super::power::PowerAsk;
+use super::{State, input};
 use crate::output::configure::HeadId;
 
 /// How long the machine waits for the outputs at most: well under logind's default
@@ -132,6 +132,7 @@ impl State {
     /// starts, and the outputs go off at once.
     pub(crate) fn prepare_for_sleep(&mut self, delay: SleepDelay) {
         self.end_capture(CaptureEnd::Interrupted);
+        input::forget_contacts(self);
         let now = self.clock.now();
         if !delay.holds()
             && self
@@ -183,6 +184,11 @@ impl State {
         self.sleep
             .announced_at
             .is_some_and(|at| now.saturating_duration_since(at) < INPUT_HOLD)
+    }
+
+    /// Whether the outputs are off for a sleep nothing told the end of.
+    pub(super) fn is_asleep(&self) -> bool {
+        self.sleep.announced_at.is_some() && !self.waits_for(Part::Lock)
     }
 
     /// Whether the machine still waits for the session to be ready for its sleep.
@@ -271,6 +277,8 @@ impl State {
     /// longer matters), and the sleep is over.
     pub(crate) fn resumed_from_sleep(&mut self) {
         self.sleep.waiting = None;
+        // One that landed after the announcement.
+        input::forget_contacts(self);
         self.sleep_is_over("logind");
     }
 
@@ -278,12 +286,12 @@ impl State {
     /// told of the wake: unless the machine still waits to sleep, the user's input wakes the
     /// outputs again, and the heads powered off for the sleep are let on again, whatever became
     /// of their outputs (`PowerAsk::Resume`: one also held off for another reason stays off).
-    /// Nothing without a sleep, or once another sign ended it, but for the heads the backend
-    /// refused to power on then ([`Self::still_off_for_the_sleep`]).
+    /// Nothing but [`Self::call_for_light`] without a sleep, or once another sign ended it.
     pub(crate) fn sleep_is_over(&mut self, sign: &str) {
         if self.sleep_is_pending() {
             return;
         }
+        self.call_for_light();
         let announced = self.sleep.announced_at.take().is_some();
         let powered_off = std::mem::take(&mut self.sleep.powered_off);
         if !announced && powered_off.is_empty() {
@@ -297,11 +305,5 @@ impl State {
         for head in powered_off {
             self.request_head_power(head, PowerAsk::Resume);
         }
-    }
-
-    /// The backend refused to power `head` on after the sleep: the next sign that the sleep is
-    /// over asks it again.
-    pub(super) fn still_off_for_the_sleep(&mut self, head: HeadId) {
-        self.sleep.powered_off.insert(head);
     }
 }

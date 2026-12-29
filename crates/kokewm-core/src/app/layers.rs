@@ -57,7 +57,7 @@ use crate::elements::scene::{SceneLayer, SceneLayerSurface};
 use crate::fx::SurfaceKey;
 use crate::geom_bridge::output_rect_from_smithay;
 use crate::input::OutputId;
-use crate::wm::WindowId;
+use crate::wm::{Desk, WindowId};
 use koke_time::{Clock as _, MonoTime};
 
 /// The layers of the protocol, front to back.
@@ -180,17 +180,18 @@ impl State {
     }
 
     /// What `at` is on among the layer surfaces drawn in `layer` (a scene layer of the layer
-    /// shell): the frontmost surface there (a popup before its surface), by its input
+    /// shell) on `desk`: the frontmost surface there (a popup before its surface), by its input
     /// region.
     pub(super) fn layer_hit(
         &self,
         layer: SceneLayer,
+        desk: Desk,
         at: Point<f64, GlobalLogical>,
     ) -> Option<Hit<WlSurface>> {
         let layer = FRONT_TO_BACK
             .into_iter()
             .find(|&l| scene_layer(l) == layer)?;
-        self.outputs.iter().find_map(|(_, entry)| {
+        self.outputs.on_desk(desk).find_map(|(_, entry)| {
             let origin = entry.frame.origin().to_f64();
             let map = layer_map_for_output(&entry.output);
             live_on(&map, layer).find_map(|surface| {
@@ -394,8 +395,8 @@ impl State {
             surfaces.into_iter().filter(IsAlive::alive).collect()
         };
         let to = self
-            .pointer_output()
-            .or_else(|| self.outputs.iter().next().map(|(id, _)| id));
+            .pointer_monitor()
+            .or_else(|| self.outputs.monitors().next().map(|(id, _)| id));
         for surface in surfaces {
             let root = surface.wl_surface().clone();
             match to {
@@ -562,6 +563,11 @@ impl State {
         })
     }
 
+    /// The layer surface `surface` (a tree's root) is, or is a popup of.
+    pub(super) fn panel_of(&self, surface: &WlSurface) -> Option<LayerSurface> {
+        Some(self.layer_of(&self.layer_root(surface)?)?.1)
+    }
+
     /// The layer surface's surface `surface` is, or that of the layer surface whose popup
     /// it is.
     fn layer_root(&self, surface: &WlSurface) -> Option<WlSurface> {
@@ -607,8 +613,8 @@ impl WlrLayerShellHandler for State {
         let on = match &output {
             Some(output) => self.output_named(output),
             None => self
-                .pointer_output()
-                .or_else(|| self.outputs.iter().next().map(|(id, _)| id)),
+                .pointer_monitor()
+                .or_else(|| self.outputs.monitors().next().map(|(id, _)| id)),
         };
         tracing::debug!(?layer, ?on, named_output, "a new layer surface");
         let key = SurfaceKey(self.layers.next_key);

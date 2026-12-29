@@ -35,6 +35,7 @@ use smithay::reexports::wayland_server::backend::{ClientId, DisconnectReason};
 
 use super::agent::Authority;
 use super::capture::Offscreens;
+use super::capture::redacted::{DrawnAs, RedactedScenes};
 use super::census_curve::{CensusCurve, ProcessUsage};
 use super::census_keys::CLIENTS;
 use super::client::{ClientCaps, ClientSandbox, ClientState};
@@ -52,6 +53,7 @@ use super::ime_service::{self, Busctl};
 use super::ipc::{self, IpcTarget};
 use super::launch::{ClientEnv, ClientLauncher};
 use super::locker::LockReason;
+use super::osd::layer::OverlayLayers;
 use super::policy::remote::{ConnectionId, POLICY_FD_ENV, host_exit};
 use super::policy_host::{SOURCE_DIR, policy_host};
 use super::portal::{
@@ -70,7 +72,7 @@ use super::thumbnails::Thumbnails;
 use super::ui::paint::captures::SharePieces;
 use super::ui::paint::cards::CardDecorations;
 use super::window_layers::WindowLayers;
-use super::windows::closing::{SeedFor, decorated};
+use super::windows::closing::{ImageFor, SeedFor, decorated};
 use super::windows::crossfade::sample_crossfade_layers;
 use super::xwayland::{self, X11Sockets, XSocketPlace};
 use super::{InsertClientError, State};
@@ -79,6 +81,7 @@ use crate::config::{ModContext, PolicyConfig, PolicySource};
 use crate::elements::scene::SceneSnapshot;
 use crate::input::OutputId;
 use crate::vk_smithay::VkRenderer;
+use crate::vk_smithay::frame::is_gpu_busy;
 use crate::vk_smithay::renderer::snapshots::Snapshot;
 use crate::vk_smithay::texture::VkTexture;
 
@@ -87,10 +90,12 @@ mod clients;
 mod login_session;
 mod shots;
 mod sockets;
+mod virtual_heads;
 
 pub(crate) use self::agent_session::AgentChannel;
 use self::clients::TrackedClients;
 use self::sockets::{AgentEntrance, ClientSockets, agent_control_forced};
+use self::virtual_heads::VirtualHeads;
 
 /// How often the idle maintenance runs: cache sweeps, and retiring when no completion fence
 /// could be watched.
@@ -101,6 +106,9 @@ const EXIT_GPU_TIMEOUT: Duration = Duration::from_secs(10);
 const CONFIG_QUIET: Duration = Duration::from_millis(50);
 /// How long the supervised services wait for the D-Bus faces' names (m3-plan 3 の 17).
 const PORTAL_READY_DEADLINE: Duration = Duration::from_secs(2);
+
+/// The captures without what is hidden from them were not drawn.
+const REDACTED_NOT_DRAWN: &str = "drawing the captures something is hidden from failed";
 
 /// Gives the loop data's runtime to the event sources the runtime registers.
 pub(super) type RuntimeOf<D> = fn(&mut D) -> &mut Runtime;
@@ -113,6 +121,9 @@ pub(crate) struct Runtime {
     /// The offscreens of the captures of windows and of the cursor's own image (ADR-010
     /// decision 5), of `vk`'s device.
     offscreens: Offscreens,
+    /// The scenes the outputs' captures show while something is hidden from them (ADR-045),
+    /// of `vk`'s device.
+    redacted: RedactedScenes,
     /// The windows' raw layers, of `vk`'s generation (ADR-003's M4 addendum, 4).
     layers: WindowLayers,
     /// The layers each output's latest frame samples as its crossfades' new contents, named
@@ -121,6 +132,10 @@ pub(crate) struct Runtime {
     /// The thumbnails of the windows an overview mode shows, of `vk`'s generation
     /// (m4-plan E9, E13).
     thumbnails: Thumbnails,
+    /// The pictures of the overlays the policy shows, of `vk`'s generation.
+    overlays: OverlayLayers,
+    /// What draws the virtual outputs, of `vk`'s device.
+    virtual_heads: VirtualHeads,
     completions: CompletionWatch<GpuDevice>,
     census: Census,
     /// When the census is logged (from the runtime's creation, the session's start).
@@ -227,9 +242,12 @@ impl Runtime {
             state,
             vk,
             offscreens: Offscreens::new(&census),
+            redacted: RedactedScenes::new(&census),
             layers: WindowLayers::default(),
             frame_layers: BTreeMap::new(),
             thumbnails: Thumbnails::default(),
+            overlays: OverlayLayers::default(),
+            virtual_heads: VirtualHeads::default(),
             completions,
             census,
             curve: CensusCurve::new(MonotonicClock.now()),
@@ -282,6 +300,12 @@ impl Runtime {
     #[cfg(all(test, feature = "gpu-tests"))]
     pub(crate) fn pending_ui_fills(&self) -> usize {
         self.state.ui_paint.pending_fills(&self.vk)
+    }
+
+    /// How many pictures of overlays it keeps.
+    #[cfg(all(test, feature = "gpu-tests"))]
+    pub(crate) fn overlay_pictures(&self) -> usize {
+        self.overlays.len()
     }
 
     /// The current time of the session's clock.
@@ -977,6 +1001,7 @@ impl Runtime {
         }
         // The decorations' texts and images, once a loop before the frames (m6-plan 4.2).
         self.state.run_ui_paint(&mut self.vk);
+        self.state.run_sky(&mut self.vk);
         if self.state.agent_ui.typography.poll() {
             self.state.redraw_scanout();
         }
@@ -1006,19 +1031,19 @@ impl Runtime {
         queue_snapshots(&mut self.state, &mut self.vk);
     }
 
-    /// The scene of output `id`'s frame for `target` (`State::scene_at`), with the windows'
-    /// layers its crossfades sample drawn and named for the frame, the layers that its
+    /// The scene of output `id`'s frame for `target` (`State::scene_without_captures`), with the
+    /// windows' layers its crossfades sample drawn and named for the frame, the layers that its
     /// windows bent as one image sample (m4-plan E5: their raw layers; m6-plan U9: their bent
-    /// layers, with their UI decorations), at the output's scale, and the
-    /// thumbnails of an overview mode there resolved (`app::thumbnails`: drawn for the
-    /// frame's submission where their windows changed; let go once no mode shows), and the
-    /// windows' UI decorations' pieces made (`State::paint_ui_decorations`, their glasses
-    /// drawn with the table `glasses` tells: the render state that draws the frame, its
-    /// scene's table at its render epoch, read here so that no backend passes another;
-    /// J-5350); then a declared mode's picture gate on the pictures it resolved
-    /// (`State::declared_pictures_gate`: a window whose card has none is drawn whole in place;
-    /// K6). The names of the outputs that went go (they would hold their layers' images until a
-    /// rebuild).
+    /// layers, with their UI decorations), at the output's scale, and the thumbnails of an overview
+    /// mode there resolved (`app::thumbnails`: drawn for the frame's submission where their windows
+    /// changed; let go once no mode shows), and the windows' UI decorations' pieces made
+    /// (`State::paint_ui_decorations`, their glasses drawn with the table `glasses` tells: the
+    /// render state that draws the frame, its scene's table at its render epoch, read here so that
+    /// no backend passes another; J-5350); then a declared mode's picture gate on the pictures it
+    /// resolved (`State::declared_pictures_gate`: a window whose card has none is drawn whole in
+    /// place; K6), and last the captures the frame carries, which are not shown what its pictures
+    /// show of what is hidden from them (`State::ride_captures`). The names of the outputs that
+    /// went go (they would hold their layers' images until a rebuild).
     pub(crate) fn scene_at(
         &mut self,
         id: OutputId,
@@ -1033,7 +1058,7 @@ impl Runtime {
         let state = &self.state;
         self.frame_layers
             .retain(|output, _| state.output_frame(*output).is_some());
-        let mut scene = self.state.scene_at(id, target);
+        let mut scene = self.state.scene_without_captures(id, target);
         // The cards' pieces too (judgment-log 142), before the fills are queued: review
         // finding 7.
         let cards =
@@ -1068,6 +1093,10 @@ impl Runtime {
         );
         // K6's picture gate on the frame's own pictures (D3 of judgment-log 142.1).
         self.state.declared_pictures_gate(id, &mut scene, target);
+        (self.overlays).attach(&mut self.state, &mut self.vk, id, &mut scene, target);
+        // Past every other image of the frame: the pool's room is theirs first.
+        self.state.draw_ghost_masks(&mut self.vk, &mut scene);
+        self.state.ride_captures(id, &mut scene);
         scene
     }
 
@@ -1095,20 +1124,24 @@ impl Runtime {
             }
         }
         self.offscreens.sweep();
+        self.redacted.sweep(self.clock.now());
         self.offscreens
             .follow_frame_shares(&self.state.frame_shares());
         self.layers.sweep();
         self.follow_dropped_draws();
-        let jobs = self.state.offscreen_captures();
+        // The pieces the shares of windows' frames are dressed in, made once a loop for each
+        // window and scale (judgment-log 144.3).
+        let mut shares = SharePieces::default();
+        let vk = &self.vk;
+        let jobs = self.state.offscreen_captures(&mut |state, window, scale| {
+            state.share_hides_texts(&mut shares, window, scale, vk)
+        });
         let shots = self.state.window_shot_jobs();
         if jobs.is_empty() && shots.is_empty() {
             return self.take_offscreen_inputs();
         }
         let mut holds = Vec::with_capacity(jobs.len());
         let mut skipped = false;
-        // The pieces the shares of windows' frames are dressed in, made once a loop for each
-        // window and scale (judgment-log 144.3).
-        let mut shares = SharePieces::default();
         for job in jobs {
             self.follow_dropped_draws();
             let dressing = job.frame.map(|frame| {
@@ -1160,6 +1193,65 @@ impl Runtime {
         holds
     }
 
+    /// Draws the captures of output `id` that are not shown all of `snapshot`, which the output
+    /// drew as `drawn_as` says: once for each audience something is hidden from (ADR-045). No
+    /// work at all when there is none. Returns what
+    /// [`draw_offscreen_captures`](Self::draw_offscreen_captures) does. The captures of a draw
+    /// that failed are drawn again: with the next frame if the GPU was busy, else after a
+    /// while.
+    pub(crate) fn draw_redacted_captures(
+        &mut self,
+        id: OutputId,
+        drawn_as: DrawnAs,
+        snapshot: &SceneSnapshot,
+    ) -> Vec<(GpuPoint, Vec<Buffer>)> {
+        // The output's frame found the device lost: the recovery comes, and the captures ask
+        // again.
+        if self.completed().is_err() {
+            return Vec::new();
+        }
+        let mut holds = Vec::with_capacity(snapshot.redacted.len());
+        let mut skipped = false;
+        for captures in &snapshot.redacted {
+            let now = self.clock.now();
+            let drawn = (self.redacted).draw(&mut self.vk, (id, drawn_as), snapshot, captures, now);
+            if drawn.is_ok() {
+                self.state.redacted_captures_drawn(id, captures.audience);
+            }
+            match drawn {
+                Ok(Some(work)) => {
+                    self.state.effects_snapshots_recorded(work.point, None);
+                    holds.push((work.point, work.client_buffers));
+                }
+                Ok(None) => skipped = true,
+                Err(e) => {
+                    let error = e.error.with_causes();
+                    if is_gpu_busy(&e.error)
+                        || !self.state.redacted_captures_failed(id, captures.audience)
+                    {
+                        tracing::debug!(%error, "{REDACTED_NOT_DRAWN}");
+                    } else {
+                        tracing::warn!(%error, "{REDACTED_NOT_DRAWN}");
+                    }
+                    if let Some(point) = e.hold_point(self.last_submitted()) {
+                        holds.push((point, e.client_buffers));
+                    }
+                }
+            }
+        }
+        // As for the offscreens: imports may have staged uploads without a submission.
+        if skipped {
+            self.flush_uploads();
+        }
+        holds
+    }
+
+    /// Lets go of the scenes [`draw_redacted_captures`](Self::draw_redacted_captures) keeps:
+    /// the next captures that need one draw it anew.
+    pub(crate) fn let_go_of_redacted_scenes(&mut self) {
+        self.redacted.clear();
+    }
+
     /// The offscreen draws koke-render dropped since the last call (a submission could not
     /// record them, or what they sample): the layers, the ghosts' snapshots and the thumbnails
     /// they drew show nothing known, and are drawn again (or given up) when next asked for.
@@ -1171,6 +1263,7 @@ impl Runtime {
         self.layers.dropped(&dropped);
         self.state.offscreen_dropped(&dropped);
         self.thumbnails.dropped(&dropped);
+        self.overlays.dropped(&dropped);
     }
 
     /// Whether it keeps the decorated layer of `window`'s shares at `scale` (judgment-log
@@ -1319,9 +1412,11 @@ impl Runtime {
         self.state.capture_device_lost();
         self.state.end_ghosts();
         self.offscreens.clear();
+        self.redacted.clear();
         self.layers.new_generation();
         self.frame_layers.clear();
         self.thumbnails.clear();
+        self.overlays.clear();
         let outcome = gpu
             .discard_deferred(LOST_RETIRE_WAIT)
             .map_err(RecoveryError::Quiesce)?;
@@ -1375,15 +1470,17 @@ impl Runtime {
             tracing::error!(devices, ?census, "the lost GPU device is still held");
             return Err(RecoveryError::OldDeviceRetained { devices });
         }
+        self.abandon_virtual_flips();
         Ok(Installed { devices })
     }
 
     /// The idle maintenance, in this order:
     ///
-    /// 1. sweeps the captures' offscreens, the windows' layers, the overviews' thumbnails and
-    ///    the renderer's caches ([`sweep_pictures`]: giving the offscreen images whose handles
-    ///    are gone back to its pool; ADR-005's M4 addendum), the client textures' imports no
-    ///    frame used lately, and the clients' dmabufs;
+    /// 1. sweeps the captures' offscreens, the pictures of the overlays that are gone, the
+    ///    windows' layers, the overviews' thumbnails and the renderer's caches
+    ///    ([`sweep_pictures`]: giving the offscreen images whose handles are gone back to its
+    ///    pool; ADR-005's M4 addendum), the client textures' imports no frame used lately, and
+    ///    the clients' dmabufs;
     /// 2. samples the open fds for the fd pressure (`app::fd_pressure`) and follows the
     ///    sample: a client the pressure sheds is ended (no_memory) and dispatched, which cleans
     ///    it up at once (C6-3 of judgment-log 145);
@@ -1402,6 +1499,8 @@ impl Runtime {
     /// be set up.
     fn maintain(&mut self) -> Result<(), GpuError> {
         self.offscreens.sweep();
+        self.overlays.sweep(&self.state);
+        self.redacted.sweep(self.clock.now());
         sweep_pictures(
             &self.state,
             &mut self.vk,
@@ -1486,6 +1585,7 @@ impl Runtime {
         let wake = crate::app::ui::text_cache::worker::loop_wake(handle)
             .map_err(LaunchErrorKind::EventLoop)?;
         self.state.agent_ui.typography.set_wake(wake.clone());
+        self.state.set_sky_wake(wake.clone());
         self.state.ui_paint.set_wake(wake);
         let (ping, source) = calloop::ping::make_ping()
             .map_err(|e| LaunchErrorKind::EventLoop(calloop::Error::IoError(e)))?;
@@ -1675,7 +1775,9 @@ impl Runtime {
         self.vk.cancel_offscreen_draws();
         self.layers.clear();
         self.thumbnails.clear();
+        self.overlays.clear();
         self.offscreens.sweep();
+        self.redacted.clear();
         self.vk.sweep_caches();
         let gpu = gpu.and_then(|()| self.completions.settle(&self.clock, EXIT_GPU_TIMEOUT));
         self.state.let_go_of_client_dmabufs_at_exit();
@@ -1701,9 +1803,12 @@ impl Runtime {
         gpu: Result<(), SettleError>,
         clients: Result<(), CensusCheckFailed>,
     ) -> ExitChecks {
+        self.drop_virtual_heads();
         self.offscreens.clear();
+        self.redacted.clear();
         self.layers.clear();
         self.thumbnails.clear();
+        self.overlays.clear();
         self.state.let_go_of_ui_textures();
         self.vk.sweep_caches();
         let gpu = gpu.and_then(|()| self.completions.settle(&self.clock, EXIT_GPU_TIMEOUT));
@@ -1833,7 +1938,7 @@ pub(crate) fn queue_snapshots(state: &mut State, vk: &mut VkRenderer) {
         |vk, what, seed| match vk.queue_snapshot(seed) {
             Ok(Some(snapshot)) => Some(snapshot),
             Ok(None) => {
-                told.seed_lost(*what);
+                told.seed_lost(what);
                 None
             }
             Err(e) => {
@@ -1846,19 +1951,21 @@ pub(crate) fn queue_snapshots(state: &mut State, vk: &mut VkRenderer) {
     for image in images {
         // A crossfade's seed holds its window's client box only to be drawn through its
         // corners (a declared effect's: a user's shader may draw it, UB4-2's rest).
-        let (what, snapshot, clip) = match (image.what, image.image, image.clip) {
-            (SeedFor::Crossfade(crossfade, src), Some(snapshot), Some(clip)) => {
+        let SeedFor { image: what, of } = image.what;
+        let (what, snapshot, clip) = match (what, image.image, image.clip) {
+            (ImageFor::Crossfade(crossfade, src), Some(snapshot), Some(clip)) => {
                 let old = decorated::masked_old_contents(snapshot, src, clip, |s, c| {
                     decorated::masked(vk, s, c)
                 });
                 (
-                    SeedFor::Crossfade(crossfade, old.src),
+                    ImageFor::Crossfade(crossfade, old.src),
                     Some(old.image),
                     old.clip,
                 )
             }
             (what, snapshot, clip) => (what, snapshot, clip),
         };
+        let what = SeedFor { image: what, of };
         state.give_snapshot(what, snapshot, image.glasses, clip);
     }
 }

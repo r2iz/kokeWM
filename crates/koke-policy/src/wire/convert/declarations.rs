@@ -270,6 +270,7 @@ impl From<DeclarationKind> for pb::DeclarationKind {
             DeclarationKind::SimulationRule => Self::SimulationRule,
             DeclarationKind::Overview => Self::Overview,
             DeclarationKind::Shader => Self::Shader,
+            DeclarationKind::Overlay => Self::Overlay,
         }
     }
 }
@@ -287,6 +288,7 @@ fn declaration_kind(value: i32, field: &'static str) -> Result<DeclarationKind, 
         Ok(pb::DeclarationKind::SimulationRule) => Ok(DeclarationKind::SimulationRule),
         Ok(pb::DeclarationKind::Overview) => Ok(DeclarationKind::Overview),
         Ok(pb::DeclarationKind::Shader) => Ok(DeclarationKind::Shader),
+        Ok(pb::DeclarationKind::Overlay) => Ok(DeclarationKind::Overlay),
         Ok(pb::DeclarationKind::Unspecified) | Err(_) => Err(WireError::BadEnum { field, value }),
     }
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The elements of a declared overview mode on its output (O2; m7-plan 4.6 "描き"): its
 //! nodes nearest first (the scene draws them far to near: a painter's algorithm, no depth
-//! buffer), then its background over the whole output.
+//! buffer), then the scene's sky if it has one, and its background over the whole output.
 //!
 //! | A node's path | What it draws, each part through the node's map and cut at its clip |
 //! |---|---|
@@ -33,11 +33,15 @@ use super::color::{SceneColor, adapt_key};
 use super::commit::commit_of;
 use super::cube::{Face, face_elements};
 use super::effect::{EffectRenderer, ShapePlace};
+use super::folded::SceneFold;
 use super::overview::{Pictured, Placed, backdrop_element, picture_map, picture_plane};
 use super::scene::{
     EffectNamespace, OutputElement, SceneCover, SceneDecoration, SceneElements, SceneSnapshot,
     SceneThumbnail, SceneWindow,
 };
+use super::sky::SkyElement;
+use super::withheld::blacked_out;
+use crate::capture::AllNames;
 
 /// What a declared overview mode draws on its output (O2): its nodes over its background.
 #[derive(Debug)]
@@ -90,11 +94,12 @@ pub(crate) enum NodeContent {
         card: bool,
     },
     /// A face (the cube's path): its live windows front to back, the panels if `panels`, and
-    /// black (its element keeps `fill`).
+    /// black (its element keeps `fill`); bent as `fold` has it, in place of the node's map.
     Face {
         windows: Vec<SceneWindow>,
         panels: bool,
         fill: Id,
+        fold: Option<SceneFold>,
     },
 }
 
@@ -140,6 +145,14 @@ impl NodePicture {
             Self::Layer(_) => None,
         }
     }
+
+    /// The names of what it shows.
+    pub(crate) fn names(&self) -> &AllNames {
+        match self {
+            Self::Thumbnail(thumbnail) => &thumbnail.names,
+            Self::Layer(layer) => &layer.names,
+        }
+    }
 }
 
 /// A window's layer (raw, or decorated with its card's pieces) as a large card draws it: its
@@ -160,6 +173,8 @@ pub(crate) struct SceneCardLayer {
     pub(crate) revision: u64,
     /// The decodes of the surfaces it shows: what its adaptation is made from.
     pub(crate) decodes: Vec<SurfaceDecode>,
+    /// The names of what it shows ([`SceneThumbnail::names`]).
+    pub(crate) names: AllNames,
 }
 
 /// The elements of `declared` on `out` (whose namespace is `effects`), front to back: see
@@ -186,37 +201,53 @@ where
             map: node.map,
             clip: Some(node.clip),
         };
-        let (live, panels, fill): (&[SceneWindow], bool, Option<&Id>) = match &node.content {
+        let face = Face {
+            place,
+            tint: node.tint,
+            windows: &[],
+            panels: false,
+            fill: None,
+            fold: None,
+        };
+        let face = match &node.content {
             NodeContent::Thumbnails {
                 windows, panels, ..
             } => {
                 for w in windows {
-                    drawn
-                        .elements
-                        .extend(node_picture(r, node, w, out, ns, color));
+                    let picture = Vec::from_iter(node_picture(r, node, w, out, ns, color));
+                    (drawn.elements).extend(if color.withheld.hides_window(&w.window) {
+                        blacked_out(picture, None, out, ns)
+                    } else {
+                        picture
+                    });
                 }
-                (&[], *panels, None)
+                if !panels {
+                    continue;
+                }
+                Face {
+                    panels: true,
+                    ..face
+                }
             }
             NodeContent::Face {
                 windows,
                 panels,
                 fill,
-            } => (windows, *panels, Some(fill)),
-        };
-        if live.is_empty() && !panels && fill.is_none() {
-            continue;
-        }
-        let face = Face {
-            place,
-            tint: node.tint,
-            windows: live,
-            panels,
-            fill,
+                fold,
+            } => Face {
+                windows,
+                panels: *panels,
+                fill: Some(fill),
+                fold: fold.as_ref(),
+                ..face
+            },
         };
         let parts = face_elements(r, &face, scene, out, ns, color);
         drawn.elements.extend(parts.elements);
         drawn.unplaced.extend(parts.unplaced);
     }
+    let sky = scene.sky.as_ref().and_then(|sky| SkyElement::new(sky, out));
+    drawn.elements.extend(sky.map(OutputElement::Sky));
     if let Some(cover) = &declared.background {
         drawn.elements.push(backdrop_element(cover, out));
     }

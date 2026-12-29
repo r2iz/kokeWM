@@ -284,7 +284,7 @@ impl Dispatch<ZwpTabletToolV2, ()> for Events {
             }
             Event::ProximityOut => ToolSaid::ProximityOut,
             Event::Down { serial } => {
-                events.seat_devices.pressed_by_tool(serial);
+                events.seat_devices.pressed_as(serial);
                 ToolSaid::Down
             }
             Event::Up => ToolSaid::Up,
@@ -302,7 +302,7 @@ impl Dispatch<ZwpTabletToolV2, ()> for Events {
             } => {
                 let pressed = state == WEnum::Value(ButtonState::Pressed);
                 if pressed {
-                    events.seat_devices.pressed_by_tool(serial);
+                    events.seat_devices.pressed_as(serial);
                 }
                 ToolSaid::Button(button, pressed)
             }

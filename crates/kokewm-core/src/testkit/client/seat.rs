@@ -15,7 +15,6 @@ use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_client::protocol::wl_pointer::{self, WlPointer};
 use wayland_client::protocol::wl_seat::{self, WlSeat};
 use wayland_client::protocol::wl_surface::WlSurface;
-use wayland_client::protocol::wl_touch::{self, WlTouch};
 use wayland_client::{Connection, Dispatch, QueueHandle, WEnum, event_created_child};
 
 use super::{ClientError, ClientSurface, ClientToplevel, Events, TestClient};
@@ -131,8 +130,6 @@ pub(super) struct SeatDevices {
     later: Vec<(WlSeat, Option<WlKeyboard>, Option<WlPointer>)>,
     keyboard: Option<WlKeyboard>,
     pointer: Option<WlPointer>,
-    /// The wl_touch of [`TestClient::get_touch_regardless`].
-    touch: Option<WlTouch>,
     /// The serial of the latest keyboard enter, which a selection is set with.
     enter_serial: Option<u32>,
     /// The serial of the latest pointer enter, which a cursor is set with.
@@ -170,18 +167,6 @@ impl TestClient {
     /// Takes the seats by `choice`. To be called before the globals are announced.
     pub fn choose_seats(&mut self, choice: SeatChoice) {
         self.events.seat_devices.choice = choice;
-    }
-
-    /// Asks the seat for a wl_touch whatever its capabilities say, as no well-behaved
-    /// client does (they follow the capabilities, like this client's keyboard and pointer).
-    pub fn get_touch_regardless(&mut self) -> Result<(), ClientError> {
-        let seat = self
-            .events
-            .seat
-            .clone()
-            .ok_or(ClientError::MissingGlobal("wl_seat"))?;
-        self.events.seat_devices.touch = Some(seat.get_touch(&self.queue.handle(), ()));
-        Ok(())
     }
 
     /// The events of the seat's keyboard and pointer received so far, in order.
@@ -328,9 +313,9 @@ impl SeatDevices {
         self.input_serial
     }
 
-    /// A tablet's tool was pressed as `serial`: a popup grabs with it, and a drag, a move or
-    /// a resize is asked with it.
-    pub(super) fn pressed_by_tool(&mut self, serial: u32) {
+    /// A tablet's tool or a finger pressed as `serial`: a popup grabs with it, and a drag, a
+    /// move or a resize is asked with it.
+    pub(super) fn pressed_as(&mut self, serial: u32) {
         self.input_serial = Some(serial);
         self.button_serial = Some(serial);
     }
@@ -379,6 +364,9 @@ impl Events {
             None => (&mut devices.keyboard, &mut devices.pointer),
         };
         let has = |capability: wl_seat::Capability| capabilities & capability.bits() != 0;
+        if self.seat.as_ref() == Some(seat) {
+            (self.touch).follow(seat, has(wl_seat::Capability::Touch), qh);
+        }
         match (has(wl_seat::Capability::Keyboard), &*keyboard) {
             (true, None) => *keyboard = Some(seat.get_keyboard(qh, ())),
             (false, Some(held)) => {
@@ -428,18 +416,6 @@ impl Dispatch<WlSeat, ()> for Events {
             events.seat_capabilities = Some(bits);
             events.follow_capabilities(seat, bits, qh);
         }
-    }
-}
-
-impl Dispatch<WlTouch, ()> for Events {
-    fn event(
-        _: &mut Self,
-        _: &WlTouch,
-        _: wl_touch::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
     }
 }
 

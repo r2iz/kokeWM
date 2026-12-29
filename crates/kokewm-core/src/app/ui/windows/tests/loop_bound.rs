@@ -184,7 +184,13 @@ fn loops_of(tree: &Tree, loops: usize, cpu: &Rc<dyn CpuTime>) -> Vec<Looped> {
                 shown.clone(),
             )
             .build(&FixedAdvance::default(), &mut kept);
-            UiSceneRevision::built(Arc::clone(&tree), built.built, built.motion, &facts.facts())
+            UiSceneRevision::built(
+                Arc::clone(&tree),
+                built.built,
+                built.motion,
+                &facts.facts(),
+                &[],
+            )
         });
         let work = crate::app::ui::playback::publication_work(None, revision.looks().len());
         clock.unit(UnitKind::Publication, work, || {

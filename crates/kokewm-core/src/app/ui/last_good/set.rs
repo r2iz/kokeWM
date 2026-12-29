@@ -270,7 +270,7 @@ impl StageSet {
             });
         }
         let held = |key: &[u8]| self.images.iter().any(|i| i.key == key);
-        let applied = UiDeclarations::default().apply(&changes, &no_world(), &held);
+        let applied = UiDeclarations::default().apply(&changes, &no_world(), &held, &());
         if let Some(refused) = applied.refused.first() {
             return Err(Unusable::Refused(refused.detail.clone()));
         }

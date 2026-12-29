@@ -13,6 +13,7 @@ use smithay::backend::allocator::Fourcc;
 use super::*;
 
 mod color;
+mod correction;
 mod deep_scanout;
 
 fn px(w: i32, h: i32) -> Size<i32, OutputPhysical> {
@@ -45,6 +46,7 @@ const PLANE: i32 = 256;
 fn output() -> OutputFacts {
     OutputFacts {
         encode: sdr(),
+        lut: None,
         depth: Depth::Bits8,
         transform: Transform::Normal,
         capture: Capture::None,
@@ -105,13 +107,22 @@ fn client_cursor(buffer: (i32, i32), shown: (i32, i32)) -> CursorFacts {
     }
 }
 
+/// The picture of a cursor of the policy's that replaces the plain one, shown at `shown`.
+fn policy(picture: (i32, i32), shown: (i32, i32)) -> CursorFacts {
+    CursorFacts::Policy {
+        picture_size: px(picture.0, picture.1),
+        shown_size: px(shown.0, shown.1),
+    }
+}
+
 /// A frame with a candidate for each plane, all of which may be tried.
 fn frame() -> FrameFacts {
     FrameFacts {
         framebuffer_effect: false,
         post_pass: false,
         cursor: theme(),
-        cursor_decoration: false,
+        cursor_corrected: false,
+        cursor_decoration: None,
         primary_candidate: Some(window(ELIGIBLE)),
         overlay_candidates: vec![window(ELIGIBLE)],
     }
@@ -122,7 +133,7 @@ type Set = fn(&mut OutputFacts, &mut FrameFacts);
 // m5a-tables 1.2: the output's decision.
 
 /// The conditions of 1.2's rows, by name.
-const SCANOUT_ROWS: [(&str, Set); 11] = [
+const SCANOUT_ROWS: [(&str, Set); 12] = [
     ("direct off", |o, _| o.settings.direct = false),
     ("capture without the cursor", |o, _| {
         o.capture = Capture::NoCursor
@@ -131,6 +142,7 @@ const SCANOUT_ROWS: [(&str, Set); 11] = [
     ("capture indicator", |o, _| o.indicator = true),
     ("locked", |o, _| o.locked = true),
     ("HDR encode", |o, _| o.encode = hdr()),
+    ("corrected", |o, _| o.lut = Some(correction::swap())),
     ("10-bit buffers", |o, _| o.depth = Depth::Bits10),
     ("framebuffer effect", |_, f| f.framebuffer_effect = true),
     ("post pass", |_, f| f.post_pass = true),
@@ -162,6 +174,7 @@ fn each_row_of_the_output_scanout_table_alone() {
     use ScanoutReason::*;
     let hdr_block = Encode(EncodeBlock::Hdr);
     let depth_block = Encode(EncodeBlock::Depth10);
+    let corrected = Encode(EncodeBlock::Corrected);
     // (row, primary flag, primary reason, overlay flag, overlay reason)
     let table = [
         ("direct off", false, Disabled, false, Disabled),
@@ -171,6 +184,7 @@ fn each_row_of_the_output_scanout_table_alone() {
         // The frame's primary candidate is a window's surface, which the lock stops.
         ("locked", false, Locked, false, Locked),
         ("HDR encode", false, hdr_block, false, hdr_block),
+        ("corrected", false, corrected, false, corrected),
         ("10-bit buffers", false, depth_block, false, depth_block),
         (
             "framebuffer effect",
@@ -211,6 +225,7 @@ fn the_first_matching_row_of_the_output_scanout_table_wins() {
         ("capture without the cursor", Capture),
         ("capture indicator", Indicator),
         ("HDR encode", Encode(EncodeBlock::Hdr)),
+        ("corrected", Encode(EncodeBlock::Corrected)),
         ("10-bit buffers", Encode(EncodeBlock::Depth10)),
         ("framebuffer effect", FramebufferEffect),
         ("post pass", PostPass),
@@ -223,6 +238,7 @@ fn the_first_matching_row_of_the_output_scanout_table_wins() {
         ("capture indicator", Indicator),
         ("locked", Locked),
         ("HDR encode", Encode(EncodeBlock::Hdr)),
+        ("corrected", Encode(EncodeBlock::Corrected)),
         ("10-bit buffers", Encode(EncodeBlock::Depth10)),
         ("framebuffer effect", FramebufferEffect),
         ("post pass", PostPass),
@@ -732,6 +748,31 @@ fn each_row_of_the_cursor_fit_table() {
             surface(false, CursorBuffer::ShmArgb8888, PLANE),
             None,
         ),
+        (
+            "a policy's picture of the plane's size",
+            policy((PLANE, PLANE), (PLANE, PLANE)),
+            None,
+        ),
+        (
+            "a policy's picture too wide",
+            policy((PLANE + 1, 8), (PLANE + 1, 8)),
+            Some(TooLarge),
+        ),
+        (
+            "a policy's picture too high",
+            policy((8, PLANE + 1), (8, PLANE + 1)),
+            Some(TooLarge),
+        ),
+        (
+            "a policy's picture of another scale",
+            policy((17, 17), (26, 26)),
+            Some(Scaled),
+        ),
+        (
+            "a policy's picture of another scale, too large",
+            policy((PLANE, PLANE), (2 * PLANE, 2 * PLANE)),
+            Some(Scaled),
+        ),
     ];
     for (name, cursor, misfit) in table {
         let f = FrameFacts { cursor, ..frame() };
@@ -1228,12 +1269,28 @@ fn every_combination_keeps_the_invariants_and_matches_the_golden() {
 // m6-plan 4.8 (the bonus): the rows of the policy's cursors in 1.2 and 2.1, and the
 // invariants over every combination with one.
 
-/// A cursor of the policy's showing on the output: decorating the plain cursor (which stays
-/// what it is) or replacing it.
+/// A cursor of the policy's drawn in the tile: one that decorates the plain cursor (which
+/// stays what it is), or one that replaces it with a picture the plane cannot show.
 const DECORATION_ROWS: [(&str, Set); 2] = [
-    ("decorating", |_, f| f.cursor_decoration = true),
-    ("replacing", |_, f| f.cursor = CursorFacts::Decorated),
+    ("decorating", |_, f| {
+        f.cursor_decoration = Some(DecorationFacts::default())
+    }),
+    ("replacing, stretched", |_, f| {
+        f.cursor = policy((17, 17), (26, 26))
+    }),
 ];
+
+/// A cursor of the policy's that replaces the plain one with a picture the plane can show.
+fn replacing(f: &mut FrameFacts) {
+    f.cursor = policy((198, 198), (198, 198));
+}
+
+/// A cursor of the policy's that decorates the plain one, as one picture of `size` with it.
+fn joining(f: &mut FrameFacts, (w, h): (i32, i32)) {
+    f.cursor_decoration = Some(DecorationFacts {
+        joined_size: Some(Size::new(w, h).expect("a size")),
+    });
+}
 
 fn decoration_set(name: &str) -> Set {
     DECORATION_ROWS
@@ -1310,40 +1367,103 @@ fn the_row_of_the_policys_cursors_follows_the_rows_that_stop_both_planes() {
     }
 }
 
-/// 2.1's row `Decorated`: a cursor that replaces the plain one is composited, after the rows
-/// `Disabled` and `EmbeddedCapture` and before every later row (m6-plan 4.8).
+/// A cursor that replaces the plain one is judged as a theme's image of its size is: by the
+/// same rows of 2.1, on the plane where that is.
 #[test]
-fn a_replacing_cursor_is_composited_after_the_switch_and_the_embedded_capture() {
-    let replacing = decoration_set("replacing");
-    let decorated = CursorWish {
-        path: CursorPath::Composited,
-        reason: CursorReason::Decorated,
-    };
-    let wish = decide_with(&[replacing]);
-    assert_eq!(wish.cursor, decorated);
-    assert!(!wish.flags.cursor && !wish.flags.skip_cursor_only_updates);
-    for (row, reason) in [
-        ("plane off", CursorReason::Disabled),
-        ("embedded capture", CursorReason::EmbeddedCapture),
-    ] {
-        assert_eq!(
-            decide_with(&[cursor_set(row), replacing]).cursor.reason,
-            reason,
-            "{row} before Decorated"
+fn a_replacing_cursor_is_judged_as_a_themes_image() {
+    for (row, set) in CURSOR_ROWS {
+        if row == "hidden" {
+            continue;
+        }
+        let wish = decide_with(&[|_, f| replacing(f), set]);
+        assert_eq!(wish.cursor, decide_with(&[set]).cursor, "{row}");
+        assert!(
+            !wish.flags.primary,
+            "{row}: drawn in the tile, it composites the primary plane"
         );
     }
-    for row in ["HDR encode", "rotated", "no plane", "resting"] {
-        assert_eq!(
-            decide_with(&[cursor_set(row), replacing]).cursor,
-            decorated,
-            "Decorated before {row}"
-        );
-    }
-    let mut o = output();
-    o.cursor_throttled = true;
     let mut f = frame();
-    replacing(&mut o, &mut f);
-    assert!(!decide(&o, &f).flags.skip_cursor_only_updates, "throttled");
+    replacing(&mut f);
+    let mut o = output();
+    assert_eq!(decide(&o, &f), decide(&o, &frame()), "on the plane");
+    o.cursor_throttled = true;
+    assert_eq!(decide(&o, &f), decide(&o, &frame()), "throttled");
+    assert!(decide(&o, &f).flags.skip_cursor_only_updates);
+}
+
+/// A decoration that makes one picture with the plain cursor goes on the cursor plane with it
+/// wherever the plain cursor does, and the primary plane is as under the plain cursor alone,
+/// if the picture fits the plane; else it is drawn in the tile.
+#[test]
+fn a_decoration_is_joined_with_the_plain_cursor_on_the_plane() {
+    for (row, set) in CURSOR_ROWS {
+        let wish = decide_with(&[|_, f| joining(f, (150, 150)), set]);
+        assert_eq!(wish.cursor, decide_with(&[set]).cursor, "{row}");
+        assert!(!wish.joined, "{row}: composited");
+        assert!(!wish.flags.primary, "{row}: drawn in the tile");
+    }
+    let (o, plain) = (output(), decide(&output(), &frame()));
+    assert!(!plain.joined && plain.flags.primary);
+    for (size, joined) in [
+        ((150, 150), true),
+        ((256, 256), true),
+        ((257, 40), false),
+        ((40, 257), false),
+    ] {
+        let mut f = frame();
+        joining(&mut f, size);
+        let wish = decide(&o, &f);
+        assert_eq!(wish.joined, joined, "{size:?}");
+        assert_eq!(
+            wish.cursor, plain.cursor,
+            "{size:?}: the plain cursor's path"
+        );
+        if joined {
+            assert_eq!(
+                wish,
+                PlaneWish {
+                    joined,
+                    ..plain.clone()
+                },
+                "{size:?}"
+            );
+        } else {
+            assert_eq!(wish.scanout.primary, ScanoutReason::CursorDecoration);
+            assert!(!wish.flags.primary && wish.flags.cursor, "{size:?}");
+        }
+    }
+}
+
+/// The policy's picture has translucent edges, which do not blend as composition's in PQ code
+/// values: it stays off an HDR output's cursor plane even where that takes encoded pixels.
+#[test]
+fn a_replacing_cursor_never_takes_an_hdr_outputs_plane() {
+    let mut o = output();
+    o.encode = hdr();
+    o.depth = Depth::Bits10;
+    o.settings.hdr10 = true;
+    o.settings.hdr_cursor_plane = true;
+    o.cursor_plane_hdr_verified = true;
+    assert_eq!(
+        decide(&o, &frame()).cursor.path,
+        CursorPath::Plane,
+        "a theme's opaque image"
+    );
+    let mut f = frame();
+    replacing(&mut f);
+    assert_eq!(
+        decide(&o, &f).cursor,
+        CursorWish {
+            path: CursorPath::Composited,
+            reason: CursorReason::HdrOutput,
+        }
+    );
+    assert!(!can_encode_cursor(&o, &f));
+    let mut f = frame();
+    joining(&mut f, (64, 64));
+    let wish = decide(&o, &f);
+    assert_eq!(wish.cursor.path, CursorPath::Composited, "decorating");
+    assert!(!wish.joined && !can_encode_cursor(&o, &f));
 }
 
 /// A cursor that decorates the plain one changes nothing of the plain cursor's decision: on
@@ -1365,24 +1485,57 @@ fn a_decorating_cursor_leaves_the_plain_cursors_decision() {
     }
 }
 
-/// Every combination of 5.1's axes with a cursor of the policy's (decorating, replacing):
-/// 1.4's invariants hold, and the policy's cursor keeps the primary plane composited
-/// (m6-plan 4.8) and changes nothing else but, when it replaces the plain cursor, the
-/// cursor's decision: which is never the plane. With no cursor of the policy's the decisions
-/// are M5a's (the golden above is unchanged).
+/// Every combination of 5.1's axes with a cursor of the policy's: 1.4's invariants hold. One
+/// drawn in the tile keeps the primary plane composited (m6-plan 4.8) and changes nothing else
+/// but, when it replaces the plain cursor, the cursor's decision; one on the cursor plane
+/// changes nothing of what a theme's image there leaves. With no cursor of the policy's the
+/// decisions are M5a's (the golden above is unchanged).
 #[test]
 fn every_combination_with_a_cursor_of_the_policys_keeps_the_invariants() {
     let mut count = 0;
+    let (mut on_plane, mut in_tile) = (0, 0);
     for levels in combinations() {
         let (o, plain_facts) = facts(&levels);
         let plain = decide(&o, &plain_facts);
-        for (decoration, with) in DECORATION_ROWS {
+        let theme = FrameFacts {
+            cursor: theme(),
+            ..plain_facts.clone()
+        };
+        let theme = decide(&o, &theme);
+        let (replaces, joins): (Set, Set) = (|_, f| replacing(f), |_, f| joining(f, (150, 150)));
+        let on_planes = [("replacing", replaces), ("joining", joins)];
+        for (decoration, with) in DECORATION_ROWS.into_iter().chain(on_planes) {
             let (mut o, mut f) = (o.clone(), plain_facts.clone());
             with(&mut o, &mut f);
             let wish = decide(&o, &f);
             let at = format!("{decoration}: {}", golden_line(&levels, &wish));
             assert_invariants(&o, &f, &wish, &at);
-            // I9: no client buffer on the primary plane under the policy's cursor.
+            count += 1;
+            // I11: a decorating cursor leaves the plain cursor's decision; a replacing one is
+            // decided as a theme's image, unless its picture does not fit.
+            match decoration {
+                "decorating" | "joining" => {
+                    assert_eq!(wish.cursor, plain.cursor, "I11 at {at}");
+                }
+                "replacing" => assert_eq!(wish.cursor, theme.cursor, "I11 at {at}"),
+                _ => assert_eq!(wish.cursor.path, CursorPath::Composited, "I11 at {at}"),
+            }
+            assert_eq!(
+                wish.joined,
+                decoration == "joining" && wish.cursor.path == CursorPath::Plane,
+                "I11 at {at}"
+            );
+            if wish.cursor.path == CursorPath::Plane && decoration != "decorating" {
+                let (joined, alone) = match decoration {
+                    "joining" => (true, plain.clone()),
+                    _ => (false, theme.clone()),
+                };
+                assert_eq!(wish, PlaneWish { joined, ..alone }, "I9 at {at}");
+                on_plane += 1;
+                continue;
+            }
+            in_tile += 1;
+            // I9: no client buffer on the primary plane under the policy's cursor in the tile.
             assert!(!wish.flags.primary, "I9 at {at}");
             if matches!(
                 plain.scanout.primary,
@@ -1403,28 +1556,11 @@ fn every_combination_with_a_cursor_of_the_policys_keeps_the_invariants() {
                 wish.scanout.overlay_candidates, plain.scanout.overlay_candidates,
                 "I10 at {at}"
             );
-            // I11: a decorating cursor leaves the plain cursor's decision; a replacing one is
-            // never on the plane, and is composited unless a row before `Decorated` decides.
-            if f.cursor == CursorFacts::Decorated {
-                assert_eq!(wish.cursor.path, CursorPath::Composited, "I11 at {at}");
-                assert!(
-                    matches!(
-                        wish.cursor.reason,
-                        CursorReason::EmbeddedCapture | CursorReason::Decorated
-                    ),
-                    "I11 at {at}"
-                );
-                assert!(!wish.flags.cursor, "I11 at {at}");
-            } else {
-                assert_eq!(wish.cursor, plain.cursor, "I11 at {at}");
-                assert_eq!(wish.flags.cursor, plain.flags.cursor, "I11 at {at}");
-                assert_eq!(
-                    wish.flags.skip_cursor_only_updates, plain.flags.skip_cursor_only_updates,
-                    "I11 at {at}"
-                );
-            }
-            count += 1;
         }
     }
-    assert_eq!(count, 2 * 10368);
+    assert_eq!(count, 4 * 10368);
+    // Of 5.1's axes: not embedded (2 of 3), not HDR (2 of 3), not turned (1 of 2); a
+    // replacing one whatever the plain cursor is, a joined one where that is on the plane (2
+    // of 4).
+    assert_eq!((on_plane, in_tile), (2304 + 1152, 4 * 10368 - 2304 - 1152));
 }

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What kokectl prints of the toplevels and workspaces a taskbar sees (m6-plan I4).
+//! What kokectl prints of the toplevels and workspaces a taskbar sees (m6-plan I4), and of the
+//! switchable shares.
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
-use koke_ipc::reply::{ToplevelList, Workspaces};
+use koke_ipc::reply::{SwitchableShare, SwitchableShares, ToplevelList, Workspaces};
 
 /// One window a line: `ID APP_ID on OUTPUT`, then its states in parentheses (an empty app_id
 /// and no output show as `-`; an app_id as a [`word`]). Where it is and its workspace are
@@ -56,6 +57,22 @@ pub(super) fn workspaces(w: &Workspaces) -> String {
     text
 }
 
+/// One share a line: what it shows.
+pub(super) fn shares(s: &SwitchableShares) -> String {
+    let mut text = String::new();
+    if s.shares.is_empty() {
+        text.push_str("no switchable share is running\n");
+    }
+    for share in &s.shares {
+        let _ = match share {
+            SwitchableShare::Nothing => writeln!(text, "nothing"),
+            SwitchableShare::Window(id) => writeln!(text, "window {id}"),
+            SwitchableShare::Output(name) => writeln!(text, "output {name}"),
+        };
+    }
+    text
+}
+
 /// A name a client or the policy chose, as one word of a line: as it is, or quoted and escaped
 /// as Rust writes a string (`"my app\\n"`) when it would read two ways: empty, `-`, or with a
 /// space, a control, a quote or a backslash (CP-M6-4 H5-C1).
@@ -75,9 +92,26 @@ fn word(name: &str) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use koke_ipc::event::ToplevelInfo;
-    use koke_ipc::reply::{Geometry, ListedToplevel, ToplevelList, Workspace, Workspaces};
+    use koke_ipc::reply::{
+        Geometry, ListedToplevel, SwitchableShare, SwitchableShares, ToplevelList, Workspace,
+        Workspaces,
+    };
 
-    use super::{toplevels, workspaces};
+    use super::{shares, toplevels, workspaces};
+
+    #[test]
+    fn a_share_a_line_tells_what_it_shows() {
+        let none = SwitchableShares { shares: vec![] };
+        assert_eq!(shares(&none), "no switchable share is running\n");
+        let three = SwitchableShares {
+            shares: vec![
+                SwitchableShare::Nothing,
+                SwitchableShare::Window("0000002a.7".into()),
+                SwitchableShare::Output("DP-2".into()),
+            ],
+        };
+        assert_eq!(shares(&three), "nothing\nwindow 0000002a.7\noutput DP-2\n");
+    }
 
     fn listed(info: ToplevelInfo) -> ListedToplevel {
         ListedToplevel {

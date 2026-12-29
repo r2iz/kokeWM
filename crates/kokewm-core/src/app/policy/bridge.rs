@@ -132,6 +132,11 @@ pub(crate) fn policy_window(id: WindowId) -> PolicyWindowId {
     PolicyWindowId { index, generation }
 }
 
+/// Output `id` as the contract has it.
+pub(crate) fn policy_output(id: OutputId) -> PolicyOutputId {
+    PolicyOutputId(id.0)
+}
+
 pub(crate) fn window(id: PolicyWindowId) -> WindowId {
     let PolicyWindowId { index, generation } = id;
     WindowId::from_parts(index, generation)
@@ -405,8 +410,9 @@ pub(crate) fn manage(id: WindowId, new: &NewWindow, pointer: contract::Point) ->
 pub(crate) enum EffectError {
     #[error(transparent)]
     Geom(#[from] GeomError),
-    /// A declaration: a batch takes it apart from its commands (`koke_policy::bundle`).
-    #[error("{0} is a declaration, which a batch takes apart")]
+    /// A declaration or an overlay: a batch takes it apart from its commands
+    /// (`koke_policy::bundle`).
+    #[error("{0} is no change of the windows: a batch takes it apart")]
     Declaration(&'static str),
 }
 
@@ -484,7 +490,8 @@ pub(crate) fn effects(
         | Command::DeclareEffect(_)
         | Command::DeclareSimulation(_)
         | Command::SetSimulationRules(_)
-        | Command::DeclareOverview(_)) => {
+        | Command::DeclareOverview(_)
+        | Command::ShowOverlay(_)) => {
             return Err(EffectError::Declaration(declaration.name()));
         }
         // An answer to an open declared mode's Custom action: the app applies it at most once
@@ -1473,7 +1480,7 @@ mod tests {
                 ..koke_policy::contract::TiledEdges::NONE
             },
         };
-        let checked = check::manage(reply, &w).expect("a fine reply");
+        let checked = check::manage(reply, None, &w).expect("a fine reply");
 
         assert_eq!(
             placement(checked, &transition::NoDeclaredEffects),
@@ -1642,7 +1649,9 @@ mod tests {
                 group: contract::GroupId(group.expect("a group").0),
                 transition: None,
             },
-            WmOp::ShowGroupOf(_) | WmOp::FocusFront(_) => unreachable!("kokeWM's own"),
+            WmOp::PlaceOn(..) | WmOp::ShowGroupOf(_) | WmOp::FocusFront(_) => {
+                unreachable!("kokeWM's own")
+            }
         }
     }
 

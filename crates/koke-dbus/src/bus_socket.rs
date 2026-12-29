@@ -173,9 +173,19 @@ mod tests {
             .to_string()
     }
 
-    /// Whether process `pid` holds an fd that names `target`.
+    /// Whether process `pid`, just started, holds an fd that names `target`. The spawn returns
+    /// a moment before the exec is over, until when its fds may not be read (1 000 tries a
+    /// millisecond apart).
     fn holds(pid: u32, target: &str) -> bool {
-        std::fs::read_dir(format!("/proc/{pid}/fd"))
+        let fds = (0..1_000).find_map(|_| {
+            let fds = std::fs::read_dir(format!("/proc/{pid}/fd"));
+            if matches!(&fds, Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied) {
+                std::thread::sleep(Duration::from_millis(1));
+                return None;
+            }
+            Some(fds)
+        });
+        fds.expect("the child's exec ends")
             .expect("the child's fds")
             .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
             .any(|named| named.display().to_string() == target)

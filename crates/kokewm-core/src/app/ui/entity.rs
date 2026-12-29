@@ -33,7 +33,8 @@ use super::layouts::job::BuiltDecoration;
 use super::layouts::{Lane, LayoutToken};
 use super::playback::Prepared;
 use super::pointer::Declared;
-use super::revision::{HeldTree, UiRevisionId, UiSceneRevision};
+use super::revision::{UiRevisionId, UiSceneRevision};
+use super::window_tree::WindowTree;
 
 /// The insets of kokeWM's emergency frame (m6-plan 4.5, ADR-031 decision 43: top 28, the
 /// other sides 3): `app::ui::emergency`'s.
@@ -120,8 +121,8 @@ pub(crate) enum Proposal {
     Emergency,
     /// A tree to build.
     Laid {
-        /// The tree (let go of off the loop: `revision::HeldTree`).
-        tree: HeldTree,
+        /// The tree (let go of off the loop: `revision::HeldTree`) and the names it goes by.
+        tree: WindowTree,
         /// The window's combination of it.
         combination: Combination,
         /// What it holds in the combination and where it is built.
@@ -568,10 +569,14 @@ impl<S: PartialOrd + Copy> UiEntity<S> {
                 facts,
                 declared,
                 ..
-            } => Shown::Decorated {
-                revision: UiSceneRevision::built(tree.into_arc(), built, motion, &facts.facts()),
-                declared,
-            },
+            } => {
+                let under = Arc::clone(tree.under());
+                let tree = tree.into_tree().into_arc();
+                Shown::Decorated {
+                    revision: UiSceneRevision::built(tree, built, motion, &facts.facts(), &under),
+                    declared,
+                }
+            }
             Proposal::Bare => Shown::Bare,
             Proposal::Emergency => Shown::Emergency,
         };

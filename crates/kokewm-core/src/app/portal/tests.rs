@@ -32,6 +32,7 @@ use crate::output::configure::HeadId;
 use crate::output::render_state::show_frame;
 use crate::testkit::client::{ClientToplevel, ShmContents, TestClient};
 use crate::testkit::daemons::{BusKind, PrivateBus};
+use crate::testkit::fake_cast_stream::FakeCastStreams;
 use crate::testkit::fixture::Fixture;
 use crate::testkit::sandbox::Sandbox;
 
@@ -922,6 +923,7 @@ fn a_face_whose_name_another_process_owns_is_not_published() {
     let other_state = DisplayState {
         monitors: vec![Monitor {
             id: id("OTHER-1", "OTH", "other", "9"),
+            instance: 1,
             display_name: "other".into(),
             builtin: false,
             modes: Vec::new(),
@@ -1359,6 +1361,7 @@ fn dp2_state() -> DisplayState {
     DisplayState {
         monitors: vec![Monitor {
             id: dp2.clone(),
+            instance: 5,
             display_name: "GSM 27GN950".into(),
             builtin: false,
             modes: vec![MonitorMode {
@@ -1530,7 +1533,8 @@ fn only_the_portal_backend_casts_and_a_session_answers_its_owner_on_a_private_bu
     assert_eq!(
         cast.source,
         CastSource::Monitor {
-            connector: "DP-2".into()
+            connector: "DP-2".into(),
+            instance: 5
         }
     );
     assert_eq!(cast.cursor, CursorMode::Metadata);
@@ -1626,6 +1630,137 @@ fn a_window_streams_parameters_tell_the_size_its_share_shows_on_a_private_bus() 
     assert_eq!(size(&second), (80, 60), "a later stream: the size then");
     assert_eq!(size(&first), (64, 48), "the first stream keeps its own");
     drop(service);
+}
+
+/// ADR-051 on a private bus: `RecordVirtual` as xdg-desktop-portal-gnome 51 calls it (the
+/// record of its order against Mutter 51): the stream's parameters are empty, for its consumer
+/// chooses the size, and `Start` starts a cast of a virtual monitor; only the backend may.
+#[test]
+fn a_virtual_monitor_is_recorded_without_parameters_on_a_private_bus() {
+    use koke_dbus::mutter::{CastSource, CursorMode};
+    use zbus::zvariant::OwnedObjectPath;
+
+    let sandbox = sandbox("sv");
+    let bus = PrivateBus::start(&sandbox, BusKind::Session, &[]).expect("a bus");
+    let fake = Arc::new(FakeMutterBackend::new(dp2_state(), FakeAnswers::Answer));
+    let (service, _handle, events) = start(address(&bus), fake.clone());
+    assert_eq!(events.recv_timeout(TIMEOUT), Ok(DbusEvent::Ready));
+    let other = Client::connect(&address(&bus)).unwrap().conn;
+    let backend = Client::connect(&address(&bus)).unwrap().conn;
+    backend.request_name(PORTAL_BACKEND).unwrap();
+    let no_props: Props = Props::new();
+    let reply = cast_call(
+        &backend,
+        SCREEN_CAST_PATH,
+        SCREEN_CAST,
+        "CreateSession",
+        &(&no_props,),
+    )
+    .expect("a session");
+    let session: OwnedObjectPath = reply.body().deserialize().unwrap();
+
+    let embedded: Props = [("cursor-mode".to_owned(), OwnedValue::from(1_u32))].into();
+    let record = |conn| {
+        let args = (&embedded,);
+        cast_call(conn, session.as_str(), CAST_SESSION, "RecordVirtual", &args)
+    };
+    assert_eq!(
+        error_name(record(&other)),
+        "org.freedesktop.DBus.Error.AccessDenied"
+    );
+    let reply = record(&backend).expect("a stream");
+    let stream: OwnedObjectPath = reply.body().deserialize().unwrap();
+    let parameters: Props = zbus::blocking::fdo::PropertiesProxy::builder(&backend)
+        .destination(SCREEN_CAST)
+        .unwrap()
+        .path(stream.as_str())
+        .unwrap()
+        .build()
+        .unwrap()
+        .get(CAST_STREAM.try_into().unwrap(), "Parameters")
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert!(parameters.is_empty(), "{parameters:?}");
+
+    cast_call(&backend, session.as_str(), CAST_SESSION, "Start", &()).expect("started");
+    let casts = fake.casts();
+    let [cast] = &casts[..] else {
+        panic!("one cast: {casts:?}");
+    };
+    assert_eq!(cast.source, CastSource::Virtual);
+    assert_eq!(cast.cursor, CursorMode::Embedded);
+    drop(service);
+}
+
+/// ADR-051 on a private bus, answered by the compositor: unless `[capture] virtual_monitor` is
+/// on, `RecordVirtual` itself fails, as it does where nobody has the method, and no cast is
+/// asked for. The session stays: its owner records another source, starts it and stops it.
+#[test]
+fn a_refused_virtual_monitor_leaves_its_session_on_a_private_bus() {
+    for (name, on) in [("sv-off", false), ("sv-on", true)] {
+        let sandbox = sandbox(name);
+        let bus = PrivateBus::start(&sandbox, BusKind::Session, &[]).expect("a bus");
+        let mut fixture = Fixture::new().expect("a fixture");
+        fixture.state_mut().allow_virtual_monitors(on);
+        let streams = FakeCastStreams::default();
+        fixture.state_mut().serve_casts(Box::new(streams.clone()));
+        let (mut event_loop, backend) = main_loop();
+        let (service, handle, events) = start(address(&bus), backend);
+        fixture.state_mut().link_portal(handle);
+        assert_eq!(events.recv_timeout(TIMEOUT), Ok(DbusEvent::Ready));
+
+        let (done_tx, done) = mpsc::channel();
+        let client_address = address(&bus);
+        let client = thread::spawn(move || {
+            let run = || -> zbus::Result<Vec<String>> {
+                let conn = Client::connect(&client_address)?.conn;
+                conn.request_name(PORTAL_BACKEND)?;
+                let none = Props::new();
+                let (path, face) = (SCREEN_CAST_PATH, SCREEN_CAST);
+                let made = cast_call(&conn, path, face, "CreateSession", &(&none,))?;
+                let session: zbus::zvariant::OwnedObjectPath = made.body().deserialize()?;
+                let (path, face) = (session.as_str(), CAST_SESSION);
+                let monitor = ("fixture-1", &none);
+                let calls = [
+                    cast_call(&conn, path, face, "RecordVirtual", &(&none,)),
+                    cast_call(&conn, path, face, "RecordMonitor", &monitor),
+                    cast_call(&conn, path, face, "Start", &()),
+                    cast_call(&conn, path, face, "Stop", &()),
+                ];
+                let ends = calls.map(|call| match call {
+                    Ok(_) => "ok".to_owned(),
+                    refused => error_name(refused),
+                });
+                Ok(ends.into())
+            };
+            let _ = done_tx.send(run().map_err(|e| e.to_string()));
+        });
+
+        let start = MonotonicClock.now();
+        let mut ends = None;
+        while ends.is_none() || fixture.state().casts_running() > 0 {
+            event_loop
+                .dispatch(Some(Duration::from_millis(5)), &mut fixture)
+                .expect("a dispatch");
+            for stream in streams.opened() {
+                stream.ready(42);
+            }
+            fixture.state_mut().dispatch_casts();
+            ends = ends.or_else(|| done.try_recv().ok());
+            let waited = MonotonicClock.now().saturating_duration_since(start);
+            assert!(waited < TIMEOUT, "on: {on}: {ends:?}");
+        }
+        client.join().expect("the client");
+        let recorded = match on {
+            true => "ok",
+            false => "org.freedesktop.DBus.Error.Failed",
+        };
+        let ends = ends.expect("the calls").expect("a session");
+        assert_eq!(ends, [recorded, "ok", "ok", "ok"], "on: {on}");
+        assert_eq!(streams.opened().len(), 1 + usize::from(on));
+        drop(service);
+    }
 }
 
 /// m3-plan P5: a cast the compositor did not start before the face's deadline fails its

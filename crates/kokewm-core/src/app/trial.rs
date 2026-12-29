@@ -211,6 +211,28 @@ impl<E: BuiltinEffect> Trials<E> {
         }
     }
 
+    /// How many times [`Self::reopen`] tries, a millisecond apart (at least 10 s): far longer
+    /// than a child takes from its fork to its exec, even on a loaded machine.
+    #[cfg(test)]
+    const REOPEN_TRIES: usize = 10_000;
+
+    /// Opens the markers of `place` again, after an earlier `Trials` there was dropped (a
+    /// test's next session): while a child another test forked still holds the lock (its copy
+    /// of the descriptor, until it execs:
+    /// `a_next_session_waits_out_a_forked_childs_copy_of_the_lock`), the directory is tried
+    /// again, up to [`Self::REOPEN_TRIES`] times.
+    #[cfg(test)]
+    pub(crate) fn reopen<'a>(place: impl Fn() -> TrialPlace<'a>) -> Self {
+        for _ in 1..Self::REOPEN_TRIES {
+            let trials = Self::open(place());
+            if trials.markers() != Markers::Off(MarkersOff::Held) {
+                return trials;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Self::open(place())
+    }
+
     fn off(why: MarkersOff) -> Self {
         Self {
             mode: Mode::Off(why),

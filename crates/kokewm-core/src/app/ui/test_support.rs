@@ -175,7 +175,7 @@ pub(crate) fn apply(
     changes: &[UiChange],
     windows: &[u32],
 ) -> UiDeclarations {
-    let applied = declared.apply(changes, &world(windows), &|_: &[u8]| true);
+    let applied = declared.apply(changes, &world(windows), &|_: &[u8]| true, &());
     assert_eq!(applied.refused, [], "every change is taken");
     applied.declarations
 }
@@ -186,7 +186,9 @@ pub(crate) fn proposal(top: u32, combination: u8) -> crate::app::ui::entity::Pro
     let combination = koke_ui::Combination(combination);
     crate::app::ui::entity::Proposal::Laid {
         presence: koke_ui::presence(&tree, combination),
-        tree: crate::app::ui::revision::HeldTree::new(tree),
+        tree: crate::app::ui::window_tree::WindowTree::of_every_window(
+            crate::app::ui::revision::HeldTree::new(tree),
+        ),
         combination,
         facts: crate::app::ui::entity::OwnedFacts::default(),
         declared: Some(crate::app::ui::pointer::Declared {

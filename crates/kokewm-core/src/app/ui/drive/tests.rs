@@ -1064,6 +1064,33 @@ fn a_title_change_asks_the_host_for_its_rebuild() {
     assert_eq!(numbers, [2], "the next notice, once the first was answered");
 }
 
+/// A client that draws in a desynchronized subsurface alone commits its toplevel no more: its
+/// new title is the decoration's with the subsurface's commit.
+#[test]
+fn a_title_change_is_followed_from_a_subsurfaces_commit() {
+    let (mut hosted, mut client, toplevel, id) = hosted_window(rebuilt_bar(30));
+    let sub = (client.create_subsurface(toplevel, (0, 0))).expect("a subsurface");
+    client.commit(toplevel).expect("a commit");
+    hosted.fixture.settle(&mut [&mut client]).expect("settled");
+    let [first] = &hosted.notices()[..] else {
+        panic!("one notice");
+    };
+    hosted.send(vec![Command::UiPatch(UiPatch {
+        slot: UiSlotId(1),
+        ops: Vec::new(),
+        window: Some(bridge::policy_window(id)),
+        revision: 1,
+        rebuild_id: Some(first.rebuild_id),
+    })]);
+    client.set_title(toplevel, "two").expect("a title");
+    (client.attach_subsurface_shm(sub, white(64, 48))).expect("drawn");
+    hosted.fixture.settle(&mut [&mut client]).expect("settled");
+    let numbers: Vec<u32> = hosted.notices().iter().map(|n| n.rebuild_id).collect();
+    assert_eq!(numbers, [2], "the title's");
+    let known = hosted.fixture.state().windows().facts(id);
+    assert_eq!(known.map(|facts| &*facts.title), Some("two"));
+}
+
 /// The host's connection ends (it closed it here; kokeWM's cut for missed pings ends it the
 /// same way) without its process's exit being seen first. A window whose notice was in flight
 /// is told again once the next host declares its UI (rebuild's "the host's going"; m6-plan
@@ -2888,6 +2915,7 @@ mod loop_audit;
 mod loop_budget;
 mod motion_outputs;
 mod motion_target;
+mod names;
 mod rounded_input;
 #[cfg(feature = "gpu-tests")]
 mod rounded_input_gpu;

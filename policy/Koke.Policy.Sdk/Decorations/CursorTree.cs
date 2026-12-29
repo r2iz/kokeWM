@@ -35,7 +35,7 @@ static class CursorTree
     /// <exception cref="DecorationException">kokeWM does not take it as a cursor's of that kind: the message says why.</exception>
     public static void Check(UiNode root, bool live)
     {
-        foreach (var node in Nodes(root))
+        foreach (var node in WindowlessTree.Nodes(root))
         {
             if (Refusal(node, live) is { } why) throw new DecorationException(why);
         }
@@ -94,24 +94,12 @@ static class CursorTree
     /// <exception cref="DecorationException">kokeWM does not take it as a cursor's: the message says why.</exception>
     public static (UiNode Root, IReadOnlyList<UiImage> Images) Resolve(Node root)
     {
-        ArgumentNullException.ThrowIfNull(root);
-        var evaluation = new Evaluation(
-            atom => throw new DecorationException($"a cursor's tree reads no window's state (it has no window), not {Evaluation.Describe(atom)}"),
-            "", "", insets: false, stage5: true);
-        var built = evaluation.Run(() => Resolver.Tree(root, "Cursor", new DecorationState(evaluation), evaluation));
-        if (evaluation.ReadTitle || evaluation.ReadAppId)
-            throw new DecorationException("a cursor's tree reads no window's title or app id (it has no window)");
-        if (evaluation.Bindables.Count > 0)
-            throw new DecorationException("a cursor's tree reads no bindable (it is declared once)");
-        var merger = new Merger(1, null);
-        var tree = merger.Root([built]) ?? throw new InvalidOperationException("one run's tree has one root");
-        if (merger.Nodes > MaxNodes) throw new DecorationException($"a cursor's tree has at most {MaxNodes} nodes, not {merger.Nodes}");
-        if (merger.SumOver() is { } over) throw new DecorationException($"a cursor's tree holds more than {over}");
-        foreach (var node in Nodes(tree))
+        var (tree, images) = WindowlessTree.Resolve(root, "Cursor", "a cursor's tree", MaxNodes);
+        foreach (var node in WindowlessTree.Nodes(tree))
         {
             if (Unused(node) is { } what) throw new DecorationException($"a cursor's tree has no {what}");
         }
-        return (tree, [.. evaluation.Images.Values]);
+        return (tree, images);
     }
 
     /// <summary>
@@ -121,12 +109,10 @@ static class CursorTree
     /// a border, as koke-ui's scene draws one, only with a width and a color that is not
     /// transparent (without a color it is transparent).
     /// </summary>
-    public static bool Draws(UiNode root) => Nodes(root).Any(node =>
+    public static bool Draws(UiNode root) => WindowlessTree.Nodes(root).Any(node =>
         node.Content is UiContent.Image
         || node.Style is { Fill: UiFill.Solid or UiFill.Image }
         || node.Style is { BorderWidth: > 0, BorderColor.Rgba: var rgba } && (rgba & 0xFF) != 0);
-
-    static IEnumerable<UiNode> Nodes(UiNode node) => [node, .. node.Children.SelectMany(Nodes)];
 
     // What `node` has that kokeWM refuses in a cursor's tree, or (a window's text) that it would
     // draw nothing of; null: none.

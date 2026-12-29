@@ -32,6 +32,12 @@ impl<R: Renderer> BlendedElement<R> {
         }
     }
 
+    /// Whether what it mixes writes a texture that lives past the frame
+    /// ([`super::AeroElement::writes_shared`]).
+    pub(super) fn writes_shared(&self) -> bool {
+        matches!(&*self.inner, UiElement::Aero(e) if e.writes_shared())
+    }
+
     /// The blend.
     #[cfg(test)]
     pub(crate) fn blend(&self) -> BlendMode {

@@ -410,6 +410,7 @@ fn light(head: &LitHead, now: &DeviceSnapshot) -> Result<Vec<PropertyWrite>, Pla
         &color_properties(head, on_connector, on_crtc),
         head.color.colorspace,
         head.color.metadata_blob,
+        None,
         head.color.max_bpc,
     )
     .map_err(|source| PlanError::Color {
@@ -505,6 +506,7 @@ fn color_properties(
         hdr_output_metadata: id(on_connector, "HDR_OUTPUT_METADATA"),
         max_bpc: id(on_connector, "max bpc"),
         gamma_lut: id(on_crtc, "GAMMA_LUT"),
+        gamma_steps: None,
         degamma_lut: id(on_crtc, "DEGAMMA_LUT"),
         ctm: id(on_crtc, "CTM"),
         link_status: on_connector

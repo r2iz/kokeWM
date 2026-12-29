@@ -68,6 +68,31 @@ public class ChangesTests
         Assert.Equal(R(50, 60, 400, 300), In(changes.World, 2).Rect);
     }
 
+    /// <summary>
+    /// As kokeWM does: coordinates take no window to a virtual output, whose picture others see; one that is on it
+    /// stays on it while it is over it.
+    /// </summary>
+    [Fact]
+    public void APlaceTakesNoWindowToAVirtualOutput()
+    {
+        var world = DeskWith(1);
+        var shared = world.Outputs[1] with { Identity = new HeadIdentity { Make = "kokeWM", Model = "Virtual", Connector = "VIRTUAL-1" } };
+        world = world with { Outputs = [world.Outputs[0], shared] };
+
+        var changes = new Changes(world).Place(Id(1), R(1800, 0, 400, 300));
+        Assert.Equal(0u, In(changes.World, 1).Output?.Value);
+        changes.Place(Id(1), R(2000, 0, 400, 300));
+        Assert.Null(In(changes.World, 1).Output);
+
+        var sent = In(world, 1) with { Rect = R(2000, 0, 400, 300), Output = shared.Id };
+        changes = new Changes(world with { Windows = [sent] }).Place(Id(1), R(1800, 0, 400, 300));
+        Assert.Equal(shared.Id, In(changes.World, 1).Output);
+        changes.Place(Id(1), R(100, 0, 400, 300));
+        Assert.Equal(0u, In(changes.World, 1).Output?.Value);
+        changes.Place(Id(1), R(2000, 0, 400, 300));
+        Assert.Null(In(changes.World, 1).Output);
+    }
+
     /// <summary>As kokeWM does: a window is on the output it overlaps most.</summary>
     [Fact]
     public void APlacedWindowIsOnTheOutputItOverlapsMost()

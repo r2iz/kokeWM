@@ -587,6 +587,67 @@ fn the_cursor_is_drawn_on_every_output_it_touches() {
     assert!(fixture.state_mut().scene_cursor(right).is_some());
 }
 
+/// A cursor surface is on every output that has a pixel of it: its hotspot and the pointer are
+/// rounded each by itself to the output's pixels, and the last ones can lie past the output's
+/// logical size.
+#[test]
+fn a_cursor_surface_shows_down_to_its_last_pixel() {
+    let on = |scale: u32, mode: (i32, i32), pointer: f64, hotspot: i32, side: i32| {
+        let (mut fixture, mut client) = on_wide_window((100.0, 20.0));
+        let left = fixture.output_id();
+        fixture.change_outputs(&[(left, frame(mode, scale))]);
+        client
+            .set_cursor_surface((side, side), (hotspot, 0))
+            .expect("a cursor surface");
+        fixture.roundtrip(&mut client).expect("a roundtrip");
+        fixture.pointer_at(pointer, 20.0);
+        let drawn = cursor(&mut fixture).is_some();
+        draw_every_output(&mut fixture, &mut client);
+        let names = client.cursor_output_names().expect("a cursor surface");
+        assert_eq!(
+            names.iter().any(|name| name == LEFT),
+            drawn,
+            "{mode:?} at {scale}"
+        );
+        drawn
+    };
+    // 640 and a third wide: its last pixel, 1920, begins at 640.
+    assert!(on(360, (1921, 1080), 639.0, -1, 16));
+    // Pixel 2 less 24 is -22, and 15 are 23 pixels: up to the first one.
+    assert!(on(180, (1920, 1200), 1.0, 16, 15));
+    assert!(!on(180, (1920, 1200), 1.0, 17, 15), "a pixel less");
+}
+
+/// The same beside another output: from the pointer there, the cursor reaches back over the edge.
+#[test]
+fn a_cursor_surface_shows_on_the_last_pixel_beside_a_seam() {
+    let (mut fixture, mut client) = on_wide_window((100.0, 20.0));
+    let [left, right] = fixture.output_ids()[..] else {
+        panic!("two outputs");
+    };
+    let beside = OutputFrame::new(
+        Point::new(1097, 0),
+        Size::new(1280, 800).expect("a size"),
+        Scale120::ONE,
+        Transform::Normal,
+    )
+    .expect("a frame");
+    fixture.change_outputs(&[(left, frame((1920, 1200), 210)), (right, beside)]);
+    client
+        .set_cursor_surface((16, 16), (2, 2))
+        .expect("a cursor surface");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+
+    // Pixel 1923 less 4.
+    fixture.pointer_at(1099.0, 20.0);
+    assert_eq!(drawn_surface(&mut fixture).1, (1919, 35 - 4));
+    draw_every_output(&mut fixture, &mut client);
+    let names = client.cursor_output_names().expect("a cursor surface");
+    assert_eq!(names, [LEFT, RIGHT]);
+    fixture.pointer_at(1100.0, 20.0);
+    assert!(cursor(&mut fixture).is_none());
+}
+
 /// How many cursor images the fixture's cursor keeps (the census).
 fn kept_images(fixture: &Fixture) -> u64 {
     fixture

@@ -31,6 +31,8 @@ pub(crate) struct FrameFacts {
     pub(crate) maximized: bool,
     /// Its title.
     pub(crate) title: String,
+    /// Its app ID, which the frame does not show: a rule may name both (ADR-045).
+    pub(crate) app_id: String,
 }
 
 #[derive(Debug)]
@@ -158,7 +160,7 @@ fn lay(facts: &FrameFacts, pointer: &PointerState, measure: &dyn TextMeasure) ->
     let window = WindowFacts {
         states: super::states(facts.focused, facts.maximized),
         title: &facts.title,
-        app_id: "",
+        app_id: &facts.app_id,
     };
     let laid = layout(&LayoutInput::new(
         &tree, &selection, &window, facts.size, measure,

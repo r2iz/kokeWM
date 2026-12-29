@@ -3,6 +3,8 @@
 //! (`RemoteRequest`) and over EI (the testkit's client). The keys and buttons reach the
 //! window as a user's do, and go up with whoever sent them.
 
+mod virtual_outputs;
+
 use std::time::Duration;
 
 use koke_dbus::Reply;
@@ -17,6 +19,7 @@ use wayland_client::protocol::wl_pointer::{Axis, AxisSource as WlAxisSource};
 use super::CONNECTIONS;
 use crate::app::census_keys::{EI_CONNECTIONS, REMOTE_DESKTOPS};
 use crate::app::ei_connections::EiConnectionId;
+use crate::app::screencast::switchable::{SWITCHABLE, ShareTarget};
 use crate::config::KeyboardConfig;
 use crate::testkit::client::{SeatEvent, TestClient};
 use crate::testkit::ei_client::EiClient;
@@ -66,8 +69,13 @@ impl Desk {
     }
 
     pub(in crate::app) fn start(&mut self, n: u64) -> LockKeys {
+        self.start_sharing(n, Vec::new())
+    }
+
+    /// Session `n` starts, with the casts of its screen cast session.
+    fn start_sharing(&mut self, n: u64, casts: Vec<CastId>) -> LockKeys {
         let (answer, reply) = Reply::channel();
-        self.ask(RemoteRequest::Start(session(n), answer));
+        self.ask(RemoteRequest::Start(session(n), casts, answer));
         reply.wait_blocking(LONG).expect("started")
     }
 
@@ -655,6 +663,77 @@ fn the_user_takes_the_desktop_back_on_the_lock() {
     assert_eq!(desk.keys(), []);
 }
 
+const SHARING: &str = r#"
+[bindings]
+"Mod+F1" = "share-focused-window"
+"Mod+F2" = { action = "share-focused-output", repeat = true }
+"Mod+F3" = "share-nothing"
+"Mod+F4" = "send-to-virtual-output"
+"Mod+F5" = "pointer-to-virtual-output"
+"#;
+
+/// What shows others more is the user's own keys' alone to do (ADR-051): a session's key does
+/// none of it, nor does the user's with a session's modifier; neither reaches the window. A
+/// session may end the share.
+#[test]
+fn a_session_shows_nobody_more_by_a_key() {
+    let [key_f2, key_f3, key_f4, key_f5] = [60, 61, 62, 63];
+    let mut desk = Desk::new();
+    let config = crate::config::parse(SHARING).expect("a configuration");
+    let state = desk.fixture.state_mut();
+    state.use_config(config);
+    state.serve_casts(Box::new(FakeCastStreams::default()));
+    let (answer, _reply) = Reply::channel();
+    let share = CastRequest {
+        id: CastId::from_raw(7),
+        source: CastSource::Window { id: SWITCHABLE },
+        cursor: CursorMode::Hidden,
+    };
+    state.start_cast(share, answer);
+    let mode = crate::app::virtual_outputs::mode(1280, 720, 60).expect("a mode");
+    state.want_virtual_output(mode).expect("room");
+    let window = state.windows().focus().expect("a window");
+    let made = desk.fixture.follow_virtual_outputs()[0];
+    desk.start(1);
+    let now = |desk: &Desk| {
+        let state = desk.fixture.state();
+        let on = state.windows().output_of(window);
+        (state.switchable_shares(), on, state.pointer_output())
+    };
+    let before = now(&desk);
+    assert_eq!(before.0, [ShareTarget::Nothing]);
+    let press = |desk: &mut Desk, by_session: bool, code: u32, pressed: bool| {
+        if by_session {
+            desk.key(1, code, pressed);
+        } else {
+            desk.fixture.key(code, pressed);
+        }
+    };
+    for (modifier, key) in [(true, true), (true, false), (false, true)] {
+        for code in [KEY_F1, key_f2, key_f4, key_f5] {
+            press(&mut desk, modifier, KEY_LEFTMETA, true);
+            press(&mut desk, key, code, true);
+            assert_eq!(now(&desk), before, "{code}: {modifier}, {key}");
+            press(&mut desk, key, code, false);
+            press(&mut desk, modifier, KEY_LEFTMETA, false);
+            let keys = desk.keys();
+            assert!(keys.iter().all(|(k, _)| *k != code), "{code}: {keys:?}");
+        }
+    }
+
+    desk.fixture.key_combo(&[KEY_LEFTMETA, KEY_F1]);
+    assert_eq!(now(&desk).0, [ShareTarget::Window(window)]);
+    for (code, pressed) in [(KEY_LEFTMETA, true), (key_f3, true), (key_f3, false)] {
+        desk.key(1, code, pressed);
+    }
+    assert_eq!(now(&desk).0, [ShareTarget::Nothing], "ended");
+    // A session that holds the modifier too does not keep the user from it.
+    desk.fixture.key_combo(&[KEY_LEFTMETA, key_f4]);
+    assert_eq!(now(&desk).1, Some(made));
+    desk.fixture.key_combo(&[KEY_LEFTMETA, key_f5]);
+    assert_eq!(now(&desk).2, Some(made));
+}
+
 /// Mod+Shift+F12 on the user's own keyboard ends every session, whatever it holds; a
 /// session's own never does. The face is told, and the window sees no F12.
 #[test]
@@ -713,9 +792,7 @@ fn an_absolute_motion_is_in_its_casts_picture() {
     let window = state.portal_windows()[0].id;
     let mut replies = Vec::new();
     for (id, source) in [
-        CastSource::Monitor {
-            connector: "fixture-2".into(),
-        },
+        crate::app::portal::recorded(&state.outputs, "fixture-2"),
         CastSource::Window { id: window },
     ]
     .into_iter()

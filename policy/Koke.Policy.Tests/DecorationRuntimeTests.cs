@@ -255,6 +255,162 @@ public class DecorationRuntimeTests
         Assert.Equal([UiMask.Of(0), UiMask.Of(1)], texts.Select(n => n.Present));
     }
 
+    // What a window is called is in its tree while it has the focus alone.
+    sealed class CalledInFocus : DecorationComponent
+    {
+        protected override Node Build(DecorationState state) => new Column
+        {
+            Children =
+            [
+                new Text(state.Focused ? $"{state.Title} of {state.AppId}" : "-") { Key = "title" },
+                new ClientArea(),
+            ],
+        };
+    }
+
+    // The same past the space: the 8 atoms read before the focus take it all.
+    sealed class CalledPastTheSpace : DecorationComponent
+    {
+        protected override Node Build(DecorationState state)
+        {
+            bool[] before =
+            [
+                state.Hovered, state.Pressed, state.Maximized, state.Fullscreen,
+                state.SnappedLeft, state.SnappedRight, state.SnappedTop, state.SnappedBottom,
+            ];
+            return new Column
+            {
+                Children =
+                [
+                    new Text(state.Focused ? $"{state.Title} of {state.AppId}" : "-") { Key = "title", Opacity = before.Any(on => on) ? 0.5f : 1 },
+                    new ClientArea(),
+                ],
+            };
+        }
+    }
+
+    [Fact]
+    public void ATextFirstReadInAWindowsRebuildIsDeclaredBeforeItIsShown()
+    {
+        (DecorationComponent, PrecomputeLimits)[] cases =
+        [
+            (new CalledInFocus(), new PrecomputeLimits { SpaceAtoms = 0, Clock = new StepClock() }),
+            (new CalledPastTheSpace(), new PrecomputeLimits { Clock = new StepClock() }),
+        ];
+        foreach (var (decoration, limits) in cases)
+        {
+            var set = Set(Stage3(), limits, decoration);
+            var declared = Declare(set.Open(World()));
+            Assert.Equal(new UiRebuildInputs { Atoms = [State(UiStateAtom.Focused)] }, declared.Decoration!.RebuildOn);
+            var world = World(title: "Bank");
+            var commands = Handle(set, new Event.UiStateNotice(declared.Slot, Window1, [true], declared.Revision, 3), world);
+            Assert.Equal(2, commands.Count);
+            // kokeWM is not to ask for this tree when the title changes: it is answered without.
+            var answer = Assert.IsType<Command.UiPatch>(commands[0]);
+            Assert.Equal((Window1, 3u, declared.Revision), (answer.Window!.Value, answer.RebuildId!.Value, answer.Revision));
+            Assert.Equal([" of "], Texts(answer));
+            var again = Assert.IsType<Command.UiDeclare>(commands[1]);
+            Assert.NotEqual(declared.Revision, again.Revision);
+            Assert.Equal(new UiRebuildInputs { Atoms = [State(UiStateAtom.Focused)], Title = true, AppId = true }, again.Decoration!.RebuildOn);
+            // The new declaration's notices: the window is called so in its tree, and nothing is learned again.
+            string app = world.Window(Window1)!.AppId;
+            foreach (var (title, id) in new[] { ("Bank", 4u), ("News", 5u) })
+            {
+                var patch = Patch(Handle(set, new Event.UiStateNotice(declared.Slot, Window1, [true], again.Revision, id), World(title: title)));
+                Assert.Equal(id, patch.RebuildId);
+                Assert.Equal([$"{title} of {app}"], Texts(patch));
+            }
+            // Without the focus it is called nothing, which the declaration is told of all the same.
+            Assert.Empty(Texts(Patch(Handle(set, new Event.UiStateNotice(declared.Slot, Window1, [false], again.Revision, 6), world))));
+        }
+    }
+
+    // Its Build with the focus takes a window that is called something alone.
+    sealed class Initialed(Func<DecorationState, Node[]> focused) : DecorationComponent
+    {
+        protected override Node Build(DecorationState state) => new Column { Children = [.. state.Focused ? focused(state) : [], new ClientArea()] };
+    }
+
+    [Fact]
+    public void ABuildThatTakesNoEmptyTextIsAskedAgainWithTheWindows()
+    {
+        // Out of the empty text's range, and (a DecorationException) two siblings of one key.
+        (Func<DecorationState, Node[]> Focused, string Shown)[] cases =
+        [
+            (state => [new Text($"{state.Title[0]}")], "B"),
+            (state => [new Text(state.Title) { Key = state.Title }, new Text("-") { Key = "" }], "Bank"),
+        ];
+        foreach (var (focused, shown) in cases)
+        {
+            var set = Set(Stage3(), new PrecomputeLimits { SpaceAtoms = 0, Clock = new StepClock() }, new Initialed(focused));
+            var declared = Declare(set.Open(World()));
+            var commands = Handle(set, new Event.UiStateNotice(declared.Slot, Window1, [true], declared.Revision, 3), World(title: "Bank"));
+            Assert.Equal(2, commands.Count);
+            var answer = Assert.IsType<Command.UiPatch>(commands[0]);
+            Assert.Equal(3u, answer.RebuildId);
+            Assert.Empty(answer.Ops);
+            var again = Assert.IsType<Command.UiDeclare>(commands[1]);
+            Assert.True(again.Decoration!.RebuildOn!.Title);
+            var patch = Patch(Handle(set, new Event.UiStateNotice(declared.Slot, Window1, [true], again.Revision, 4), World(title: "Bank")));
+            Assert.Contains(shown, patch.Ops.OfType<UiOp.Insert>().Select(op => op.Node.Content).OfType<UiContent.Text>().Select(t => Assert.IsType<UiText.Literal>(t.Value).Value));
+        }
+    }
+
+    [Fact]
+    public void ABuildThatThrowsWithItsWindowsTextsThrows()
+    {
+        var set = Set(Stage3(), new PrecomputeLimits { SpaceAtoms = 0, Clock = new StepClock() }, new Initialed(state => throw new InvalidOperationException(state.Title)));
+        var declared = Declare(set.Open(World()));
+        var again = Assert.IsType<Command.UiDeclare>(Handle(set, new Event.UiStateNotice(declared.Slot, Window1, [true], declared.Revision, 3), World(title: "Bank"))[^1]);
+        var thrown = Assert.Throws<InvalidOperationException>(() => Handle(set, new Event.UiStateNotice(declared.Slot, Window1, [true], again.Revision, 4), World(title: "Bank")));
+        Assert.Equal("Bank", thrown.Message);
+    }
+
+    // With the focus it reads the title, and one more state if `urgent`. Its insets read a state too:
+    // past the time, which they take while `Slow`, its slot is refused.
+    sealed class CalledSlowly(HandClock clock, bool urgent) : DecorationComponent
+    {
+        public bool Slow { get; set; }
+
+        protected override Insets Insets(DecorationState state)
+        {
+            if (Slow) clock.Advance(TimeSpan.FromMilliseconds(100));
+            return new(top: state.Maximized ? 20u : 30u);
+        }
+
+        protected override Node Build(DecorationState state) => new Column
+        {
+            Children =
+            [
+                new Text(state.Focused ? state.Title : "-") { Key = "title", Opacity = urgent && state.Focused && state.Urgent ? 0.5f : 1 },
+                new ClientArea(),
+            ],
+        };
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheTextsAreDeclaredThoughTheSlotIsPastItsTime(bool urgent)
+    {
+        var clock = new HandClock();
+        var slow = new CalledSlowly(clock, urgent);
+        var set = Set(Stage3(), new PrecomputeLimits { SpaceAtoms = 1, Clock = clock }, slow);
+        var declared = Declare(set.Open(World()));
+        Assert.Equal([State(UiStateAtom.Focused)], declared.Decoration!.RebuildOn!.Atoms);
+        slow.Slow = true;
+        var commands = Handle(set, new Event.UiStateNotice(declared.Slot, Window1, [true], declared.Revision, 3), World(title: "Bank"));
+        Assert.Equal(2, commands.Count);
+        Assert.Equal([""], Texts(Assert.IsType<Command.UiPatch>(commands[0])));
+        var again = Assert.IsType<Command.UiDeclare>(commands[1]);
+        Assert.Equal(new UiRebuildInputs { Atoms = [State(UiStateAtom.Focused)], Title = true }, again.Decoration!.RebuildOn);
+        Assert.Equal(declared.Decoration.Root, again.Decoration.Root);
+        var patch = Patch(Handle(set, new Event.UiStateNotice(declared.Slot, Window1, [true], again.Revision, 4), World(title: "Bank")));
+        Assert.Equal(["Bank"], Texts(patch));
+    }
+
+    static IEnumerable<string> Texts(Command.UiPatch patch) => patch.Ops.OfType<UiOp.SetText>().Select(op => Assert.IsType<UiText.Literal>(op.Text).Value);
+
     // Branchy's tree, whose slot runs (an empty title) take longer than a call's time once armed.
     sealed class SlowSlot : DecorationComponent
     {

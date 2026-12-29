@@ -320,12 +320,15 @@ impl State {
         self.lock_covered(id);
     }
 
-    /// The mirror `id` (a [reserved](Self::reserve_output_id) id) shows an image from now on,
-    /// or none (it went dark or away).
+    /// The screen of the mirror `id` (a [reserved](Self::reserve_output_id) id) is on from now on,
+    /// or not (it went dark or away). What it shows once it is on, [`Self::mirror_shows`] tells.
     pub(crate) fn set_mirror_lit(&mut self, id: OutputId, lit: bool) {
         if lit {
             self.lock.mirrors.insert(id);
-        } else if self.lock.mirrors.remove(&id) {
+            return;
+        }
+        self.outputs.mirror_went_dark(id);
+        if self.lock.mirrors.remove(&id) {
             self.lock_covered(id);
         }
     }
@@ -374,8 +377,9 @@ impl State {
     }
 
     /// The desktop was just hidden: an overview mode ends at once (ADR-027 decision 9), as
-    /// does a pick (m6-plan 4.6), the window shots not read back fail (judgment-log 149.8),
-    /// and so do the closed windows' ghosts (m4-plan 4.8), the
+    /// does a pick (m6-plan 4.6), the captures' frames under way are withdrawn (ADR-010
+    /// decision 20) and the shots not read back fail (judgment-log 149.8), the closed windows'
+    /// ghosts end (m4-plan 4.8), the
     /// policy is told, activations wait for the unlock, a first press of the exit binding is
     /// forgotten, the pointer's grab (a click, a move or resize, a popup's, a drag) ends (a
     /// move's snap is no drop), the keyboard and the pointer leave the desktop for the lock,
@@ -386,7 +390,7 @@ impl State {
         tracing::info!("session locking");
         self.end_overview(End::Lock);
         self.end_pick(Abort::Lock);
-        self.window_shots_locked();
+        self.withdraw_captures();
         self.end_ghosts();
         self.tell_policy(Change::Session(SessionEvent::Locked));
         self.activation_lock_changed(true);
@@ -412,6 +416,7 @@ impl State {
     /// the pointer to what is under it, and the activations that waited go on.
     fn lock_ended(&mut self) {
         input::cancel_gesture(self);
+        input::cancel_touches(self);
         tracing::info!("session unlocked");
         self.lock.surfaces.clear();
         self.lock.presented.clear();

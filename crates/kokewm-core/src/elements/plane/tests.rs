@@ -4,7 +4,7 @@
 //! corners are never opaque.
 
 use koke_geom::{Affine2, Homography, OutputPhysical, Point, Rect};
-use koke_render::ops::TextureColor;
+use koke_render::ops::{SqueezeLead, TextureColor};
 use smithay::{
     backend::{
         allocator::Fourcc,
@@ -364,7 +364,7 @@ fn a_projected_clipped_shapes_element_reaches_its_clipped_image() {
 /// is, a quarter turn and a flip, and cut fractionally.
 #[test]
 fn a_surface_cut_off_samples_the_part_of_its_buffer_left() {
-    let geometry = rect(10, 10, 100, 50);
+    let geometry = rect(10, 10, 100, 50).to_f64();
     let left = Rect::<f64, OutputPhysical>::from_edges(10.0, 10.0, 60.0, 60.0).expect("left");
     let right = Rect::<f64, OutputPhysical>::from_edges(60.0, 10.0, 110.0, 60.0).expect("right");
     let src = |x: f64, y: f64, w: f64, h: f64| {
@@ -526,6 +526,7 @@ fn an_element_with_a_users_shader_draws_its_surface_through_it() {
             from: frame,
             to: Rect::from_edges(20.0, 80.0, 30.0, 90.0).expect("a target"),
             t: 0.5,
+            leads: SqueezeLead::Bottom,
         },
         map: Affine2::identity(),
         part: MeshPart::WHOLE,

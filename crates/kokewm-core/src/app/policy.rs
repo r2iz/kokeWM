@@ -54,6 +54,7 @@ pub(crate) mod bridge;
 pub(crate) mod declarations;
 pub(crate) mod failover;
 pub(crate) mod images;
+pub(crate) mod messages;
 pub(crate) mod remote;
 mod shaders;
 #[cfg(all(test, feature = "testkit"))]
@@ -188,6 +189,9 @@ pub(crate) enum Decision {
     Dropped { seq: u64 },
     /// A policy host said `Hello` and was welcomed in `version`.
     Welcomed { version: u32 },
+    /// The policy host asked for the whole world and was sent it, after changes it may have lost:
+    /// what it answered until now may be of the world before them.
+    Resynced,
     /// The policy host declared an image (version 3).
     Image(DeclareImage),
     /// The policy host declared a shader (version 4).
@@ -232,8 +236,10 @@ pub(crate) trait PolicyPort {
     /// [`poll`](Self::poll).
     fn request(&mut self, kind: RequestKind, world: &World, now: MonoTime) -> RequestId;
 
-    /// Tells the policy of `ev`, which `world` already shows.
-    fn notify(&mut self, ev: Event, world: &World);
+    /// Tells the policy of `ev`, which `world` already shows. Returns whether it is on its way
+    /// to the policy, which has not handled it yet: not if no policy answers, if its version of
+    /// the contract has no such event, or if its connection broke.
+    fn notify(&mut self, ev: Event, world: &World) -> bool;
 
     /// Adds what the policy decided by `now` (when the port received it) and was not
     /// added before to `out`, in the order it decided. `now` never goes back.
@@ -329,6 +335,8 @@ pub(crate) struct PolicyLink {
     /// What is warned or said once a session: the kinds of commands refused for their version,
     /// the first declared effects, a host before the fourth stage on the emergency path.
     warned: BTreeSet<&'static str>,
+    /// When the user's messages went to the policy.
+    messages: messages::Messages,
     /// kokeWM gave up restarting the policy host, and no host was welcomed since.
     given_up: bool,
     /// How many policy hosts were welcomed, and how many batches reset the declarations,
@@ -386,6 +394,7 @@ impl PolicyLink {
             handed_back_to: None,
             rebuilds: BTreeMap::new(),
             warned: BTreeSet::new(),
+            messages: messages::Messages::default(),
             given_up: false,
             connections: 0,
             resets: 0,
@@ -659,12 +668,13 @@ impl State {
     /// When the loop wakes for the policy next ([`Self::policy_due`]): a deadline of a
     /// request, a ping, the end of the handshake.
     pub(crate) fn policy_deadline(&self) -> Option<MonoTime> {
-        // The decorations' configures, hand-overs and notices wait on the policy's timer
-        // too (their work runs at the end of the loop it wakes: `app::ui::drive`).
+        // The decorations' configures, hand-overs and notices and the overlays wait on the
+        // policy's timer too (their work runs at the end of the loop it wakes: `app::ui::drive`).
         [
             self.policy.port.next_deadline(),
             self.decorations_deadline(),
             self.declared_copy_deadline(),
+            self.overlays_deadline(),
         ]
         .into_iter()
         .flatten()
@@ -701,10 +711,13 @@ impl State {
     fn policy_world(&mut self) -> World {
         self.policy.serial += 1;
         let keyboard = self.keyboard_owner();
+        // Without a monitor there is no desktop to arrange, though virtual outputs go on.
+        let desktop = self.outputs.monitors().next().is_some();
+        let outputs = self.outputs.iter().filter(|_| desktop);
         bridge::world(
             self.policy.serial,
             &self.windows.world(),
-            self.outputs.iter(),
+            outputs,
             keyboard.as_ref(),
             self.pointer_location(),
         )
@@ -844,6 +857,7 @@ impl State {
         let handed_over = self.policy.port.toggle_fallback();
         tracing::info!(handed_over, "handing the policy over to FloatingPolicy");
         if handed_over {
+            self.clear_overlays();
             self.overview_downgraded();
             self.freeze_last_good();
             self.freeze_declared_copy();
@@ -954,6 +968,7 @@ impl State {
         // The notices told before this host (to the one that went, though a batch it sent
         // before its end was applied after it, or to none) end: it is told once it declares.
         self.policy_host_gone();
+        self.decorations_host_welcomed();
         tracing::info!(
             version,
             connections = self.policy.connections,
@@ -1155,16 +1170,17 @@ impl State {
         }
     }
 
-    /// Tells the policy of `event`, which needs no window of the world.
-    pub(super) fn tell_policy_event(&mut self, event: Event) {
+    /// Tells the policy of `event`, which needs no window of the world. Returns whether it is on
+    /// its way to the policy ([`PolicyPort::notify`]).
+    pub(super) fn tell_policy_event(&mut self, event: Event) -> bool {
         let world = self.policy_world();
-        self.notify_policy(event, &world);
+        self.notify_policy(event, &world)
     }
 
-    fn notify_policy(&mut self, event: Event, world: &World) {
+    fn notify_policy(&mut self, event: Event, world: &World) -> bool {
         #[cfg(test)]
         self.policy.record(&event);
-        self.policy.port.notify(event, world);
+        self.policy.port.notify(event, world)
     }
 
     /// Follows a change of the windows whose focus was `before`
@@ -1296,6 +1312,7 @@ impl State {
             }
             Decision::Dropped { seq } => self.answer_dropped(Some(seq)),
             Decision::Welcomed { version } => self.policy_welcomed(version),
+            Decision::Resynced => self.decorations_host_resynced(),
             Decision::Image(image) => self.policy_image_declared(image),
             Decision::Shader(shader) => self.policy_shader_declared(shader),
         }
@@ -1375,7 +1392,9 @@ impl State {
         let placement = match reply {
             Reply::Manage(reply) => {
                 let world = self.policy_world();
-                match check::manage(reply, &world) {
+                let parent = self.windows.parent(window);
+                let beside = parent.and_then(|parent| self.windows.output_of(parent));
+                match check::manage(reply, beside.map(bridge::policy_output), &world) {
                     Ok(checked) => bridge::placement(checked, self.policy.declarations.effects())
                         .inspect_err(|e| {
                             tracing::warn!(%e, "cannot place a new window there");
@@ -1540,6 +1559,7 @@ impl State {
             commands,
             declared,
             moves,
+            overlays,
             ..
         } = bundle;
         let fourth_stage = version >= 4 && !self.policy.given_up;
@@ -1559,7 +1579,13 @@ impl State {
         // as a UI fill's are refused before the UI takes the batch.
         let (ui_changes, fills_refused) = declarations::ui::fills_known(&declared.ui, &*shaders);
         refused.extend(fills_refused);
-        let ui = declarations.take_ui(&ui_changes, &world, images, self.clock.now());
+        let ui = declarations.take_ui(
+            &ui_changes,
+            &world,
+            images,
+            self.ui.notices(),
+            self.clock.now(),
+        );
         let cursors = declarations.take_cursors(&declared.cursors, images);
         let effects = declarations.take_effects(
             &declared.effects,
@@ -1583,7 +1609,7 @@ impl State {
                 // stays pinned (CP-M6-R R5-1).
                 self.follow_held_policy_ui();
             }
-            self.decorations_declared();
+            self.decorations_batch(&ui.patched);
             self.decorations_batch_changed();
         } else if declared
             .ui
@@ -1593,6 +1619,9 @@ impl State {
             // The same declarations again (a next host's): it declared all the same. Patches
             // alone declare nothing (J-4778 (1)).
             self.decorations_host_declared();
+        }
+        if !ui.changed {
+            self.decorations_made_again(&ui.patched);
         }
         self.decorations_answered(&ui.answers);
         if cursors.changed {
@@ -1651,6 +1680,7 @@ impl State {
         if groups_declared {
             self.overview_groups_changed();
         }
+        refused.extend(self.show_overlays(overlays));
         if !refused.is_empty() {
             self.tell_policy_event(Event::DeclarationsRefused(refused));
         }

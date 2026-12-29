@@ -7,7 +7,7 @@ use crate::backdrop::BackdropKey;
 use crate::user_lookup::UserDrawKey;
 use crate::validated_spirv::UserVertex;
 
-use super::{DrawOp, Framebuffer, MeshDraw, PlaneDraw, Rect};
+use super::{DrawOp, Framebuffer, MeshDraw, PLANE_MARGIN_PX, PlaneDraw, Rect};
 
 /// The most user values of a shader on a plane (`p[4]`; ABI v1).
 pub const MAX_PLANE_VALUES: usize = 16;
@@ -31,6 +31,20 @@ impl UserSurface {
             Self::Plane(_) => UserVertex::Plane,
             Self::Mesh(_) => UserVertex::Mesh,
         }
+    }
+
+    /// The pixels a draw on it may shade: a plane's projected bounds with the pixel its quad
+    /// reaches past them, a mesh's bounds. `None` if it draws nothing.
+    pub fn reach(&self) -> Option<Rect<i32, Framebuffer>> {
+        let bounds = match self {
+            Self::Plane(PlaneDraw { place, .. }) if !place.plane.is_empty() => {
+                let seen = place.transform.project(place.plane).ok()?;
+                seen.bounds().grown(PLANE_MARGIN_PX).ok()?
+            }
+            Self::Plane(_) => return None,
+            Self::Mesh(mesh) => mesh.bounds()?,
+        };
+        bounds.round_out().ok()
     }
 }
 

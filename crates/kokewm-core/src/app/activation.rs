@@ -87,6 +87,7 @@ pub(crate) use press::{PressKind, PressPoint};
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
+use koke_geom::{GlobalLogical, Point};
 use koke_time::{Clock, MonoTime};
 use smithay::input::Seat;
 use smithay::input::keyboard::Keycode;
@@ -556,11 +557,17 @@ impl State {
         self.activations.record(window, outcome);
     }
 
-    /// A pointer button went down as `serial` (`app::input`), its press to `focus` or to no
-    /// client's surface (the empty desktop, kokeWM's own): it is the seat's latest press,
-    /// and a token may name one that went to a client ([`press`]). A press is noted still:
-    /// kokeWM keeps no pointer velocity apart from the decorations' (J-6123).
-    pub(crate) fn activation_pressed(&mut self, focus: Option<&WlSurface>, serial: Serial) {
+    /// A pointer button or a finger (`kind`) went down at `at` as `serial` (`app::input`), its
+    /// press to `focus` or to no client's surface (the empty desktop, kokeWM's own): it is the
+    /// seat's latest press, and a token may name one that went to a client ([`press`]). A press
+    /// is noted still: kokeWM keeps no pointer velocity apart from the decorations' (J-6123).
+    pub(crate) fn activation_pressed(
+        &mut self,
+        focus: Option<&WlSurface>,
+        serial: Serial,
+        kind: PressKind,
+        at: Point<f64, GlobalLogical>,
+    ) {
         let client = focus
             .and_then(|focus| focus.client())
             .map(|client| client.id());
@@ -571,21 +578,18 @@ impl State {
         };
         let now = self.activation_now();
         let point = PressPoint {
-            at: self.pointer_location(),
+            at,
             velocity: [0.0, 0.0],
         };
         let who = PressedFor {
             seat: self.seat.seat.clone(),
             client,
         };
-        self.activations.presses.note(
-            u32::from(serial),
-            who,
-            PressKind::Pointer,
-            point,
-            now,
-            |a, b| a.seat == b.seat,
-        );
+        self.activations
+            .presses
+            .note(u32::from(serial), who, kind, point, now, |a, b| {
+                a.seat == b.seat
+            });
     }
 
     /// A device key or a pointer button went down, wherever it goes (a client, the input
@@ -594,6 +598,13 @@ impl State {
     /// anew as it goes on: [`Self::activation_pressed`]).
     pub(crate) fn activation_input_went_down(&mut self) {
         self.activations.latest_press = None;
+    }
+
+    /// A touchpad gesture did what a binding does: neither the keys typed before nor the
+    /// seat's latest press are its latest input any more.
+    pub(crate) fn activation_gesture_acted(&mut self) {
+        self.activations.latest_press = None;
+        self.activations.typed = None;
     }
 
     /// The press `data`'s serial names at `now`: one of its seat that went to the client

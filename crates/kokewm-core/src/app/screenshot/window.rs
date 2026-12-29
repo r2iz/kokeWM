@@ -50,6 +50,7 @@ use crate::app::capture::{CaptureColor, SourceKey};
 use crate::app::color::{HdrContent, planned_colors};
 use crate::app::ui::paint::captures::Undressed;
 use crate::app::ui::text_cache::ShotViewer;
+use crate::capture::Audience;
 use crate::output::capture::{
     CaptureDelivery, CaptureEncode, CaptureOutcome, CaptureReceipt, CaptureTone, HostImage,
     Receipt, capture_ticket,
@@ -66,6 +67,12 @@ pub(crate) const READY_WAIT: Duration = Duration::from_millis(500);
 pub(crate) const SHOT_DEADLINE: Duration = Duration::from_secs(3);
 /// How many random values a request draws before it gives up on a free ticket.
 const DRAWS: usize = 4;
+
+/// Why a window's shot is refused, or fails before it is drawn.
+const HIDDEN: &str = "a [[capture.hide]] rule hides the window from every capture";
+/// Why a dressed shot fails whose title bar does not follow the window's title in time.
+const OLD_TITLE: &str =
+    "the window's title bar still shows a title that a [[capture.hide]] rule hides";
 
 /// Why a window shot was not taken at its request.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,6 +124,8 @@ pub(crate) enum ShotLook {
     Undressed(Undressed),
     /// Its surfaces alone, as asked.
     Raw,
+    /// Its decoration still shows a former title, which a rule hides from the screenshots.
+    Withheld,
 }
 
 impl ShotLook {
@@ -475,9 +484,12 @@ impl State {
     }
 
     /// The scale a shot of window `id` is taken at now: its output's, if its frame is within
-    /// the limits at it.
+    /// the limits at it and the rules hide it from no screenshot.
     fn window_shot_scale(&self, toplevel: ExportId, id: WindowId) -> Result<Scale120, ShotRefusal> {
         let refused = |why: String| ShotRefusal::Refused(why);
+        if self.window_hidden_from(id, Audience::Shot) {
+            return Err(refused(HIDDEN.into()));
+        }
         let scale = self
             .source_scale(SourceKey::Toplevel(toplevel))
             .ok_or_else(|| refused("no output shows the window".into()))?;
@@ -637,6 +649,7 @@ impl State {
             Some(scale) if scale != shot.scale => {
                 Some("the window's output changed its scale; take it again")
             }
+            Some(_) if self.window_hidden_from(shot.id, Audience::Shot) => Some(HIDDEN),
             Some(_) => None,
         };
         if let Some(why) = changed {
@@ -644,6 +657,13 @@ impl State {
             return Due::Failed;
         }
         let bound = shot.asked.checked_add(READY_WAIT).unwrap_or(shot.asked);
+        if look == ShotLook::Withheld {
+            if now < bound {
+                return Due::Wait;
+            }
+            self.window_shot_failed(job.n, OLD_TITLE);
+            return Due::Failed;
+        }
         let ready = match look {
             ShotLook::Dressed { unready } | ShotLook::Bare { unready } if unready > 0 => {
                 if now < bound {
@@ -662,7 +682,7 @@ impl State {
         let shot = &mut shots.shots[at];
         shot.drawn = Some(Look {
             undressed: match look {
-                ShotLook::Dressed { .. } | ShotLook::Raw => None,
+                ShotLook::Dressed { .. } | ShotLook::Raw | ShotLook::Withheld => None,
                 ShotLook::Bare { .. } => Some(Undressed::NothingDrawn),
                 ShotLook::Undressed(reason) => Some(reason),
             },

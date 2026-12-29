@@ -204,11 +204,7 @@ fn the_revision_shown_keeps_the_hover_layer_at_every_loop_in_between() {
         ("the hovered revision", |_| {}, false),
         ("a configure", |app| app.configure(1, SNAPPED, 5), false),
         ("its tree on its way", |_| {}, true),
-        (
-            "a title",
-            |app| app.ui.set_title(window(1), "another"),
-            true,
-        ),
+        ("a title", |app| app.set_title(1, "another"), true),
         ("the commit", |app| app.ui.committed(window(1), 5), false),
         ("asked again", |_| {}, true),
         (

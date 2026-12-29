@@ -202,6 +202,7 @@ fn kind_name(kind: DeclarationKind) -> &'static str {
         DeclarationKind::SimulationRule => "SIMULATION_RULE",
         DeclarationKind::Overview => "OVERVIEW",
         DeclarationKind::Shader => "SHADER",
+        DeclarationKind::Overlay => "OVERLAY",
     }
 }
 
@@ -371,16 +372,9 @@ impl Reader {
     fn commands(&mut self, commands: Vec<Command>, out: &mut Map<String, Value>) {
         let checked = bundle::check(commands, &self.world, self.version);
         let images = &self.images;
-        let applied =
-            self.declarations
-                .apply(&checked.declared.ui, &self.world, &|key: &[u8]| {
-                    images.contains(key)
-                });
-        let cursors = self
-            .cursors
-            .apply(&checked.declared.cursors, &|key: &[u8]| {
-                images.contains(key)
-            });
+        let known = |key: &[u8]| images.contains(key);
+        let applied = (self.declarations).apply(&checked.declared.ui, &self.world, &known, &());
+        let cursors = self.cursors.apply(&checked.declared.cursors, &known);
         let mut refused: Vec<Value> = checked
             .declarations_refused()
             .iter()

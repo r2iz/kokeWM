@@ -80,7 +80,7 @@ fn a_client_without_tablets_gets_a_mouse() {
 fn the_pens_buttons_are_the_configurations_and_a_wheel_scrolls() {
     let (mut f, mut client, _) = without_support();
     let text = "[input.tablet]\nbuttons = ['middle', 'none', 'forward']";
-    f.state_mut().use_config(parse(text).expect("valid"));
+    f.use_config(parse(text).expect("valid"));
     let mut pen = Hand::pen();
     pen.comes(&mut f, 10.0, 20.0);
     told(&mut f, &mut client);
@@ -163,7 +163,7 @@ fn a_mouse_takes_the_pointer_back_but_not_from_a_stroke() {
 #[test]
 fn a_tip_drags_and_resizes_by_the_decoration_kokewm_draws() {
     let mut f = Fixture::new().expect("a fixture");
-    plug(&mut f, TABLET, "a tablet", TabletInfo::default());
+    plug(&mut f, tablet(TABLET, "a tablet"));
     let mut client = f.connect().expect("a client");
     client.take_tablets().expect("the tablets");
     let window = client.create_toplevel_without_commit().expect("a toplevel");
@@ -275,7 +275,7 @@ fn an_overview_mode_has_the_pen_while_it_is_open() {
 #[test]
 fn a_panel_gets_the_pen_as_a_window_does() {
     let mut f = Fixture::new().expect("a fixture");
-    plug(&mut f, TABLET, "a tablet", TabletInfo::default());
+    plug(&mut f, tablet(TABLET, "a tablet"));
     for takes in [true, false] {
         let mut client = f.connect().expect("a client");
         if takes {

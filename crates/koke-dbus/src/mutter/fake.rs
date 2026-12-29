@@ -31,7 +31,7 @@ pub enum FakeAnswers {
 #[derive(Clone, Debug, PartialEq)]
 pub enum RemoteAsked {
     /// [`RemoteRequest::Start`].
-    Start(RemoteId),
+    Start(RemoteId, Vec<CastId>),
     /// [`RemoteRequest::Stop`].
     Stop(RemoteId),
     /// [`RemoteRequest::Input`].
@@ -376,6 +376,10 @@ impl MutterBackend for FakeMutterBackend {
         }
     }
 
+    fn record_virtual(&self) -> Reply<()> {
+        self.reply(|| ())
+    }
+
     /// Starts each cast on the node numbered as its id (plus 100).
     fn start_cast(&self, request: CastRequest) -> Reply<CastStarted> {
         let node = u32::try_from(request.id.get()).unwrap_or(u32::MAX - 100) + 100;
@@ -439,10 +443,10 @@ impl MutterBackend for FakeMutterBackend {
 
     fn remote_desktop(&self, request: RemoteRequest) {
         let asked = match request {
-            RemoteRequest::Start(id, answer) => {
+            RemoteRequest::Start(id, casts, answer) => {
                 let locks = *self.locks.lock().unwrap_or_else(PoisonError::into_inner);
                 self.answer(answer, || Some(locks));
-                RemoteAsked::Start(id)
+                RemoteAsked::Start(id, casts)
             }
             RemoteRequest::Stop(id) => RemoteAsked::Stop(id),
             RemoteRequest::Input(id, input) => RemoteAsked::Input(id, input),

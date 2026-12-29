@@ -13,6 +13,7 @@ use super::{Fixture, InputEvent, Point, SeatEvent, TestClient, show_controls, tw
 use crate::app::agent::{Decision, Scope};
 use crate::app::input::{Origin, control, handle, pointer};
 use crate::input::constraint::{Gated, Motion, RelativeMotion};
+use crate::wm::Desk;
 
 const BATCH: usize = 64;
 const WARMUP: usize = 16 * BATCH;
@@ -166,7 +167,6 @@ fn percentiles(mut ns: Vec<i64>) -> (i64, i64) {
 )]
 fn probe_hooks(run: &mut Run) {
     let state = run.f.state_mut();
-    let desktop = state.desktop();
     let mut at = state.pointer_location();
     let mut ns = Vec::with_capacity(N);
     for i in 0..WARMUP + N {
@@ -194,8 +194,7 @@ fn probe_hooks(run: &mut Run) {
             black_box(&mut *state),
             Origin::Backend,
             at,
-            Motion::By(relative),
-            &desktop,
+            (Motion::By(relative), Desk::Monitors),
             &mut gated,
         );
         black_box(state.pointer_blocked());

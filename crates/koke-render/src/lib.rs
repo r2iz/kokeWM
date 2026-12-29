@@ -26,9 +26,11 @@ pub mod reference;
 
 mod backdrop;
 mod blur;
+mod correction;
 mod cursor;
 mod encode;
 mod frame;
+mod mask_images;
 mod offscreen;
 mod pass_times;
 mod plan;
@@ -47,6 +49,7 @@ mod ycbcr;
 mod ycbcr_check;
 
 pub use backdrop::{BLUR_BYTES, BackdropKey, Backdrops, GlassStats};
+pub use correction::ScanoutLut;
 pub use encode::{CaptureImage, CursorDraw, EncodeDest, EncodeTarget, Encoded};
 pub use frame::{EncodeDamage, FrameRecorder};
 pub use offscreen::OffscreenDraw;

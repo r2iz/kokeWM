@@ -7,7 +7,9 @@
 //! or `RecordWindow({window-id, cursor-mode})` gives a stream object whose `Parameters`
 //! say where the source is (a window's: the logical size its share shows when it is
 //! recorded, [`WindowEntry::share_width`](super::WindowEntry::share_width); the stream's
-//! buffers are negotiated later and may change, the parameters do not); `Start()` asks the
+//! buffers are negotiated later and may change, the parameters do not), and
+//! `RecordVirtual({cursor-mode})` one that has none (ADR-051: nothing is there yet, and its
+//! consumer chooses the size); `Start()` asks the
 //! compositor for each cast (a PipeWire node) and each stream then signals
 //! `PipeWireStreamAdded(node)`; `Stop()`, a cast the compositor ended
 //! ([`MutterHandle::cast_closed`](super::MutterHandle::cast_closed)) or the session's owner
@@ -19,8 +21,8 @@
 //! are refused.
 //!
 //! The session answers the unique name that made it, which had to be the portal backend
-//! (`caller`). Version 4 of the API: `RecordArea` and `RecordVirtual` are not offered (m3-
-//! plan 11 章).
+//! (`caller`). Version 4 of the API: `RecordArea` is not offered (m3-plan 11 章), which
+//! xdg-desktop-portal-gnome does not call.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -34,8 +36,8 @@ use zbus::{Connection, fdo};
 use super::cast_table::{CastTable, TableError};
 use super::remote_desktop::Remotes;
 use super::{
-    CastId, CastRequest, CastSource, CursorMode, DisplayState, MutterBackend, MutterHandle,
-    Transform, call_error,
+    CastId, CastRequest, CastSource, CursorMode, DisplayState, Monitor, MutterBackend,
+    MutterHandle, Transform, call_error,
 };
 use crate::caller::require_portal_backend;
 
@@ -222,7 +224,7 @@ impl ScreenCastFace {
         let remote = remote.map(<&str>::try_from).transpose().map_err(|_| {
             fdo::Error::InvalidArgs("remote-desktop-session-id is no string".into())
         })?;
-        let n = self.casts.table().create(owner);
+        let n = self.casts.table().create(owner).map_err(refused)?;
         if let Some(remote) = remote {
             if let Err(e) = self.remotes.link(remote, Some(owner), n) {
                 self.casts.table().close(n);
@@ -298,7 +300,9 @@ impl SessionFace {
             .wait(self.casts.deadline)
             .await
             .map_err(call_error)?;
-        let Some((x, y, w, h)) = monitor_area(&state, &connector) else {
+        let monitor = state.monitors.iter().find(|m| m.id.connector == connector);
+        let area = monitor.and_then(|m| Some((m.instance, monitor_area(&state, m)?)));
+        let Some((instance, (x, y, w, h))) = area else {
             return Err(fdo::Error::InvalidArgs(format!(
                 "no monitor on {connector}"
             )));
@@ -316,7 +320,10 @@ impl SessionFace {
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v))
         .collect();
-        let source = CastSource::Monitor { connector };
+        let source = CastSource::Monitor {
+            connector,
+            instance,
+        };
         self.record(conn, caller.as_deref(), source, cursor, parameters)
             .await
     }
@@ -356,6 +363,31 @@ impl SessionFace {
         );
         let parameters: Props = [("size".to_owned(), pair(size.0, size.1)?)].into();
         let source = CastSource::Window { id };
+        self.record(conn, caller.as_deref(), source, cursor, parameters)
+            .await
+    }
+
+    /// Records a monitor made for the stream (it comes with the stream's consumer): a new
+    /// stream of the session.
+    async fn record_virtual(
+        &self,
+        properties: Props,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<OwnedObjectPath> {
+        let caller = sender(&header);
+        self.casts
+            .table()
+            .check(self.n, caller.as_deref())
+            .map_err(refused)?;
+        let cursor = cursor_mode(&properties)?;
+        self.casts
+            .backend
+            .record_virtual()
+            .wait(self.casts.deadline)
+            .await
+            .map_err(call_error)?;
+        let (source, parameters) = (CastSource::Virtual, Props::new());
         self.record(conn, caller.as_deref(), source, cursor, parameters)
             .await
     }
@@ -421,7 +453,7 @@ pub(crate) struct StreamFace {
 #[zbus::interface(name = "org.gnome.Mutter.ScreenCast.Stream")]
 impl StreamFace {
     /// Where the source is: a monitor's `position`, `size` (logical pixels), `output-name`
-    /// and `mapping-id`; a window's `size`.
+    /// and `mapping-id`; a window's `size`; nothing of a virtual monitor.
     #[zbus(property)]
     fn parameters(&self) -> Props {
         self.parameters
@@ -457,6 +489,9 @@ fn refused(e: TableError) -> fdo::Error {
     match e {
         TableError::NotOwner => fdo::Error::AccessDenied(e.to_string()),
         TableError::NoSession => fdo::Error::UnknownObject(e.to_string()),
+        TableError::TooManySessions | TableError::TooManyStreams => {
+            fdo::Error::LimitsExceeded(e.to_string())
+        }
         TableError::Started | TableError::Empty | TableError::Remote => {
             fdo::Error::Failed(e.to_string())
         }
@@ -477,13 +512,9 @@ fn cursor_mode(properties: &Props) -> fdo::Result<CursorMode> {
     }
 }
 
-/// Where the monitor on `connector` is in the desktop: its logical monitor's position and
-/// its size in logical pixels (its current mode in its scale, turned by its transform).
-fn monitor_area(state: &DisplayState, connector: &str) -> Option<(i32, i32, i32, i32)> {
-    let monitor = state
-        .monitors
-        .iter()
-        .find(|m| m.id.connector == connector)?;
+/// Where `monitor` is in the desktop: its logical monitor's position and its size in logical
+/// pixels (its current mode in its scale, turned by its transform).
+fn monitor_area(state: &DisplayState, monitor: &Monitor) -> Option<(i32, i32, i32, i32)> {
     let logical = state
         .logical_monitors
         .iter()
@@ -536,6 +567,7 @@ mod tests {
         let state = DisplayState {
             monitors: vec![Monitor {
                 id: id.clone(),
+                instance: 1,
                 display_name: "GSM 27GN950".into(),
                 builtin: false,
                 modes: vec![MonitorMode {
@@ -557,7 +589,10 @@ mod tests {
                 monitors: vec![id],
             }],
         };
-        assert_eq!(monitor_area(&state, "DP-2"), Some((1280, 0, 1440, 2560)));
-        assert_eq!(monitor_area(&state, "DP-3"), None);
+        let shown = &state.monitors[0];
+        assert_eq!(monitor_area(&state, shown), Some((1280, 0, 1440, 2560)));
+        let mut elsewhere = shown.clone();
+        elsewhere.id.connector = "DP-3".into();
+        assert_eq!(monitor_area(&state, &elsewhere), None);
     }
 }

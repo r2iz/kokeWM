@@ -10,6 +10,7 @@ use smithay::backend::allocator::Buffer as _;
 
 use super::*;
 use crate::capture::{CaptureScheduler, Pacing};
+use crate::testkit::fake_capture::FakeCaptureDrawer;
 
 const LINEAR: u64 = 0;
 const I915_4_TILED: u64 = 0x0100_0000_0000_0009;
@@ -28,20 +29,26 @@ impl CastStream for Consumer {
         self.says.take()
     }
 
+    fn claim(&mut self, _: BufferId) -> bool {
+        true
+    }
+
     fn queue(&mut self, _: BufferId, _: &FrameMeta) -> Result<u64, StreamError> {
         Ok(0)
     }
 
+    fn take_back(&mut self) {}
+
     fn recycle(&mut self) {}
+
+    fn make_buffers_again(&mut self) {}
 
     fn set_offer(&mut self, offer: StreamOffer) -> Result<(), StreamError> {
         self.offered.borrow_mut().push(offer);
         Ok(())
     }
 
-    fn renegotiate(&mut self) -> Result<(), StreamError> {
-        Ok(())
-    }
+    fn renegotiate(&mut self) {}
 }
 
 impl Consumer {
@@ -88,6 +95,7 @@ fn offer() -> StreamOffer {
     StreamOffer {
         width: SIZE.0,
         height: SIZE.1,
+        sizes: None,
         max_fps: 60,
         formats: [XRGB2101010, koke_pipewire::XRGB8888]
             .map(|fourcc| FormatOffer {
@@ -113,12 +121,16 @@ fn cast() -> (Consumer, CastSink) {
     (consumer, sink)
 }
 
-fn ride(sink: &mut CastSink) -> CaptureEncode {
+fn asks(sink: &mut CastSink) -> Ride {
     let color = CaptureColor {
         tone: CaptureTone::Clip,
         beyond_white: false,
     };
-    match sink.ride(MonoTime::ORIGIN, true, 0, color, false) {
+    sink.ride(MonoTime::ORIGIN, true, 0, color, false, None)
+}
+
+fn ride(sink: &mut CastSink) -> CaptureEncode {
+    match asks(sink) {
         Ride::Encode(encode) => encode,
         other => panic!("a frame rides: {other:?}"),
     }
@@ -168,6 +180,7 @@ fn refused_hdr_dmabufs_leave_hdr_memfds_then_sdr() {
     assert_eq!(consumer.offered_hdr(), None, "SDR");
 
     let faster = StreamOffer {
+        sizes: None,
         max_fps: 120,
         ..offer()
     };
@@ -182,4 +195,31 @@ fn an_unoffered_hdr_modifier_is_offered_sdr() {
     consumer.takes(Memory::Dmabuf { modifier: 7 }, &[(0, 512)]);
     assert_eq!(sink.follow_stream(), [CastNews::Freed]);
     assert_eq!(consumer.offered_hdr(), None);
+}
+
+/// A frame withdrawn before the GPU drew it holds its dmabuf until it did: nothing orders two
+/// draws into one, so what was withdrawn could come out on top of the next frame.
+#[test]
+fn a_withdrawn_frames_dmabuf_is_free_once_the_gpu_drew_it() {
+    for answered in [false, true] {
+        let (consumer, mut sink) = cast();
+        consumer.takes(Memory::Dmabuf { modifier: LINEAR }, &[(0, 512)]);
+        sink.follow_stream();
+        let mut drawer = FakeCaptureDrawer::new();
+        drawer.set_hdr(true);
+        let mut late = vec![ride(&mut sink)];
+        if answered {
+            drawer.draw(std::mem::take(&mut late));
+            sink.follow(MonoTime::ORIGIN);
+        }
+        sink.withdraw();
+        assert!(matches!(asks(&mut sink), Ride::NoBuffer));
+        drawer.draw(late);
+        assert_eq!(sink.follow(MonoTime::ORIGIN), Followed::default());
+        assert!(matches!(asks(&mut sink), Ride::NoBuffer));
+        drawer.complete();
+        let followed = sink.follow(MonoTime::ORIGIN);
+        assert!(followed.freed && followed.queued == 0, "{followed:?}");
+        ride(&mut sink);
+    }
 }

@@ -7,8 +7,10 @@
 //! the primary plane composited. (A fullscreen client's dmabuf kept off the primary plane on
 //! the fake chain is `app::output_planes`'s test.)
 
+use std::rc::Rc;
+
 use koke_color::OutputColor;
-use koke_geom::{GlobalLogical, Point, Rect, Size, Transform};
+use koke_geom::{Point, Size, Transform};
 use koke_policy::contract::ui::UiSlotKind;
 use koke_policy::contract::ui::{UiDecoration, UiNodeId};
 use koke_policy::contract::{
@@ -22,16 +24,18 @@ use super::declared::{
 };
 use super::facts::scene_cursor_facts;
 use super::look::Look;
+use super::plane_tests::output_frame;
 use crate::app::color::scanout_eligibility;
 use crate::app::policy::bridge::policy_window;
 use crate::app::policy::images::{ImageKey, UnknownImage};
 use crate::app::policy::remote::ConnectionId;
 use crate::app::ui::test_support::{bar, bar_for};
+use crate::elements::joined::{JoinedCursor, JoinedLayout};
 use crate::elements::scene::{SceneCursorDecoration, SceneSnapshot};
 use crate::input::OutputId;
 use crate::output::planes::{
-    Capture, CursorPath, CursorReason, CursorWish, Depth, EncodeFacts, OutputFacts, PlaneSettings,
-    PlaneWish, ScanoutReason, decide,
+    Capture, CursorMisfit, CursorPath, CursorReason, CursorWish, Depth, EncodeFacts, OutputFacts,
+    PlaneSettings, PlaneWish, ScanoutReason, decide,
 };
 use crate::testkit::client::{DecorationMode, ShmContents, TestClient};
 use crate::testkit::fake_cursor::FakeCursorTheme;
@@ -44,12 +48,17 @@ const PLANE: i32 = 256;
 
 /// `width` by `height` pixels of `seed`, for scale 1.
 fn image(seed: u8, width: u32, height: u32) -> DeclareImage {
+    image_at(seed, (width, height), 120)
+}
+
+/// `width` by `height` pixels of `seed`, for the scale `scale120`.
+fn image_at(seed: u8, (width, height): (u32, u32), scale120: u32) -> DeclareImage {
     let rgba = vec![seed; (width * height * 4) as usize];
     DeclareImage {
-        key: ImageKey::of(width, height, 120, &rgba).as_bytes().to_vec(),
+        key: (ImageKey::of(width, height, scale120, &rgba).as_bytes()).to_vec(),
         width,
         height,
-        scale120: 120,
+        scale120,
         rgba,
     }
 }
@@ -112,8 +121,10 @@ fn window(fixture: &mut Fixture) -> TestClient {
     client
 }
 
-fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect<f64, GlobalLogical> {
-    Rect::new(Point::new(x, y), Size::new(w, h).expect("a size")).expect("a rect")
+/// Where `shown` is on the desktop: its corner and its size.
+fn place(shown: &SceneCursorDecoration) -> ((f64, f64), (f64, f64)) {
+    let (at, size) = (shown.picture.loc, shown.size);
+    ((at.x(), at.y()), (size.w(), size.h()))
 }
 
 /// Output `id`'s scene now, and the plane policy's wish for its frame on an SDR 8-bit output
@@ -123,9 +134,13 @@ fn wish(fixture: &mut Fixture, id: OutputId) -> (PlaneWish, SceneSnapshot) {
     let frame = fixture.state().output_frame(id).expect("the output");
     let scene = fixture.state_mut().scene_for(id);
     let cursor = scene_cursor_facts(&scene, frame.scale());
-    let facts = scene.scanout_facts(&frame, cursor, &|_| false, &scanout_eligibility);
+    let mut facts = scene.scanout_facts(&frame, cursor, &|_| false, &scanout_eligibility);
+    if let Some(decoration) = &mut facts.frame.cursor_decoration {
+        decoration.joined_size = JoinedLayout::of(&scene, &frame).map(|layout| layout.size());
+    }
     let output = OutputFacts {
         encode: EncodeFacts::of(&OutputColor::Sdr.encode_plan()),
+        lut: None,
         depth: Depth::Bits8,
         transform: Transform::Normal,
         capture: Capture::None,
@@ -147,35 +162,40 @@ fn wish(fixture: &mut Fixture, id: OutputId) -> (PlaneWish, SceneSnapshot) {
     (decide(&output, &facts.frame), scene)
 }
 
-fn path(fixture: &mut Fixture, id: OutputId) -> CursorWish {
-    wish(fixture, id).0.cursor
+/// The wish for the cursor on output `id`, and whether it is one of the policy's that
+/// replaces the plain cursor.
+fn path(fixture: &mut Fixture, id: OutputId) -> (CursorWish, bool) {
+    let (wished, scene) = wish(fixture, id);
+    let replaces = scene.cursor_decoration.is_some_and(|d| d.replaces);
+    (wished.cursor, replaces)
 }
 
 const ON_PLANE: CursorWish = CursorWish {
     path: CursorPath::Plane,
     reason: CursorReason::Plane,
 };
-const DECORATED: CursorWish = CursorWish {
-    path: CursorPath::Composited,
-    reason: CursorReason::Decorated,
-};
 const HIDDEN: CursorWish = CursorWish {
     path: CursorPath::Hidden,
     reason: CursorReason::Hidden,
 };
+/// [`path`]'s: the plain cursor on its plane, one that replaces it there, and none.
+const PLAIN: (CursorWish, bool) = (ON_PLANE, false);
+const REPLACED: (CursorWish, bool) = (ON_PLANE, true);
+const OFF: (CursorWish, bool) = (HIDDEN, false);
 
-/// m6-plan 4.8, C2's L2: a cursor that replaces the plain one composites the cursor of the
+/// m6-plan 4.8, C2's L2: a cursor that replaces the plain one is on the cursor plane of the
 /// outputs it shows on only, and hides the plain cursor from every output; where it does not
 /// apply, the plain cursor is on its plane again. Its image is where its hotspot puts it on
 /// the pointer, on each output it touches.
 #[test]
-fn only_the_outputs_a_replacing_cursor_shows_on_stop_using_the_plane() {
+fn a_replacing_cursor_takes_the_plane_of_the_outputs_it_shows_on_only() {
     let mut fixture = with_theme(Fixture::two_outputs().expect("a fixture"));
     let [left, right] = fixture.output_ids()[..] else {
         panic!("two outputs");
     };
     let _client = window(&mut fixture);
-    let on_windows = image(1, 16, 16);
+    // Made for the left output's scale, 1.5.
+    let on_windows = image_at(1, (24, 24), 180);
     declare(
         &mut fixture,
         on_windows.clone(),
@@ -184,16 +204,14 @@ fn only_the_outputs_a_replacing_cursor_shows_on_stop_using_the_plane() {
 
     fixture.pointer_at(10.0, 20.0);
     let (wished, scene) = wish(&mut fixture, left);
-    assert_eq!(wished.cursor, DECORATED, "on the window");
+    assert_eq!(wished.cursor, ON_PLANE, "on the window");
     assert!(scene.cursor.is_none(), "the plain cursor replaced");
     let shown = scene
         .cursor_decoration
         .as_ref()
         .expect("a cursor of the policy's");
-    assert_eq!(
-        (shown.rect, shown.replaces, shown.brightness),
-        (rect(10.0, 20.0, 16.0, 16.0), true, 1.0)
-    );
+    assert_eq!(place(shown), ((10.0, 20.0), (16.0, 16.0)));
+    assert_eq!((shown.replaces, shown.brightness), (true, 1.0));
     assert_eq!(seed_of(shown), 1, "its image's pixels");
     let (wished, scene) = wish(&mut fixture, right);
     assert_eq!(wished.cursor, HIDDEN, "not on the right output");
@@ -202,10 +220,10 @@ fn only_the_outputs_a_replacing_cursor_shows_on_stop_using_the_plane() {
     fixture.pointer_at(1300.0, 100.0);
     assert_eq!(
         path(&mut fixture, right),
-        ON_PLANE,
+        PLAIN,
         "off the window: the plain cursor"
     );
-    assert_eq!(path(&mut fixture, left), HIDDEN);
+    assert_eq!(path(&mut fixture, left), OFF);
 
     let everywhere = image(2, 32, 16);
     declare(
@@ -214,35 +232,45 @@ fn only_the_outputs_a_replacing_cursor_shows_on_stop_using_the_plane() {
         cursor(2, CursorScope::Everywhere, CursorForm::Replace, &everywhere),
     );
     fixture.pointer_at(1270.0, 100.0);
-    assert_eq!(path(&mut fixture, left), DECORATED, "1270 to 1302 on both");
-    assert_eq!(path(&mut fixture, right), DECORATED, "1270 to 1302 on both");
+    let stretched = CursorWish {
+        path: CursorPath::Composited,
+        reason: CursorReason::Misfit(CursorMisfit::Scaled),
+    };
+    assert_eq!(
+        path(&mut fixture, left),
+        (stretched, true),
+        "1270 to 1302 on both; made for the right output's scale, 1"
+    );
+    assert_eq!(path(&mut fixture, right), REPLACED, "1270 to 1302 on both");
     fixture.pointer_at(1300.0, 100.0);
-    assert_eq!(path(&mut fixture, right), DECORATED);
-    assert_eq!(path(&mut fixture, left), HIDDEN, "from 1300");
+    assert_eq!(path(&mut fixture, right), REPLACED);
+    assert_eq!(path(&mut fixture, left), OFF, "from 1300");
 
     fixture.state_mut().forget_policy_cursor(CursorId(2));
-    assert_eq!(path(&mut fixture, right), ON_PLANE, "cursor 2 forgotten");
+    assert_eq!(path(&mut fixture, right), PLAIN, "cursor 2 forgotten");
     fixture.pointer_at(10.0, 20.0);
     assert_eq!(
         path(&mut fixture, left),
-        DECORATED,
+        REPLACED,
         "cursor 1 still on the window"
     );
     fixture.state_mut().forget_policy_cursors();
-    assert_eq!(path(&mut fixture, left), ON_PLANE, "the plain cursor again");
+    assert_eq!(path(&mut fixture, left), PLAIN, "the plain cursor again");
 }
 
-/// A cursor that decorates the plain one leaves the plain cursor on its plane (12 の 27: the
-/// decoration is under it), and keeps the primary plane of the outputs it shows on
-/// composited (its tile is drawn there); the outputs it is not on are as they were.
+/// A cursor that decorates the plain one (12 の 27: under it) leaves the plain cursor on its
+/// plane: with it, as one picture that leaves the primary plane as it was, while the plane
+/// holds the two; or else drawn in its tile, which keeps the primary plane of the outputs it
+/// shows on composited. The outputs it is not on are as they were.
 #[test]
-fn a_decorating_cursor_keeps_the_plain_cursor_on_its_plane_and_the_primary_composited() {
+fn a_decorating_cursor_is_on_the_plane_with_the_plain_cursor_or_composited_under_it() {
     let mut fixture = with_theme(Fixture::two_outputs().expect("a fixture"));
     let [left, right] = fixture.output_ids()[..] else {
         panic!("two outputs");
     };
     let _client = window(&mut fixture);
-    let decoration = image(3, 16, 16);
+    // Both are made for the left output's scale, 1.5.
+    let decoration = image_at(3, (24, 24), 180);
     let mut decorating = cursor(
         1,
         CursorScope::Everywhere,
@@ -256,21 +284,65 @@ fn a_decorating_cursor_keeps_the_plain_cursor_on_its_plane_and_the_primary_compo
     let (wished, scene) = wish(&mut fixture, left);
     assert_eq!(wished.cursor, ON_PLANE);
     assert!(scene.cursor.is_some(), "the plain cursor stays");
-    assert_eq!(
-        scene
-            .cursor_decoration
-            .as_ref()
-            .map(|d| (d.rect, d.replaces)),
-        Some((rect(92.0, 92.0, 16.0, 16.0), false))
-    );
+    let decoration = scene.cursor_decoration.as_ref().expect("the decoration");
+    assert!(!decoration.replaces);
+    assert_eq!(place(decoration), ((92.0, 92.0), (16.0, 16.0)));
+    assert!(wished.joined, "one picture");
+    assert_eq!(wished.scanout.primary, ScanoutReason::NoCandidate);
+
+    fixture.state_mut().forget_policy_cursors();
+    // As wide as the plane from the pointer on, and the arrow's image begins left of that.
+    let large = image_at(4, (PLANE.unsigned_abs(), 24), 180);
+    let decorating = cursor(2, CursorScope::Everywhere, CursorForm::Decorate, &large);
+    declare(&mut fixture, large, decorating);
+    let (wished, _) = wish(&mut fixture, left);
+    assert_eq!(wished.cursor, ON_PLANE, "the plain cursor alone");
+    assert!(!wished.joined, "the two are larger than the plane");
     assert_eq!(wished.scanout.primary, ScanoutReason::CursorDecoration);
     assert!(!wished.flags.primary);
     let (wished, _) = wish(&mut fixture, right);
+    assert!(!wished.joined);
     assert_eq!(
         wished.scanout.primary,
         ScanoutReason::NoCandidate,
         "not on the right output"
     );
+}
+
+/// Wherever the pointer goes, a decoration is as far from the plain cursor's image on the
+/// pixel grid: the picture that joins the two is made once, and moves.
+#[test]
+fn a_decoration_moves_with_the_plain_cursor_as_one_picture() {
+    for scale in [120, 150, 180, 210] {
+        let mut fixture = with_theme(Fixture::new().expect("a fixture"));
+        fixture.change_output(output_frame(scale));
+        let decoration = image_at(5, (67, 67), scale);
+        let mut decorating = cursor(
+            1,
+            CursorScope::Everywhere,
+            CursorForm::Decorate,
+            &decoration,
+        );
+        let middle = 67.0 * 60.0 / f64::from(scale);
+        decorating.hotspot = PolicyPoint {
+            x: middle,
+            y: middle,
+        };
+        declare(&mut fixture, decoration, decorating);
+        let id = fixture.output_id();
+        let frame = fixture.state().output_frame(id).expect("the output");
+        let mut joined = JoinedCursor::default();
+        let mut first: Option<Rc<[u8]>> = None;
+        for step in 0..200 {
+            let step = f64::from(step);
+            fixture.pointer_at(60.0 + step * 0.37, 70.0 + step);
+            let scene = fixture.state_mut().scene_for(id);
+            let layout = JoinedLayout::of(&scene, &frame).expect("two pictures");
+            let pixels = joined.join(&scene, &layout).expect("joined").pixels;
+            let first = first.get_or_insert_with(|| Rc::clone(&pixels));
+            assert!(Rc::ptr_eq(first, &pixels), "scale {scale}, step {step}");
+        }
+    }
 }
 
 /// A 64x48 window at the origin that kokeWM decorates (no policy: 3 px of border all round
@@ -695,18 +767,18 @@ fn a_replacing_cursor_shows_on_a_policy_decorations_title_bar() {
     let key = |n: usize| Some((images[n].rgba[0], true));
     assert_eq!(
         shown(&mut fixture, (20.0, 10.0)),
-        (key(1), DECORATED),
+        (key(1), ON_PLANE),
         "the hover cursor on the bar"
     );
     assert_eq!(
         shown(&mut fixture, (20.0, 50.0)),
-        (key(0), DECORATED),
+        (key(0), ON_PLANE),
         "the window's on its client area"
     );
     fixture.state_mut().forget_policy_cursor(CursorId(1));
     assert_eq!(
         shown(&mut fixture, (20.0, 10.0)),
-        (key(0), DECORATED),
+        (key(0), ON_PLANE),
         "the window's on the bar"
     );
 }
@@ -1098,7 +1170,7 @@ fn a_tree_the_contract_takes_is_drawn_whatever_its_ids_and_depth() {
         fixture.pointer_at(100.0, 100.0);
         let shown = fixture.state_mut().scene_cursor_decoration(id);
         assert!(
-            shown.is_some_and(|s| s.replaces && s.rect == rect(100.0, 100.0, 16.0, 16.0)),
+            shown.is_some_and(|s| s.replaces && place(&s) == ((100.0, 100.0), (16.0, 16.0))),
             "{what}: drawn as a 16 px box at the pointer"
         );
     }
@@ -1132,8 +1204,8 @@ fn a_trees_cursor_is_its_own_size_at_every_scale() {
             .scene_cursor_decoration(id)
             .expect("drawn");
         assert_eq!(
-            shown.rect,
-            rect(100.0, 100.0, side.0 as f64, side.1 as f64),
+            place(&shown),
+            ((100.0, 100.0), (side.0 as f64, side.1 as f64)),
             "at {scale}/120"
         );
         assert_eq!(

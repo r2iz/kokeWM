@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A consumer of a video stream for tests (m3-plan 6.2: the private PipeWire's reader): it
 //! takes the formats it is told, links itself to a producer's node (no session manager
-//! links nodes in a test's PipeWire) and records each frame it reads: its sequence number
+//! links nodes in a test's PipeWire) and records each frame it reads (a buffer marked as
+//! corrupted holds none, for it as for other consumers): its sequence number
 //! and time, its damage, transform and cursor metadata, its size, and what its pixels show
 //! (the first pixel and a sample of the frame on a grid) when its memory could be mapped
 //! (memfds, and dmabufs the producer says are mappable): which sampled pixels changed since
@@ -9,16 +10,22 @@
 //! the damage covers what changed). Safe pipewire-rs only.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
+use pipewire::core::CoreRc;
 use pipewire::link::Link;
 use pipewire::properties::properties;
+use pipewire::registry::RegistryRc;
 use pipewire::spa::buffer::meta::{MetaCursor, MetaHeader, MetaVideoDamage, Metadata};
+use pipewire::spa::buffer::{ChunkFlags, Data};
 use pipewire::spa::param::ParamType;
 use pipewire::spa::pod::Pod;
 use pipewire::spa::sys as spa_sys;
 use pipewire::spa::utils::Direction;
 use pipewire::stream::{StreamFlags, StreamListener, StreamRc, StreamState};
+use pipewire::types::ObjectType;
 
 use crate::format::{self, Memory, Negotiated, StreamOffer, VideoFormat};
 use crate::{PipeWire, StreamError};
@@ -57,6 +64,20 @@ pub struct ReadFrame {
     /// How many of the [`Self::changed`] pixels lie outside the frame's damage (`None`
     /// without both).
     pub uncovered: Option<usize>,
+    /// Where it shows the colors the reader looks for ([`Reader::look_for`]), in their order
+    /// (none if its memory could not be mapped).
+    pub colors: Vec<ColorShown>,
+    /// Its buffer was written again while the reader had it.
+    pub rewritten: bool,
+}
+
+/// Where a frame shows a color, all of its pixels looked at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColorShown {
+    /// How many pixels show it.
+    pub pixels: usize,
+    /// The rectangle about them (x, y, width, height), empty without one.
+    pub within: (usize, usize, usize, usize),
 }
 
 /// The cursor metadata of a frame.
@@ -99,10 +120,65 @@ impl Metadata for VideoTransform {
     const META_TYPE: u32 = spa_sys::SPA_META_VideoTransform;
 }
 
+/// Asks the daemon, over `pipewire`, to remove the object `id`, another client's.
+///
+/// # Errors
+/// PipeWire cannot send it.
+pub fn remove_global(pipewire: &PipeWire, id: u32) -> Result<(), StreamError> {
+    let registry = (pipewire.core().get_registry())
+        .map_err(|e| StreamError::pipewire("make a registry", e))?;
+    (registry.destroy_global(id).into_result())
+        .map(drop)
+        .map_err(|e| StreamError::pipewire("remove an object", e.into()))
+}
+
+/// The output ports the daemon has, by the nodes they are on.
+struct OutputPorts {
+    by_node: Rc<RefCell<HashMap<u32, u32>>>,
+    // Dropped before the registry it listens to.
+    _listener: pipewire::registry::Listener,
+    _registry: RegistryRc,
+}
+
+impl OutputPorts {
+    fn follow(core: &CoreRc) -> Result<Self, StreamError> {
+        let registry =
+            (core.get_registry_rc()).map_err(|e| StreamError::pipewire("make a registry", e))?;
+        let by_node: Rc<RefCell<HashMap<u32, u32>>> = Rc::default();
+        let (came, went) = (Rc::clone(&by_node), Rc::clone(&by_node));
+        let listener = registry
+            .add_listener_local()
+            .global(move |global| {
+                let Some(props) = global.props.filter(|_| global.type_ == ObjectType::Port) else {
+                    return;
+                };
+                let node = props.get(*pipewire::keys::NODE_ID);
+                if let Some(node) = node.and_then(|node| node.parse().ok())
+                    && props.get(*pipewire::keys::PORT_DIRECTION) == Some("out")
+                {
+                    came.borrow_mut().insert(node, global.id);
+                }
+            })
+            .global_remove(move |id| went.borrow_mut().retain(|_, port| *port != id))
+            .register();
+        Ok(Self {
+            by_node,
+            _listener: listener,
+            _registry: registry,
+        })
+    }
+}
+
 /// What a [`Reader`] saw so far.
 #[derive(Debug, Default)]
 struct Seen {
     frames: Vec<ReadFrame>,
+    /// The colors looked for: their first three bytes.
+    look_for: Vec<[u8; 3]>,
+    /// The frames to read whose buffers do not go back.
+    keeps: usize,
+    /// How long the reader has each buffer.
+    lingers: Duration,
     /// The sampled pixels of the frame read last.
     previous: Option<Grid>,
     format: Option<VideoFormat>,
@@ -115,6 +191,7 @@ struct Seen {
 pub struct Reader {
     seen: Rc<RefCell<Seen>>,
     link: Option<Link>,
+    ports: OutputPorts,
     _listener: StreamListener<Rc<RefCell<Seen>>>,
     stream: StreamRc,
     pipewire: Rc<pipewire::core::CoreRc>,
@@ -186,6 +263,10 @@ impl Reader {
             })
             .process(|stream, seen| {
                 while let Some(mut buffer) = stream.dequeue_buffer() {
+                    let marked = |data: &Data| data.chunk().flags().contains(ChunkFlags::CORRUPTED);
+                    if buffer.datas_mut().iter().any(marked) {
+                        continue;
+                    }
                     let header = buffer.find_meta::<MetaHeader>();
                     let seq = header.map(MetaHeader::seq);
                     let pts_ns = header.map(MetaHeader::pts);
@@ -215,8 +296,19 @@ impl Reader {
                     let grid = bytes
                         .zip(format)
                         .and_then(|(bytes, format)| grid(bytes, stride, &format));
+                    let lingers = seen.borrow().lingers;
+                    std::thread::sleep(lingers);
                     let sample = grid.as_ref().map(|g| hash(&g.pixels));
                     let mut seen = seen.borrow_mut();
+                    let colors = bytes
+                        .zip(format)
+                        .and_then(|(bytes, format)| shown(bytes, stride, &format, &seen.look_for))
+                        .unwrap_or_default();
+                    let now = bytes
+                        .zip(format)
+                        .and_then(|(bytes, format)| self::grid(bytes, stride, &format));
+                    let rewritten = buffer.find_meta::<MetaHeader>().map(MetaHeader::seq) != seq
+                        || now.map(|g| g.pixels) != grid.as_ref().map(|g| g.pixels.clone());
                     let compared = match (&seen.previous, &grid) {
                         (Some(before), Some(after)) if before.size == after.size => {
                             Some(compare(before, after, damage.as_deref()))
@@ -235,7 +327,13 @@ impl Reader {
                         sample,
                         changed: compared.map(|c| c.0),
                         uncovered: compared.and_then(|c| c.1),
+                        colors,
+                        rewritten,
                     });
+                    if let Some(keeps) = seen.keeps.checked_sub(1) {
+                        seen.keeps = keeps;
+                        std::mem::forget(buffer);
+                    }
                 }
             })
             .register()
@@ -248,6 +346,7 @@ impl Reader {
         Ok(Self {
             seen,
             link: None,
+            ports: OutputPorts::follow(core)?,
             _listener: listener,
             stream,
             pipewire: Rc::new(core.clone()),
@@ -259,7 +358,14 @@ impl Reader {
         self.seen.borrow().node
     }
 
-    /// Links the producer's node `producer` to this reader (its node must be placed).
+    /// Whether the reader's connection was told of an output port of the node `producer`.
+    pub fn knows_port_of(&self, producer: u32) -> bool {
+        self.ports.by_node.borrow().contains_key(&producer)
+    }
+
+    /// Links the producer's node `producer` to this reader (its node must be placed). A
+    /// producer that has a consumer already gets another one only once this reader
+    /// [knows its port](Self::knows_port_of): the daemon picks unlinked ports.
     ///
     /// # Errors
     /// The reader has no node yet, or PipeWire cannot make the link.
@@ -269,19 +375,46 @@ impl Reader {
                 "the reader has no node yet".into(),
             ));
         };
+        let mut properties = properties! {
+            *pipewire::keys::LINK_OUTPUT_NODE => producer.to_string(),
+            *pipewire::keys::LINK_INPUT_NODE => node.to_string(),
+            *pipewire::keys::OBJECT_LINGER => "false",
+        };
+        if let Some(port) = self.ports.by_node.borrow().get(&producer) {
+            properties.insert(*pipewire::keys::LINK_OUTPUT_PORT, port.to_string());
+        }
         let link = self
             .pipewire
-            .create_object::<Link>(
-                "link-factory",
-                &properties! {
-                    *pipewire::keys::LINK_OUTPUT_NODE => producer.to_string(),
-                    *pipewire::keys::LINK_INPUT_NODE => node.to_string(),
-                    *pipewire::keys::OBJECT_LINGER => "false",
-                },
-            )
+            .create_object::<Link>("link-factory", &properties)
             .map_err(|e| StreamError::pipewire("link a reader", e))?;
         self.link = Some(link);
         Ok(())
+    }
+
+    /// Pauses the reader (it takes no frame), or lets it go on.
+    ///
+    /// # Errors
+    /// PipeWire refused it.
+    pub fn set_active(&self, active: bool) -> Result<(), StreamError> {
+        self.stream
+            .set_active(active)
+            .map_err(|e| StreamError::pipewire("pause a reader", e))
+    }
+
+    /// Has the reader look at every pixel of the frames from now on for `colors`, the first
+    /// three bytes of a pixel each ([`ReadFrame::colors`]).
+    pub fn look_for(&self, colors: &[[u8; 3]]) {
+        self.seen.borrow_mut().look_for = colors.to_vec();
+    }
+
+    /// Has the reader keep the buffers of the next `count` frames, never to give them back.
+    pub fn keep(&self, count: usize) {
+        self.seen.borrow_mut().keeps = count;
+    }
+
+    /// Has the reader take `time` over each frame from now on, with its buffer.
+    pub fn linger(&self, time: Duration) {
+        self.seen.borrow_mut().lingers = time;
     }
 
     /// The frames read since the last call.
@@ -352,13 +485,48 @@ fn step(width: usize, height: usize) -> usize {
     step
 }
 
+/// The size in pixels of the frame `bytes` of `format`, rows `stride` bytes apart; `None` if
+/// the bytes hold less than the frame.
+fn whole(bytes: &[u8], stride: usize, format: &VideoFormat) -> Option<(usize, usize)> {
+    let (width, height) = (format.width as usize, format.height as usize);
+    let holds = stride >= width * 4 && bytes.len() >= stride * height.checked_sub(1)? + width * 4;
+    holds.then_some((width, height))
+}
+
+/// Where the frame `bytes` of `format`, rows `stride` bytes apart, shows each of `colors`;
+/// `None` if the bytes hold less than the frame.
+fn shown(
+    bytes: &[u8],
+    stride: usize,
+    format: &VideoFormat,
+    colors: &[[u8; 3]],
+) -> Option<Vec<ColorShown>> {
+    let (width, height) = whole(bytes, stride, format)?;
+    let of = |color: &[u8; 3]| {
+        let (mut pixels, mut left, mut top, mut right, mut bottom) = (0, width, height, 0, 0);
+        for (y, row) in bytes.chunks(stride).take(height).enumerate() {
+            for (x, pixel) in row[..width * 4].chunks(4).enumerate() {
+                if pixel[..3] == *color {
+                    pixels += 1;
+                    (left, top) = (left.min(x), top.min(y));
+                    (right, bottom) = (right.max(x + 1), bottom.max(y + 1));
+                }
+            }
+        }
+        let within = if pixels == 0 {
+            (0, 0, 0, 0)
+        } else {
+            (left, top, right - left, bottom - top)
+        };
+        ColorShown { pixels, within }
+    };
+    Some(colors.iter().map(of).collect())
+}
+
 /// The pixels of the frame `bytes` of `format`, rows `stride` bytes apart, on the sample's
 /// grid; `None` if the bytes hold less than the frame.
 fn grid(bytes: &[u8], stride: usize, format: &VideoFormat) -> Option<Grid> {
-    let (width, height) = (format.width as usize, format.height as usize);
-    if stride < width * 4 || bytes.len() < stride * height.checked_sub(1)? + width * 4 {
-        return None;
-    }
+    let (width, height) = whole(bytes, stride, format)?;
     let step = step(width, height);
     let mut pixels = Vec::new();
     for row in (0..height).step_by(step) {
@@ -436,6 +604,30 @@ mod tests {
             bytes[(y * 16 + x) * 4] = 1;
         }
         bytes
+    }
+
+    /// Every pixel counts, one off the sample's grid too.
+    #[test]
+    fn a_color_is_found_where_it_is_shown() {
+        let format = VideoFormat {
+            fourcc: crate::XRGB8888,
+            width: 16,
+            height: 16,
+            max_fps: (60, 1),
+            memory: Memory::Memfd,
+        };
+        let frame = frame(Some((3, 5)));
+        let colors = [[1, 0, 0], [0; 3], [2, 0, 0]];
+        let shown = shown(&frame, 64, &format, &colors).expect("a whole frame");
+        let color = |pixels, within| ColorShown { pixels, within };
+        assert_eq!(
+            shown,
+            [
+                color(1, (3, 5, 1, 1)),
+                color(16 * 16 - 1, (0, 0, 16, 16)),
+                color(0, (0, 0, 0, 0)),
+            ]
+        );
     }
 
     /// The reader's oracle: a sampled pixel that changed is covered only by damage that

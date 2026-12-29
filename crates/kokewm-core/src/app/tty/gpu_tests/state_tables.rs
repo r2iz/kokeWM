@@ -58,6 +58,8 @@ use crate::testkit::tty_journal::{DeviceState, TtyEntry, TtyJournal};
 use crate::wm::ops::WmOp;
 
 const DP2: HeadId = HeadId(dp2::CONNECTOR);
+/// The slot count of Smithay's `Swapchain` (`SLOT_CAP`, not exported).
+const SLOT_CAP: usize = 4;
 
 /// Any number of losses, 10 s for the first flip of a rebuild.
 const MANY_LOSSES: RecoveryLimits = RecoveryLimits {
@@ -1134,7 +1136,7 @@ const DP4: HeadId = HeadId(535);
 
 impl Session {
     /// The chain of `head`.
-    fn chain_of(&mut self, head: HeadId) -> &mut FakeScanout<HostAllocator> {
+    pub(super) fn chain_of(&mut self, head: HeadId) -> &mut FakeScanout<HostAllocator> {
         self.app
             .heads
             .get_mut(head)
@@ -1169,6 +1171,24 @@ impl Session {
     }
 }
 
+impl Session {
+    /// Redraws the scene, unchanged, until `head` queues no frame for it: a redraw onto a
+    /// buffer of the chain that no frame drew yet draws it in full and shows it, whatever the
+    /// scene's damage. From then on a redraw with nothing changed leaves the screen alone.
+    fn draw_every_buffer(&mut self, client: &mut TestClient, head: HeadId) {
+        for _ in 0..=SLOT_CAP {
+            let queued = self.chain_of(head).queued().len();
+            self.app.runtime.state_mut().redraw_scene();
+            self.iterate(Some(client));
+            self.settle_heads(client);
+            if self.chain_of(head).queued().len() == queued {
+                return;
+            }
+        }
+        panic!("a redraw with nothing changed goes on drawing {head:?}");
+    }
+}
+
 /// m5a-tables 5.3 (3) hotplug × primary, × overlay and × cursor: another head unplugged and
 /// plugged in again changes nothing of what DP-2 scans out on `plane` (its holds, its
 /// buffer on screen) nor of its cursor plane. (That head's own holds retire with its
@@ -1184,6 +1204,7 @@ fn a_hotplug_of_another_head_changes_nothing_of_this_heads_planes(plane: Plane) 
         .state_mut()
         .use_cursor_images(Box::new(FakeCursorTheme::with(&[])), 24);
     s.point_on(DP2, &mut shown.client, 50.0);
+    s.draw_every_buffer(&mut shown.client, DP2);
     let holds = s.holds_of(DP2);
     let scanned = s.chain_of(DP2).on_screen_scanned_out().len();
     let cursor = s.chain_of(DP2).on_screen_cursor();

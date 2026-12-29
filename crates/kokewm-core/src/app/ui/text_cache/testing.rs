@@ -17,7 +17,7 @@ use koke_text::{
 use koke_ui::NodeId;
 
 use super::{
-    TextCache, TextCacheLimits, TextDraw, TextHolder, TextLayer, TextViewer, TextWant,
+    TextAsk, TextCache, TextCacheLimits, TextDraw, TextHolder, TextLayer, TextViewer, TextWant,
     UiTextureStore, UploadBudget,
 };
 use crate::input::OutputId;
@@ -208,7 +208,7 @@ impl<T: Clone> Rig<T> {
     pub(crate) fn draw<S: UiTextureStore<Texture = T>>(
         &mut self,
         holder: TextHolder,
-        want: &TextWant,
+        want: &impl TextAsk,
         store: &mut S,
     ) -> TextDraw<T> {
         if let Some(drawn) = self.cache.text(holder, want, store) {

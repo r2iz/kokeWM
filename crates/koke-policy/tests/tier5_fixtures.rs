@@ -187,7 +187,7 @@ fn commands_summary(commands: Vec<Command>, session: u32) -> Map<String, Value> 
         json!(commands.iter().map(Command::version).collect::<Vec<_>>()),
     );
     let checked = bundle::check(commands, &world(), session);
-    let ui = UiDeclarations::default().apply(&checked.declared.ui, &world(), &|_: &[u8]| true);
+    let ui = UiDeclarations::default().apply(&checked.declared.ui, &world(), &|_: &[u8]| true, &());
     let cursors = CursorDeclarations::default().apply(&checked.declared.cursors, &|_: &[u8]| true);
     let refused: Vec<Value> = checked
         .declarations_refused()

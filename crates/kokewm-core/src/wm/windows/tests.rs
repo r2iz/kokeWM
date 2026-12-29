@@ -7,9 +7,9 @@ use proptest::prelude::*;
 use super::{ArrivalTicket, ClientFacts, Home, ToplevelTag, WindowView, Windows, WmError};
 use crate::input::OutputId;
 use crate::output::configure::HeadIdentity;
-use crate::wm::WindowId;
 use crate::wm::groups::{GroupId, GroupSpec, OutputSlot};
 use crate::wm::ops::{TiledEdges, WindowMode, WmOp};
+use crate::wm::{Desk, WindowId};
 
 fn at(x: f64, y: f64) -> Point<f64, GlobalLogical> {
     Point::new(x, y)
@@ -474,6 +474,7 @@ fn the_dialogs_of_a_window_that_unmaps_or_goes_are_handed_to_its_parent() {
 fn home_outputs(with_dp2: bool) -> Vec<OutputSlot> {
     let slot = |n: u32, x: f64| OutputSlot {
         id: OutputId(n),
+        desk: Desk::Monitors,
         head: monitor(&format!("DP-{n}")),
         rect: rect(x, 0.0, 1000.0, 800.0),
     };
@@ -513,7 +514,7 @@ fn moved_off_dp2(windows: &mut Windows<&'static str>) -> WindowId {
             a,
             at(100.0, 100.0),
             Some(rect(0.0, 0.0, 1000.0, 800.0)),
-            dp2_home(rect(1100.0, 100.0, 100.0, 50.0)),
+            Some(dp2_home(rect(1100.0, 100.0, 100.0, 50.0))),
         )
         .expect("rehomed");
     a
@@ -534,7 +535,7 @@ fn a_window_keeps_its_first_home_until_it_is_placed_onto_its_monitor() {
         None,
     );
     windows
-        .rehome(a, at(2100.0, 100.0), None, second)
+        .rehome(a, at(2100.0, 100.0), None, Some(second))
         .expect("rehomed");
 
     let view: WindowView = windows.world().windows[0].clone();
@@ -606,7 +607,12 @@ fn a_place_onto_the_returned_monitor_drops_the_home_and_gives_back_the_restore()
         Some(rect(1300.0, 200.0, 300.0, 200.0)),
     );
     windows
-        .rehome(a, at(0.0, 0.0), Some(rect(0.0, 0.0, 1000.0, 800.0)), home)
+        .rehome(
+            a,
+            at(0.0, 0.0),
+            Some(rect(0.0, 0.0, 1000.0, 800.0)),
+            Some(home),
+        )
         .expect("rehomed");
     assert_eq!(windows.restore(a), Some(rect(300.0, 200.0, 300.0, 200.0)));
     let b = mapped(&mut windows, "b", 1100.0, 100.0);
@@ -615,7 +621,7 @@ fn a_place_onto_the_returned_monitor_drops_the_home_and_gives_back_the_restore()
             b,
             at(100.0, 100.0),
             None,
-            dp2_home(rect(1100.0, 100.0, 100.0, 50.0)),
+            Some(dp2_home(rect(1100.0, 100.0, 100.0, 50.0))),
         )
         .expect("rehomed");
 
@@ -665,7 +671,7 @@ fn a_place_onto_another_output_while_the_monitor_is_away_drops_the_home() {
             b,
             at(200.0, 100.0),
             None,
-            dp2_home(rect(1200.0, 100.0, 100.0, 50.0)),
+            Some(dp2_home(rect(1200.0, 100.0, 100.0, 50.0))),
         )
         .expect("rehomed");
     windows.set_outputs(home_outputs(true));
@@ -707,6 +713,7 @@ fn a_place_onto_outputs_that_hold_the_window_equally_keeps_the_home() {
     let mut overlapping = home_outputs(false);
     overlapping.push(OutputSlot {
         id: OutputId(2),
+        desk: Desk::Monitors,
         head: monitor("DP-2"),
         rect: rect(0.0, 0.0, 1000.0, 800.0),
     });
@@ -763,7 +770,7 @@ fn a_drop_from_an_output_that_went_keeps_the_home() {
             a,
             at(100.0, 100.0),
             Some(rect(0.0, 0.0, 1000.0, 800.0)),
-            dp2_home(rect(1100.0, 100.0, 100.0, 50.0)),
+            Some(dp2_home(rect(1100.0, 100.0, 100.0, 50.0))),
         )
         .expect("rehomed");
     windows.apply(place(a, 300.0, 200.0)).expect("dragged");
@@ -784,7 +791,7 @@ fn a_rehome_moves_the_restore_inside_the_output_it_goes_to() {
             a,
             at(100.0, 100.0),
             Some(rect(0.0, 0.0, 1000.0, 800.0)),
-            dp2_home(rect(1100.0, 100.0, 100.0, 50.0)),
+            Some(dp2_home(rect(1100.0, 100.0, 100.0, 50.0))),
         )
         .expect("rehomed");
     assert_eq!(windows.restore(a), Some(rect(700.0, 600.0, 300.0, 200.0)));
@@ -796,7 +803,7 @@ fn a_rehome_moves_the_restore_inside_the_output_it_goes_to() {
             b,
             at(100.0, 100.0),
             None,
-            dp2_home(rect(1100.0, 100.0, 100.0, 50.0)),
+            Some(dp2_home(rect(1100.0, 100.0, 100.0, 50.0))),
         )
         .expect("rehomed");
     assert_eq!(
@@ -1072,6 +1079,7 @@ proptest! {
 fn grouped_desk(windows: &mut Windows<&'static str>) -> (OutputId, OutputId) {
     let slot = |n: u32, x: f64| OutputSlot {
         id: OutputId(n),
+        desk: Desk::Monitors,
         head: HeadIdentity {
             make: String::new(),
             model: String::new(),
@@ -1558,6 +1566,7 @@ fn showing_another_monitors_group_puts_the_window_in_its_outputs_group() {
     let mut windows = Windows::default();
     let slot = |n: u32, x: f64| OutputSlot {
         id: OutputId(n),
+        desk: Desk::Monitors,
         head: HeadIdentity {
             make: String::new(),
             model: String::new(),

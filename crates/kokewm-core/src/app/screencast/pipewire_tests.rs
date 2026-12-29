@@ -8,6 +8,12 @@
 //! cast. The frames are drawn by the fake capture drawer (no GPU); the e2e draws them for
 //! real.
 
+mod cast;
+mod connection;
+mod reading;
+mod stalled;
+mod withdrawn;
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, mpsc};
@@ -16,10 +22,14 @@ use std::time::Duration;
 
 use calloop::EventLoop;
 use calloop::channel::Event;
-use koke_dbus::{BusAddress, DbusConfig, DbusEvent, DbusService, Faces};
+use koke_dbus::mutter::{CastId, CastRequest, CastSource, CastStarted, CursorMode};
+use koke_dbus::{BusAddress, DbusConfig, DbusEvent, DbusService, Faces, Reply};
 use koke_geom::{OutputFrame, Point, Scale120, Size, Transform};
 use koke_pipewire::testing::{BITMAP_RGBA, ReadBitmap, ReadCursor, ReadFrame, Reader};
-use koke_pipewire::{ClientConfig, FormatOffer, PipeWire, PipeWireRemote, StreamOffer, XRGB8888};
+use koke_pipewire::{
+    BufferId, ClientConfig, FormatOffer, FrameMeta, PipeWire, PipeWireRemote, StreamEvent,
+    StreamOffer, VideoStream, XRGB8888,
+};
 use koke_render::EncodeDamage;
 use koke_time::Clock as _;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue};
@@ -217,6 +227,7 @@ fn cast_to_a_reader(
     let accepts = StreamOffer {
         width: 1280,
         height: 800,
+        sizes: None,
         max_fps: 60,
         formats: vec![FormatOffer {
             fourcc,
@@ -251,7 +262,7 @@ fn cast_to_a_reader(
         drawer.frame(EncodeDamage::Full);
         let captures = fixture.state_mut().scene_for(id).captures;
         drawer.draw(captures);
-        for job in fixture.state_mut().offscreen_captures() {
+        for job in fixture.state_mut().offscreen_captures(&mut |_, _, _| false) {
             images.paint_blank(job.size);
             images.draw(job.captures);
         }
@@ -409,6 +420,7 @@ fn a_pipewire_connection_and_its_stream_close_cleanly() {
     let offer = StreamOffer {
         width: 64,
         height: 64,
+        sizes: None,
         max_fps: 60,
         formats: vec![FormatOffer {
             fourcc: XRGB8888,
@@ -420,7 +432,7 @@ fn a_pipewire_connection_and_its_stream_close_cleanly() {
         .video_stream(
             "kokewm-test-close",
             offer,
-            Box::new(super::allocator::CastAllocator::new(None)),
+            Box::new(super::allocator::CastAllocator::memfds()),
         )
         .expect("a stream");
     // Turns, not the app's clock: rustix's vDSO lookup does not run under valgrind.
@@ -452,5 +464,204 @@ fn hdr_monitor_negotiates_pq_or_legacy_sdr_on_a_private_pipewire() {
             .output_color_presented(id, koke_color::ImageDescription::windows_bt2100());
         fixture.state_mut().probe_hdr_casts(|_| true);
         cast_to_a_reader(name, fixture, 1, false, format);
+    }
+}
+
+/// ADR-051: once the frames of a consumer paused in the middle of them are taken back it gets
+/// none of them, though a cycle had handed one over, but every one queued after, and no buffer
+/// without a frame. Taken back while it runs, no buffer is lost.
+#[test]
+fn a_consumer_never_gets_the_frames_taken_back_on_a_private_pipewire() {
+    let sandbox = sandbox("p5-taken-back");
+    let pipewire = PrivatePipeWire::start(&sandbox).expect("a PipeWire");
+    let remote = PipeWireRemote::new(sandbox.pipewire_remote()).unwrap();
+    let config = client_config(&pipewire);
+    let connection = PipeWire::connect(&remote, &config).expect("a connection");
+    let reader_pw = PipeWire::connect(&remote, &config).expect("the reader's connection");
+    let offer = StreamOffer {
+        width: 64,
+        height: 64,
+        sizes: None,
+        max_fps: 60,
+        formats: vec![FormatOffer {
+            fourcc: XRGB8888,
+            modifiers: Vec::new(),
+        }],
+        cursor: false,
+    };
+    let allocator = Box::new(super::allocator::CastAllocator::memfds());
+    let mut stream = connection
+        .video_stream("kokewm-test-taken-back", offer.clone(), allocator)
+        .expect("a stream");
+    let mut reader = Reader::new(&reader_pw, "kokewm-test-reader", &offer, false).expect("one");
+    let mut free = Vec::new();
+    let turn = |stream: &mut VideoStream, free: &mut Vec<BufferId>| {
+        connection.dispatch().expect("a dispatch");
+        reader_pw.dispatch().expect("the reader's dispatch");
+        for event in stream.events() {
+            match event {
+                StreamEvent::Free(id) => free.push(id),
+                StreamEvent::Removed(id) => free.retain(|f| *f != id),
+                StreamEvent::FormatLost => free.clear(),
+                _ => {}
+            }
+        }
+        thread::sleep(Duration::from_millis(1));
+    };
+    let turns = 0..TIMEOUT.as_millis();
+    for _ in turns.clone() {
+        if stream.node().is_some() && reader.node().is_some() {
+            break;
+        }
+        turn(&mut stream, &mut free);
+    }
+    reader
+        .link(stream.node().expect("the stream's node"))
+        .expect("a link");
+    let queue = |stream: &mut VideoStream, free: &mut Vec<BufferId>| {
+        let id = free.pop()?;
+        Some(stream.queue(id, &FrameMeta::default()).expect("queued"))
+    };
+    let mut seen = 0;
+    for n in turns.clone() {
+        if seen >= 20 {
+            break;
+        }
+        turn(&mut stream, &mut free);
+        if reader.streaming() {
+            if queue(&mut stream, &mut free).is_none() {
+                stream.recycle();
+            } else if n % 3 == 0 {
+                stream.take_back();
+            }
+        }
+        seen += reader.take_frames().len();
+    }
+    assert!(seen >= 20, "{seen} frames: every buffer comes round");
+
+    for round in 0..20 {
+        let taken_back = round % 4 != 0;
+        for _ in 0..10 {
+            turn(&mut stream, &mut free);
+            queue(&mut stream, &mut free);
+        }
+        reader.set_active(false).expect("paused");
+        // In some rounds they are taken back before the stream hears of the pause, and only then.
+        let unheard = taken_back && round % 2 == 1;
+        if unheard {
+            for _ in 0..5 {
+                reader_pw.dispatch().expect("the reader's dispatch");
+                thread::sleep(Duration::from_millis(1));
+            }
+            stream.take_back();
+        } else {
+            // Some queue frames after the pause, some leave time for the cycles.
+            for _ in 0..round % 5 * 4 {
+                turn(&mut stream, &mut free);
+                queue(&mut stream, &mut free);
+            }
+        }
+        for _ in 0..10 {
+            turn(&mut stream, &mut free);
+        }
+        assert!(!reader.streaming());
+        reader.take_frames();
+        let mut new = None;
+        if taken_back {
+            if !unheard {
+                stream.take_back();
+            }
+            // Now and then a frame is queued as soon as it can be, before the consumer goes on.
+            for _ in 0..round % 3 * 10 {
+                turn(&mut stream, &mut free);
+                new = new.or_else(|| queue(&mut stream, &mut free));
+            }
+        }
+        reader.set_active(true).expect("on");
+        let mut got = Vec::new();
+        for n in turns.clone() {
+            turn(&mut stream, &mut free);
+            if n % 8 == 7 && reader.streaming() {
+                match queue(&mut stream, &mut free) {
+                    Some(seq) if taken_back => _ = new.get_or_insert(seq),
+                    Some(_) => {}
+                    None => stream.recycle(),
+                }
+            }
+            got.extend(reader.take_frames().iter().filter_map(|f| f.seq));
+            if got.len() >= 4 {
+                break;
+            }
+        }
+        assert!(got.len() >= 4, "round {round}: it goes on: {got:?}");
+        if let Some(new) = new {
+            let after: Vec<u64> = (new..).take(got.len()).collect();
+            assert_eq!(got, after, "round {round}");
+        }
+    }
+    assert!(reader.ended().is_none(), "{:?}", reader.ended());
+    drop(reader);
+    drop(stream);
+}
+
+/// ADR-051: the size of a virtual monitor is its consumer's. One that takes any size but would
+/// rather have one of those offered gets that; one whose wish is smaller than a monitor (a
+/// placeholder) gets 1920x1080.
+#[test]
+fn a_consumer_chooses_the_size_of_a_virtual_monitor_on_a_private_pipewire() {
+    let sandbox = sandbox("p5-virtual");
+    let pipewire = PrivatePipeWire::start(&sandbox).expect("a PipeWire");
+    let remote = PipeWireRemote::new(sandbox.pipewire_remote()).unwrap();
+    let config = client_config(&pipewire);
+    let mut fixture = Fixture::new().expect("a fixture");
+    fixture.state_mut().allow_virtual_monitors(true);
+    let streams = PipeWireStreams::new(remote.clone(), config.clone());
+    fixture.state_mut().serve_casts(Box::new(streams));
+    let reader_pw = PipeWire::connect(&remote, &config).expect("the reader's connection");
+    for (n, wish, taken) in [(1, (320, 240), (1920, 1080)), (2, (800, 600), (800, 600))] {
+        let id = CastId::from_raw(n);
+        let (answer, reply) = Reply::channel();
+        let request = CastRequest {
+            id,
+            source: CastSource::Virtual,
+            cursor: CursorMode::Hidden,
+        };
+        fixture.state_mut().start_cast(request, answer);
+        let accepts = StreamOffer {
+            width: wish.0,
+            height: wish.1,
+            sizes: None,
+            max_fps: 60,
+            formats: vec![FormatOffer {
+                fourcc: XRGB8888,
+                modifiers: Vec::new(),
+            }],
+            cursor: false,
+        };
+        let mut reader = Reader::new(&reader_pw, "kokewm-test-reader", &accepts, false)
+            .expect("a reader that takes any size, this one first");
+        let mut started = Some(thread::spawn(move || reply.wait_blocking(TIMEOUT)));
+        let mut wanted = None;
+        for _ in 0..TIMEOUT.as_millis() {
+            fixture.state_mut().dispatch_casts();
+            reader_pw.dispatch().expect("the reader's dispatch");
+            if reader.node().is_some()
+                && let Some(answered) = started.take_if(|waits| waits.is_finished())
+            {
+                let CastStarted { node } = answered.join().expect("it waits").expect("started");
+                reader.link(node).expect("a link");
+            }
+            let mut outputs = fixture.state().virtual_outputs().iter();
+            wanted = outputs.next().map(|(_, wanted)| wanted.mode.size);
+            if wanted.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        let size = wanted.expect("an output is wanted");
+        assert_eq!((size.w(), size.h()), taken, "for {wish:?}");
+        fixture.state_mut().stop_cast(id);
+        assert!(fixture.state().virtual_outputs().is_empty());
+        drop(reader);
     }
 }

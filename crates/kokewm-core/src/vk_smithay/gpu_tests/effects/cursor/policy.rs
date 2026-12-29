@@ -17,13 +17,14 @@ use smithay::backend::allocator::Buffer as _;
 use smithay::backend::allocator::Fourcc as DrmFourcc;
 use smithay::utils::Transform;
 
-use super::super::{BACKGROUND, MODE, Rgb, Rig, code, logical};
+use super::super::{BACKGROUND, MODE, Rgb, Rig, code};
 use super::plane::{CURSOR_PLANE, plane_rig};
 use super::{CURSOR, TEXELS, captured_at, cursor_pixels, snapshot};
+use crate::elements::joined::{JoinedCursor, JoinedLayout};
 use crate::elements::scene::{OverlayKey, SceneCursorDecoration, SceneImage, SceneSnapshot};
 use crate::output::capture::CaptureImageKey;
 use crate::output::drm::ScanoutDepth;
-use crate::output::{CursorOutcome, NotTakenAt};
+use crate::output::{CursorOutcome, NotTakenAt, PlaneFlags};
 use crate::testkit::fake_scanout::PlaneRefusal;
 use crate::vk_smithay::testing::{image, read_back, read_image};
 
@@ -60,7 +61,7 @@ fn decorated(
         scene.cursor = None;
     }
     scene.cursor_decoration = Some(SceneCursorDecoration {
-        rect: logical(at.0, at.1, f64::from(DECORATION.0), f64::from(DECORATION.1)),
+        size: Size::new(f64::from(DECORATION.0), f64::from(DECORATION.1)).expect("a valid size"),
         replaces,
         brightness,
         picture: SceneImage {
@@ -115,6 +116,26 @@ impl Rig {
     fn frame_on_screen(&mut self) -> Image8 {
         let shown = self.on_screen();
         read_image(&self.second, &shown)
+    }
+
+    /// The pixels in the cursor plane over the frame on screen, as the display blends them.
+    fn plane_over_frame(&mut self) -> Image8 {
+        let frame = self.frame_on_screen();
+        let chain = self.state.presenter_mut().chain();
+        let plane = chain.on_screen_cursor().expect("a cursor on the plane");
+        let pixels = chain.on_screen_cursor_pixels().expect("copied from memory");
+        image(MODE.0 as u32, MODE.1 as u32, DrmFourcc::Xrgb8888, |x, y| {
+            let [r, g, b, _] = frame.rgba(x, y);
+            let (ix, iy) = (x as i32 - plane.loc.x, y as i32 - plane.loc.y);
+            if !(0..plane.size.w).contains(&ix) || !(0..plane.size.h).contains(&iy) {
+                return [r, g, b, 255];
+            }
+            let at = ((iy * plane.size.w + ix) * 4) as usize;
+            let [tb, tg, tr, ta] = [0, 1, 2, 3].map(|i| f64::from(pixels[at + i]) / 255.0);
+            let [r, g, b] = [(tr, r), (tg, g), (tb, b)]
+                .map(|(top, under)| code(top + f64::from(under) / 255.0 * (1.0 - ta)));
+            [r, g, b, 255]
+        })
     }
 
     /// The 8-bit frame on screen shows the colors of `color_at` within one code (two
@@ -283,6 +304,118 @@ fn a_decoration_is_under_the_cursor_on_the_plane_and_composited() {
         &composited,
         "the plane over the frame is the composite",
     );
+    rig.finish();
+}
+
+/// ADR-028 decision 8: a replacement on the plane (its pixels in memory, as declared) over the
+/// frame under it, which holds nothing of it, is what the frame shows when it composites it
+/// from its texture, and when the plane refuses it and the same frame draws those pixels; light
+/// alone (its alpha 0) too. The frames after each change leave no trace of it.
+#[test]
+fn a_replacement_is_the_same_on_the_plane_and_composited() {
+    const LIGHT: [u8; 4] = [20, 40, 60, 0];
+    let mut rig = plane_rig("a_replacement_is_the_same_on_the_plane_and_composited");
+    let pixels = cursor_pixels();
+    let (mut texels, mut picture) = (DECORATION_TEXELS, decoration_pixels().to_vec());
+    texels[1] = LIGHT;
+    let (pixels_of_picture, _) = picture.as_chunks_mut::<4>();
+    for pixel in pixels_of_picture.iter_mut().skip(1).step_by(4) {
+        *pixel = LIGHT;
+    }
+    let picture: Rc<[u8]> = picture.into();
+    let at = |x: i32| {
+        let mut scene = decorated(&pixels, 4.0, (f64::from(x), 1.0), true, 1.0);
+        if let Some(decoration) = scene.cursor_decoration.as_mut() {
+            decoration.picture.pixels = Rc::clone(&picture);
+        }
+        scene
+    };
+    let shows = |x: i32| move |p| over(&texels, DECORATION, (x, 1), 1.0, p, BACKGROUND);
+
+    let outcome = rig.show_with(&at(10), PlaneFlags::COMPOSITE, "composited");
+    assert_eq!(outcome, CursorOutcome::NotOffered);
+    rig.assert_near(shows(10), "composited from its texture");
+    let composited = rig.frame_on_screen();
+    rig.settle_snapshot(&at(10));
+
+    for x in [10, 24, 10] {
+        let what = format!("on the plane at {x}");
+        let outcome = rig.show_with(&at(x), CURSOR_PLANE, &what);
+        assert_eq!(outcome, CursorOutcome::OnPlane, "{what}");
+        let plane = (rig.state.presenter_mut().chain())
+            .on_screen_cursor()
+            .expect("the plane shows it");
+        assert_eq!(
+            (plane.loc.x, plane.loc.y, plane.size.w, plane.size.h),
+            (x, 1, DECORATION.0, DECORATION.1)
+        );
+        rig.assert_near(|_| BACKGROUND, &format!("the frame, {what}"));
+        rig.settle_snapshot_with(&at(x), CURSOR_PLANE);
+    }
+    let seen = rig.plane_over_frame();
+    rig.assert_images(&seen, &composited, "the plane over the frame");
+
+    (rig.state.presenter_mut().chain_mut()).refuse_next(PlaneRefusal::Cursor(NotTakenAt::Test));
+    let outcome = rig.show_with(&at(24), CURSOR_PLANE, "refused");
+    assert_eq!(outcome, CursorOutcome::NotTaken(NotTakenAt::Test));
+    rig.assert_near(shows(24), "drawn by the frame it was offered to");
+    let outcome = rig.show_with(&at(10), PlaneFlags::COMPOSITE, "composited again");
+    assert_eq!(outcome, CursorOutcome::NotOffered);
+    let again = rig.frame_on_screen();
+    rig.assert_images(&composited, &again, "composited again");
+    rig.finish();
+}
+
+/// ADR-028 decision 8: a decoration and the plain cursor joined into one picture for the
+/// plane are, over the frame under it, what the frame shows when it composites the two, and
+/// when the plane refuses the picture and the same frame draws it.
+#[test]
+fn a_joined_cursor_is_the_same_on_the_plane_and_composited() {
+    let mut rig = plane_rig("a_joined_cursor_is_the_same_on_the_plane_and_composited");
+    let (pixels, picture, out) = (cursor_pixels(), decoration_pixels(), rig.frame);
+    // The plain cursor's corner at (`x`, 2), the decoration's 2 pixels left of it and 1 above.
+    let two = |x: i32| {
+        let mut scene = decorated(&pixels, f64::from(x), (f64::from(x - 2), 1.0), false, 1.0);
+        if let Some(decoration) = scene.cursor_decoration.as_mut() {
+            decoration.picture.pixels = Rc::clone(&picture);
+        }
+        scene
+    };
+    let mut cursor = JoinedCursor::default();
+    let mut one = |x: i32| {
+        let mut scene = two(x);
+        let layout = JoinedLayout::of(&scene, &out).expect("two pictures");
+        scene.joined_cursor = cursor.join(&scene, &layout);
+        scene
+    };
+    let shows = |x: i32| shown(Some(((x - 2, 1), 1.0)), Some((x, 2)));
+
+    rig.show(&two(10), "composited");
+    rig.assert_near(shows(10), "the two in the tile");
+    let composited = rig.frame_on_screen();
+    rig.settle_snapshot(&two(10));
+
+    for x in [10, 24, 10] {
+        let what = format!("on the plane at {x}");
+        let outcome = rig.show_with(&one(x), CURSOR_PLANE, &what);
+        assert_eq!(outcome, CursorOutcome::OnPlane, "{what}");
+        let plane = (rig.state.presenter_mut().chain())
+            .on_screen_cursor()
+            .expect("the plane shows it");
+        assert_eq!((plane.loc.x, plane.loc.y), (x - 2, 1));
+        rig.assert_near(|_| BACKGROUND, &format!("the frame, {what}"));
+        rig.settle_snapshot_with(&one(x), CURSOR_PLANE);
+    }
+    let seen = rig.plane_over_frame();
+    rig.assert_images(&seen, &composited, "the plane over the frame");
+
+    (rig.state.presenter_mut().chain_mut()).refuse_next(PlaneRefusal::Cursor(NotTakenAt::Test));
+    let outcome = rig.show_with(&one(24), CURSOR_PLANE, "refused");
+    assert_eq!(outcome, CursorOutcome::NotTaken(NotTakenAt::Test));
+    rig.assert_near(shows(24), "drawn by the frame it was offered to");
+    rig.show(&two(10), "composited again");
+    let again = rig.frame_on_screen();
+    rig.assert_images(&composited, &again, "composited again");
     rig.finish();
 }
 

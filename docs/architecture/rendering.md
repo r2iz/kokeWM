@@ -16,6 +16,10 @@
 
 [`koke-color`](../../crates/koke-color/src/lib.rs) はサーフェスの色を共通の色空間へ変換する。ウィンドウごとのトーンマッピングや色域の調整は出力の特性に合わせる。最後に出力ごとの `EncodePlan` を使って SDR や HDR の信号に変換する。
 
+gammastep などのガンマランプはシェーダーではかけず、CRTC の `GAMMA_LUT` に書く。合成の後に効くため、直接スキャンアウトとカーソルプレーンはそのまま使え、キャプチャには写らない。[`app::gamma_control`](../../crates/kokewm-core/src/app/gamma_control.rs) が出力ごとのランプを持ち、[`tty::ramps`](../../crates/kokewm-core/src/app/tty/ramps.rs) がフレームの合間にランプだけのフリップで書く。[ADR-046](../adr/0046-gamma-control.md) を参照。
+
+モニターごとの色の補正は、1 つの 3D LUT にまとめてエンコードの直後にかける。補正した出力では、プレーンの直接スキャンアウトとシングルパスの描画を使わない。カーソルは CPU で補正した画素をプレーンに載せる。`outputs.toml` が指定するファイルは [`app::corrections`](../../crates/kokewm-core/src/app/corrections.rs) が専用のスレッドで読み、[`koke-correction`](../../crates/koke-correction/src/lib.rs) が LUT にする。[`tty::corrections`](../../crates/kokewm-core/src/app/tty/corrections.rs) がモニターごとの LUT を持ち、[`koke_render::ScanoutLut`](../../crates/koke-render/src/correction.rs) が GPU の画像を持つ。[ADR-048](../adr/0048-output-color-correction.md) を参照。
+
 シーンバッファで再描画する領域と、出力先バッファで更新する領域は異なる。[変更履歴](../../crates/koke-render/src/history/mod.rs) を使って、出力先が保持しているフレームからの差分を求める。
 
 | 出力先の buffer age | 更新範囲 |
@@ -33,6 +37,7 @@
 1. [`frames`](../../crates/kokewm-core/src/app/ui/paint/frames.rs) が出力のフレームごとに装飾のガラスを作り、続けて [`client_glass`](../../crates/kokewm-core/src/elements/client_glass.rs) がアプリの領域からガラスを作る。装飾のガラスや不透明な塗りに重なる部分と、不透明な内容に隠れる部分は除く。
 2. [`AeroFrame`](../../crates/kokewm-core/src/elements/ui/aero/frame.rs) が最前面から順に、1 フレームでぼかせる面積を割り当てる。上限は装飾とアプリの合計で決まる。
 3. 装飾のあるウィンドウでは、最下層のサーフェスのガラスを装飾の背面に配置し、装飾と一緒に動かす。ほかのガラスはそれぞれのサーフェスのすぐ後ろに配置する。
+4. 拡大縮小、移動、回転、傾きの間は、ガラスの形をウィンドウと同じ写像で写してぼかす。曲げている間は、ガラスの形を描いたマスクをウィンドウの画像と同じメッシュに貼り、マスクの α の範囲だけをぼかす。表示中のウィンドウは [`bent`](../../crates/kokewm-core/src/app/window_layers/bent.rs)、閉じるウィンドウは [`ghost_look`](../../crates/kokewm-core/src/elements/scene/ghost_look.rs) が組み立てる。
 
 ## バッファを解放できるタイミング
 
@@ -59,6 +64,14 @@ GPU による読み取りと、ディスプレイコントローラーによる�
 [キャプチャエンジン](../../crates/kokewm-core/src/capture.rs) が取得のタイミング、変更履歴、バッファの再利用を管理する。Wayland の [`ext-image-copy-capture`](../../crates/kokewm-core/src/app/capture.rs) と [PipeWire の画面共有](../../crates/kokewm-core/src/app/screencast.rs) がこの仕組みを使う。
 
 モニターの共有では、次のフレームと同時にキャプチャするか、保持中のシーンを再エンコードする。ウィンドウの共有では対象だけをオフスクリーンに描く。最小化や非表示でモニターに映っていないときも配信を続けられる。
+
+セッションのロック中は、[ウィンドウの共有](../../crates/kokewm-core/src/app/capture/withheld.rs)に黒を渡し、ロックの前に描いて相手がまだ受け取っていないフレームを捨てる。[ADR-010](../adr/0010-capture-scheduling.md) の決定 20 を参照。
+
+GNOME の選択画面で「切り替えられる対象」を選んだ共有は、流す中身を[共有中に切り替えられる](../../crates/kokewm-core/src/app/screencast/switchable.rs)。始まりは黒で、切り替えたときは、前の対象から取って相手がまだ受け取っていないフレームを捨てる。大きさが変わるときは、黒を約 100 ms 渡してから PipeWire に新しい大きさを出す。[ADR-051](../adr/0051-switchable-shares-and-virtual-monitors.md) を参照。
+
+GNOME の選択画面で「仮想モニター」を選んだ共有では、モニターのない出力を 1 つ足し、その出力を共有する（`[capture] virtual_monitor = true` のときだけ。デフォルトは無効）。[要求と配置](../../crates/kokewm-core/src/app/virtual_outputs.rs)は `State` が、[描画と刻み](../../crates/kokewm-core/src/app/runtime/virtual_heads.rs)は `Runtime` が持ち、どのバックエンドのメインループも同じものを呼ぶ。KMS には触れず、共有していないときは何もしない。ウィンドウは、モニター全体か仮想の出力 1 つの[どちらかに属し](../../crates/kokewm-core/src/wm/desk.rs)、属する側にだけ描く。ヒットテスト、キャプチャ、フレームコールバックも同じ所属を見る。[ADR-051](../adr/0051-switchable-shares-and-virtual-monitors.md) の決定 13 を参照。
+
+`[[capture.hide]]` で隠すものがモニターに映っていると、キャプチャはモニターのフレームに乗せず、[隠すものを黒くしたシーン](../../crates/kokewm-core/src/app/capture/redacted.rs)をもう一度描いてエンコードする。共有していないときは何もしない。[ADR-045](../adr/0045-hiding-from-captures.md) を参照。
 
 [`kokectl screenshot window`](../../crates/kokewm-core/src/app/screenshot/window.rs) はウィンドウの装飾と影を含め、背景を透過させた PNG を作成する。IPC は受付時にチケットを返す。画像の読み戻し後、専用スレッドが PNG を書き出すため、メインループはファイルの書き込みを待たない。
 

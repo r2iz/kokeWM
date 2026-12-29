@@ -1274,7 +1274,7 @@ pub(crate) mod tests {
         let (before, _) = take(&mut worker, 1);
         let first = worker.font_epoch();
         let cjk = Families {
-            sans_serif: "Noto Sans CJK JP".into(),
+            sans_serif: Some("Noto Sans CJK JP".into()),
             ..Families::default()
         };
         worker.load_fonts(library().with_families(cjk));

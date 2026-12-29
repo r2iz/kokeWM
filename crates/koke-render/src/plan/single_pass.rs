@@ -20,7 +20,8 @@
 //!   cursor in the cursor tile, no scanout operation, no delay;
 //! - the target has 8 bits a component; its encode is SDR's, the identity on [0, 1]; and it is
 //!   not dithered (the dither compares the scene's values, not the codes, with its thresholds:
-//!   an FP16 value a little under its code can go to the code below);
+//!   an FP16 value a little under its code can go to the code below), nor corrected by a 3D
+//!   LUT;
 //! - every operation that draws writes codes, without blending ([`TargetDraws::op`]): a clear
 //!   or an opaque solid of an 8-bit color, or an 8-bit texture written 1:1 (no scale, turn,
 //!   opacity, decode or adaptation);
@@ -71,6 +72,8 @@ pub(crate) enum TwoPasses {
     Color,
     /// Its encode is dithered.
     Dithered,
+    /// Its colors go through a 3D LUT.
+    Corrected,
     /// An operation blends, or writes values that are no 8-bit codes.
     Operation,
     /// It encodes other pixels than it draws, or either is more than [`MAX_RECTS`]
@@ -114,6 +117,7 @@ pub(crate) fn single_pass<T>(
         TwoPasses::Color,
     )?;
     unless(!list.blue_noise, TwoPasses::Dithered)?;
+    unless(list.correction.is_none(), TwoPasses::Corrected)?;
 
     let target = TargetDraws {
         full: Rect::from_size(scene),
@@ -356,7 +360,7 @@ impl FramePlan {
                     }
                 }
                 // The delay leaves the scene as it is; the others read other images.
-                Pass::Delay(_) | Pass::Fill { .. } | Pass::Scanout { .. } => {}
+                Pass::Delay(_) | Pass::Fill { .. } | Pass::Cover(_) | Pass::Scanout { .. } => {}
             }
         }
         Ok(stale)

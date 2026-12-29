@@ -12,7 +12,9 @@ use tracing::Level;
 use wayland_client::backend::WaylandError;
 use wayland_client::protocol::wl_seat;
 
+use crate::app::agent::Scope;
 use crate::app::policy::bridge::Effect;
+use crate::app::virtual_outputs;
 use crate::assert_census_eq;
 use crate::config::{CONFIG_FILE, KeyboardConfig, ModContext};
 use crate::input::binding::{Action, ModKey};
@@ -2136,6 +2138,94 @@ fn agent_consent_needs_a_physical_click_and_take_consumes_both_edges() {
     assert!(!f.state().agent_input_busy());
 }
 
+/// A virtual output, which is put before the desk (ADR-051).
+fn virtual_output(f: &mut Fixture) -> crate::input::OutputId {
+    let mode = crate::app::virtual_outputs::mode(1280, 720, 60).unwrap();
+    f.state_mut().want_virtual_output(mode).unwrap();
+    *f.follow_virtual_outputs().last().unwrap()
+}
+
+/// A program's pointer on a virtual output takes no window along that the user holds: it
+/// waits at the edge of the monitors until the button is up (ADR-051).
+#[test]
+fn a_virtual_pointer_does_not_change_sides_with_a_button_down() {
+    let (mut f, mut app, _, _) = two_windows();
+    let made = virtual_output(&mut f);
+    f.roundtrip(&mut app).unwrap();
+    f.roundtrip(&mut app).unwrap();
+    let monitor = f.output_id();
+    let there = app.virtual_pointer(Some("VIRTUAL-1")).unwrap();
+    let mut points = |f: &mut Fixture| {
+        there.motion_absolute(1, 50, 50, 100, 100);
+        there.frame();
+        f.roundtrip(&mut app).unwrap();
+        f.state().pointer_output()
+    };
+    f.pointer_at(20.0, 20.0);
+    f.button(BTN_LEFT, true);
+    assert_eq!(points(&mut f), Some(monitor));
+    f.button(BTN_LEFT, false);
+    assert_eq!(points(&mut f), Some(made));
+}
+
+/// Nobody at the desk sees a virtual output: a request is asked and answered on the monitors
+/// alone, and the frames of one neither confirm a panel nor end the request.
+#[test]
+fn agent_consent_is_asked_and_given_on_the_monitors_alone() {
+    use crate::app::agent::{Decision, Scope};
+    let (mut f, _app, _, _) = two_windows();
+    let made = virtual_output(&mut f);
+    let monitor = f.output_id();
+    let peer = f.state_mut().agent_connect(200).unwrap();
+    f.state_mut().agent_propose(peer, Scope::Desktop).unwrap();
+    let on = |f: &mut Fixture| {
+        let state = f.state_mut();
+        assert!(state.scene_for(made).scanout_panels.is_empty());
+        let frame = crate::output::FrameId(state.agent_revision());
+        state.agent_submitted(made, frame);
+        state.agent_shown(made, frame);
+        assert!(!state.agent_visible(made));
+    };
+    on(&mut f);
+    assert!(f.state().agent_panel().pending.is_some(), "it goes on");
+    show_controls(&mut f);
+    on(&mut f);
+    let _clock = after_consent_delay(&f);
+    assert!(f.state().agent_panel().armed, "the monitor shows it");
+
+    let allow = control_at(&f, Decision::Allow);
+    for (output, given) in [(made, false), (monitor, true)] {
+        f.inject(InputEvent::PointerMotionAbsolute {
+            output,
+            at: Point::new(allow.x(), allow.y()),
+            time_us: 1,
+        });
+        assert_eq!(f.state().pointer_output(), Some(output));
+        for pressed in [true, false] {
+            f.button(BTN_LEFT, pressed);
+        }
+        assert_eq!(f.state().agent_desktop(), given, "{output:?}");
+    }
+    on(&mut f);
+    show_controls(&mut f);
+    on(&mut f);
+    assert!(f.state().agent_desktop(), "it goes on with a share");
+}
+
+/// With no monitor there is nobody to ask.
+#[test]
+fn agent_consent_is_not_given_without_a_monitor() {
+    use crate::app::agent::Scope;
+    let (mut f, _app, _, _) = two_windows();
+    virtual_output(&mut f);
+    let monitor = f.output_id();
+    assert!(f.state_mut().remove_output(monitor));
+    f.follow_virtual_outputs();
+    let peer = f.state_mut().agent_connect(200).unwrap();
+    assert!(f.state_mut().agent_propose(peer, Scope::Desktop).is_err());
+    assert!(f.state().agent_panel().pending.is_none());
+}
+
 #[test]
 fn agent_desktop_reclaim_during_a_policy_wait_does_not_replay_keys_or_resets() {
     use crate::app::agent::{Decision, Scope};
@@ -2478,6 +2568,97 @@ fn a_deferred_motion_never_clicks_the_old_deny_button() {
             .iter()
             .any(|ev| matches!(ev, SeatEvent::Button { .. }))
     );
+}
+
+/// While an agent works, a program that holds a button keeps the user's mouse neither off the
+/// monitors nor off its controls. What the program holds goes to no virtual output with the mouse;
+/// that is not where the program put the pointer either, which would press the controls there.
+#[test]
+fn a_programs_button_takes_nothing_along_with_the_users_mouse() {
+    use wayland_client::protocol::wl_pointer::ButtonState::{Pressed, Released};
+    for shared in [true, false] {
+        let mut f = Fixture::new().unwrap();
+        let mut app = f.connect().unwrap();
+        f.map_toplevel(&mut app).unwrap();
+        let id = f.state().windows().focus().unwrap();
+        let mut remote = f.connect().unwrap();
+        let p = remote.virtual_pointer(None).unwrap();
+        let mode = virtual_outputs::mode(1280, 720, 60).unwrap();
+        f.state_mut().want_virtual_output(mode).unwrap();
+        let made = *f.follow_virtual_outputs().last().unwrap();
+        let peer = f.state_mut().agent_connect(200).unwrap();
+        (f.state_mut().agent_propose(peer, Scope::Window(id))).unwrap();
+        let monitor = f.output_id();
+        // Where the program has the pointer, and where the user had it.
+        let [programs, users] = if shared {
+            [made, monitor]
+        } else {
+            [monitor, made]
+        };
+        f.inject(InputEvent::PointerMotionAbsolute {
+            output: users,
+            at: Point::new(600., 400.),
+            time_us: 1,
+        });
+        let hand = f.state().pointer_location();
+        let corner = f.state().output_frame(programs).unwrap().origin();
+        let there = Point::new(f64::from(corner.x()) + 900., f64::from(corner.y()) + 300.);
+        f.state_mut().warp_cursor(there);
+        assert_eq!(f.state().pointer_output(), Some(programs));
+        p.button(0, BTN_LEFT, Pressed);
+        f.roundtrip(&mut remote).unwrap();
+        assert_eq!(f.state().input.buttons(), &[BTN_LEFT]);
+
+        f.pointer_by(1., 0.);
+        assert_eq!(f.state().pointer_output(), Some(monitor), "{shared}");
+        assert_eq!(f.state().physical_pointer_here(), shared);
+        p.button(0, BTN_LEFT, Released);
+        f.roundtrip(&mut remote).unwrap();
+        f.pointer_by(1., 0.);
+        assert_eq!(f.state().pointer_output(), Some(users), "{shared}, let go");
+        let went = if shared { 2. } else { 1. };
+        let there = Point::new(hand.x() + went, hand.y());
+        assert_eq!(f.state().pointer_location(), there);
+    }
+}
+
+/// Where a share that ended had the user's pointer is no side of its own: the mouse goes on from
+/// the monitors, and answers what an agent asks for, whatever a program holds down meanwhile.
+#[test]
+fn a_programs_button_does_not_keep_the_mouse_on_a_share_that_ended() {
+    use crate::app::agent::{Decision, Scope};
+    use wayland_client::protocol::wl_pointer::ButtonState::Pressed;
+    let mut f = Fixture::new().unwrap();
+    let mut app = f.connect().unwrap();
+    f.map_toplevel(&mut app).unwrap();
+    let id = f.state().windows().focus().unwrap();
+    let mut remote = f.connect().unwrap();
+    let p = remote.virtual_pointer(None).unwrap();
+    let mode = virtual_outputs::mode(1280, 720, 60).unwrap();
+    let share = f.state_mut().want_virtual_output(mode).unwrap();
+    let made = *f.follow_virtual_outputs().last().unwrap();
+    f.inject(InputEvent::PointerMotionAbsolute {
+        output: made,
+        at: Point::new(600., 400.),
+        time_us: 1,
+    });
+    let there = Point::new(900., 700.);
+    f.state_mut().warp_cursor(there);
+    f.state_mut().drop_virtual_output(share);
+    f.follow_virtual_outputs();
+    assert_eq!(f.state().pointer_location(), there);
+    agent_request(&mut f, Scope::Window(id));
+    p.button(0, BTN_RIGHT, Pressed);
+    f.roundtrip(&mut remote).unwrap();
+
+    f.pointer_by(1., 0.);
+    assert!(f.state().physical_pointer_here());
+    let (deny, at) = (control_at(&f, Decision::Deny), f.state().pointer_location());
+    f.pointer_by(deny.x() - at.x(), deny.y() - at.y());
+    assert_eq!(f.state().pointer_location(), deny);
+    f.button(BTN_LEFT, true);
+    f.button(BTN_LEFT, false);
+    assert!(f.state().agent_panel().pending.is_none(), "answered");
 }
 
 #[test]

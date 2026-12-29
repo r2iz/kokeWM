@@ -116,6 +116,7 @@ static partial class WireMapping
         W.Event.KindOneofCase.ShaderRejected => ToSdk(e.ShaderRejected),
         W.Event.KindOneofCase.PointerHover => ToSdk(e.PointerHover),
         W.Event.KindOneofCase.Bell => new Sdk.Event.Bell(ToSdkOrNull(e.Bell.Window)),
+        W.Event.KindOneofCase.Message => new Sdk.Event.Message(e.Message.Name, e.Message.Body),
         _ => null,
     };
 
@@ -199,6 +200,7 @@ static partial class WireMapping
         Sdk.Command.UiDeclare c => new W.Command { UiDeclare = ToWire(c) },
         Sdk.Command.UiPatch c => new W.Command { UiPatch = ToWire(c) },
         Sdk.Command.DeclareCursor c => new W.Command { DeclareCursor = ToWire(c) },
+        Sdk.Command.ShowOverlay c => new W.Command { ShowOverlay = ToWire(c) },
         Sdk.Command.DeclareEffect c => new W.Command { DeclareEffect = ToWire(c) },
         Sdk.Command.DeclareSimulation c => new W.Command { DeclareSimulation = ToWire(c) },
         Sdk.Command.SetSimulationRules c => new W.Command { SetSimulationRules = ToWire(c) },

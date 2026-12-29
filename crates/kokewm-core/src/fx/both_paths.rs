@@ -18,11 +18,11 @@ use koke_time::MonoTime;
 
 use super::declared::{Kind, StartContext};
 use super::{
-    CrossfadeId, DeclaredChoice, EffectKind, Fx, GhostId, GroupSwitch, Motion, TransitionChoice,
-    TransitionSpec, Trigger, slide_step,
+    CrossfadeId, DeclaredChoice, EffectKind, Fx, GhostId, GroupSwitch, ImageAtRest, Motion,
+    TransitionChoice, TransitionSpec, Trigger, slide_step,
 };
 use crate::input::OutputId;
-use crate::wm::WindowId;
+use crate::wm::{Desk, WindowId};
 
 /// How a test's changes are drawn.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -134,6 +134,16 @@ pub(crate) fn driven<G>(mut fx: Fx<G>, rest: Rect<f64, GlobalLogical>) -> Driven
 }
 
 impl<G> Driven<G> {
+    /// `fx` driven on the built-in path whatever the test's, to hold the other to.
+    pub(crate) fn built_in(fx: Fx<G>, rest: Rect<f64, GlobalLogical>) -> Self {
+        Self {
+            fx,
+            ids: HashMap::new(),
+            rest,
+            slid: BTreeMap::new(),
+        }
+    }
+
     /// `choice` on the test's path for a change of window `id` (resting at `rest`) of
     /// `trigger` (`kind`) toward shown or hidden: the default effect standing for its
     /// built-in, if one does, with the context the app gathers.
@@ -186,8 +196,22 @@ impl<G> Driven<G> {
         choice: &TransitionChoice,
         now: MonoTime,
     ) -> Option<GhostId> {
+        self.close_on(Desk::Monitors, id, frame, area, choice, now)
+    }
+
+    /// [`Self::close`] of a window of `desk`.
+    pub(crate) fn close_on(
+        &mut self,
+        desk: Desk,
+        id: WindowId,
+        frame: Rect<f64, GlobalLogical>,
+        area: Rect<f64, GlobalLogical>,
+        choice: &TransitionChoice,
+        now: MonoTime,
+    ) -> Option<GhostId> {
         let choice = self.on_path(choice, Trigger::Close, Kind::Close, false, frame);
-        self.fx.close(id, frame, area, &choice, now)
+        self.fx
+            .close(id, desk, ImageAtRest::of(frame, area), &choice, now)
     }
 
     /// [`Fx::seed_crossfade`] of a size state.

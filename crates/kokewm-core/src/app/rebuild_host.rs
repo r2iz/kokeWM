@@ -100,7 +100,8 @@ impl<D, P: OutputPresenter> RebuildHost for OutputsRebuild<'_, D, P> {
                     })
             },
             OutputRenderState::rebuild_device,
-        )
+        )?;
+        self.runtime.rebuild_virtual_heads(new)
     }
 
     fn install(

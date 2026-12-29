@@ -370,10 +370,10 @@ impl CastCursor {
     pub(super) fn forget_image(&mut self) {
         self.riding = None;
         self.drawn = None;
-        if self.pending.take().is_some() {
-            // An invisible image not told yet is told again if the cursor is still hidden.
-            self.hidden = false;
-        }
+        self.pending = None;
+        // The frame that told an invisible image may have been taken back: it is told again if
+        // the cursor is still hidden.
+        self.hidden = false;
         self.shows = None;
         self.seen = None;
     }

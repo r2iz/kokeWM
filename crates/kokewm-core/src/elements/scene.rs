@@ -2,6 +2,8 @@
 //! The scene of one output as data (its windows, layer-shell surfaces, the input method's
 //! popups, overlays, cursor and drag icon), and the Smithay render elements made from it.
 
+mod ghost_look;
+
 use std::any::Any;
 use std::rc::Rc;
 use std::sync::Once;
@@ -55,7 +57,8 @@ use super::effect::{
     ThumbnailKey,
 };
 use super::effect::{MeshEffect, MeshPart, MeshShape, Radii, UserBinding, UserShade};
-use super::ghost::{GhostElement, GhostGlass};
+use super::folded::{FoldedElement, Lying, SceneFold, ShadeElement};
+use super::ghost::{GhostElement, GhostGlass, GhostMask};
 use super::image::ImageElement;
 use super::layer::{ClientClip, layer_geometry};
 use super::mirrored::{MirroredElement, SceneMirrored};
@@ -63,15 +66,18 @@ use super::plane::{
     MeshElement, PlaneElement, Sampled, ShapeElement, cropped_src, rounded_coverage, surely_opaque,
 };
 use super::scanout::{ScanoutElement, ScanoutShapeElement};
-use super::ui::aero::GlassMap;
-use super::ui::{UiElement, UiPiece, UiUnder, ui_elements};
-use crate::fx::{ShaderSecond, Squeeze, VisualState};
+use super::sky::{SceneSky, SkyElement};
+use super::ui::aero::{BentGlassElement, BentPicture, GlassDrawn, GlassMap, MaskDraw, MaskReach};
+use super::ui::{UiElement, UiPiece, UiUnder, text_names, ui_elements};
+use super::withheld::{blacked_out, frame_box};
+use crate::capture::AllNames;
+use crate::fx::{GhostLook, ShaderSecond, Squeeze, VisualState, before_placement};
 use crate::geom_bridge::{
     global_point_from_smithay, point_to_smithay, rect_from_smithay, rect_to_smithay,
     render_scale_to_smithay,
 };
 use crate::input::OutputId;
-use crate::output::planes::{CursorFacts, FrameFacts, SourceBuffer, SourceFacts};
+use crate::output::planes::{CursorFacts, DecorationFacts, FrameFacts, SourceBuffer, SourceFacts};
 use crate::wm::WindowId;
 
 /// What one output draws: the windows among the layer-shell surfaces and, above them, the
@@ -99,13 +105,18 @@ pub(crate) struct SceneSnapshot {
     pub(crate) overlays: Vec<SceneOverlay>,
     /// Above everything.
     pub(crate) cursor: Option<SceneCursor>,
-    /// While anything captures: the capture indicator's badge, in front of the cursor and
-    /// everything else, on the output's scanout alone (m6-plan 4.6).
-    pub(crate) indicator: Option<SceneIndicator>,
-    /// Trusted controls on this output's scanout, front to back, under the capture badge.
+    /// What a cursor must never hide (consent to an agent's control, taking it back) and the
+    /// agents' pointers behind it, front to back: in front of the cursor and everything else,
+    /// on the output's scanout alone.
     pub(crate) scanout_panels: Vec<ScanoutShapeElement>,
-    /// While a pick is open (m6-plan 4.6): its cover's shapes, front to back, under the
-    /// capture indicator's badge and in front of everything else, on the output's scanout
+    /// While anything captures: the capture indicator's badge, in front of everything but the
+    /// panels and the cursor, on the output's scanout alone (m6-plan 4.6).
+    pub(crate) indicator: Option<SceneIndicator>,
+    /// The policy's overlays (ADR-047), front to back, under the capture indicator's badge, on
+    /// the output's scanout alone.
+    pub(crate) scanout_overlays: Vec<ScanoutShapeElement>,
+    /// While a pick is open (m6-plan 4.6): its cover's shapes, and the bell's flashes, front to
+    /// back, under the policy's overlays and in front of the scene, on the output's scanout
     /// alone (no capture shows them: CP-M6-4's J-4586).
     pub(crate) scanout_shapes: Vec<SceneScanoutShape>,
     /// A cursor of the policy's that shows on this output (m6-plan 4.8): in the cursor tile,
@@ -121,6 +132,9 @@ pub(crate) struct SceneSnapshot {
     pub(crate) snap_preview: Option<SceneSnapPreview>,
     /// The captures of the output that its frame carries (ADR-010 decision 2); not drawn.
     pub(crate) captures: Vec<crate::output::capture::CaptureEncode>,
+    /// Those that are not shown all of the scene, which another draw of it carries (ADR-045
+    /// decision 3); not drawn by the output.
+    pub(crate) redacted: Vec<super::withheld::RedactedCaptures>,
     /// Names the output's effect elements ([`EffectNamespace`]).
     pub(crate) effects: EffectNamespace,
     /// While kokeWM starts: the black it fades in from ([`SceneLayer::Fade`]).
@@ -136,11 +150,18 @@ pub(crate) struct SceneSnapshot {
     /// While a declared overview mode shows on the output: what it draws
     /// ([`SceneLayer::Overview`]; `elements::declared`).
     pub(crate) declared: Option<super::declared::SceneDeclared>,
+    /// The sky behind the cube shown (the built-in one or a declared mode's), over its
+    /// background.
+    pub(crate) sky: Option<SceneSky>,
     /// The surfaces the planes may scan out, once the plane policy tried the frame's
     /// candidates ([`SceneSnapshot::scanout_facts`]); `None`: no surface is offered to a plane.
     pub(crate) scanout: Option<ScanoutTarget>,
-    /// Plane-only encoded pixels. The renderer still draws the original cursor on refusal.
-    pub(crate) hdr_cursor: Option<smithay::backend::renderer::element::memory::MemoryBuffer>,
+    /// The pixels of the plain cursor, or of [`Self::plane_picture`], as the output's encode shows
+    /// them, for its plane alone. The renderer still draws the original cursor on refusal.
+    pub(crate) encoded_cursor: Option<smithay::backend::renderer::element::memory::MemoryBuffer>,
+    /// For the plane alone: [`Self::cursor`] and [`Self::cursor_decoration`] as one picture,
+    /// which the same frame draws in place of both if the plane does not take it.
+    pub(crate) joined_cursor: Option<ScenePlanePicture>,
     /// On a mirror: the image of the output it shows, behind the capture indicator's badge
     /// and in the place of everything else.
     pub(crate) mirrored: Option<SceneMirrored>,
@@ -221,6 +242,31 @@ pub(crate) struct OverlayCandidate {
 }
 
 impl SceneSnapshot {
+    /// The cursor of the policy's that is all the output shows of a cursor: one that replaces
+    /// the plain cursor, or one that decorates it from another output.
+    pub(crate) fn policy_cursor_alone(&self) -> Option<&SceneCursorDecoration> {
+        (self.cursor_decoration.as_ref())
+            .filter(|decoration| decoration.replaces || self.cursor.is_none())
+    }
+
+    /// The picture that the cursor plane is to show on `out` if a cursor of the policy's is in
+    /// it, alone or joined with the plain cursor: here alone is it chosen, for what offers it
+    /// and for what encodes it for an output ([`Self::encoded_cursor`]). `None` for one that shows
+    /// at another size than its own.
+    pub(crate) fn plane_picture(&self, out: &OutputFrame) -> Option<ScenePlanePicture> {
+        if let Some(joined) = &self.joined_cursor {
+            return Some(joined.clone());
+        }
+        let picture = &(self.policy_cursor_alone())
+            .filter(|cursor| cursor.shows_as_is(out.scale()))?
+            .picture;
+        Some(ScenePlanePicture {
+            pixels: Rc::clone(&picture.pixels),
+            size: Size::new(picture.size.w(), picture.size.h()).ok()?,
+            corner: out.snap(picture.loc).ok()?,
+        })
+    }
+
     /// What the plane policy reads of the frame of this scene on `out`, its cursor `cursor`
     /// (the cursor's facts are the cursor's own, m5a-tables 2), whether a cursor of the
     /// policy's decorates it (m6-plan 4.8): whether a backdrop reads the
@@ -244,6 +290,7 @@ impl SceneSnapshot {
         facts
     }
 
+    /// [`Self::scanout_facts`] without the overlay candidates.
     pub(crate) fn primary_scanout_facts(
         &self,
         out: &OutputFrame,
@@ -262,7 +309,10 @@ impl SceneSnapshot {
                     .any(|o| matches!(o, SceneOverlay::Backdrop(_))),
                 post_pass: self.post.as_ref().is_some_and(|post| post.warp.is_some()),
                 cursor,
-                cursor_decoration: self.cursor_decoration.as_ref().is_some_and(|d| !d.replaces),
+                cursor_corrected: false,
+                cursor_decoration: (self.cursor_decoration.as_ref())
+                    .filter(|_| self.policy_cursor_alone().is_none())
+                    .map(|_| DecorationFacts::default()),
                 primary_candidate: candidate,
                 overlay_candidates: Vec::new(),
             },
@@ -587,6 +637,8 @@ pub(crate) struct SceneFace {
     /// ([`EffectNamespace::overview`]): one per face.
     pub(crate) part: usize,
     pub(crate) map: koke_geom::Homography<OutputPhysical, OutputPhysical>,
+    /// How it is bent, in place of `map`; `None`: flat.
+    pub(crate) fold: Option<SceneFold>,
     /// In (0, 1]: multiplies its colors (not their alpha).
     pub(crate) brightness: f32,
     /// The element of its black keeps this id.
@@ -776,6 +828,9 @@ pub(crate) struct SceneThumbnail {
     /// made from, also while it waits for its turn to be drawn again and its window shows
     /// other colors already.
     pub(crate) decodes: Vec<SurfaceDecode>,
+    /// The names of what it shows, kept as the decodes are: the captures it is hidden from
+    /// follow them (ADR-045 decision 5).
+    pub(crate) names: AllNames,
 }
 
 /// A black cover over a whole output, at `alpha` (m4-plan E4: the start's fade). Its element
@@ -816,6 +871,13 @@ impl EffectNamespace {
     pub(super) fn id(self, plain: &Id) -> Id {
         plain.namespaced(self.0)
     }
+
+    /// The id of the black drawn in place of the element `shown` of this namespace, or of a
+    /// plain element (`elements::withheld`). Counted down from the top: no output nor part of
+    /// an overview mode is named there.
+    pub(super) fn withheld(self, shown: &Id) -> Id {
+        shown.namespaced(usize::MAX - self.0)
+    }
 }
 
 /// Where the overview modes' namespaces start: past every output's own.
@@ -829,6 +891,8 @@ pub(crate) const OVERVIEW_PARTS: usize = 256;
 pub(crate) enum CaptureContent {
     /// A window's surfaces (its popups included), its geometry's corner at the offscreen's.
     Window(Window),
+    /// In place of a window that is not to be seen: opaque black, nothing of the window.
+    Withheld,
     /// The cursor's image (a theme's, or a client's surface tree), placed by its `loc`.
     Cursor(SceneCursor),
     /// The picture of a cursor of the policy's (`[capture] policy_cursor = "image"`:
@@ -984,22 +1048,44 @@ pub(crate) struct SceneGhost {
     /// image of the window's surfaces as they are: only that box is drawn, through them
     /// (UB4-7's rest: a ghost no image is composed for); `None`: its image whole.
     pub(crate) clip: Option<ClientClip>,
+    /// How its close effect and its window's own turn bend, turn or shade it on this frame;
+    /// `None`: it is drawn over `drawn` as it is.
+    pub(crate) look: Option<GhostLook>,
 }
 
 impl SceneGhost {
     /// The same ghost holding `glasses`, its decoration's as its image holds them, made and
-    /// drawn under its map on `out` ([`Self::glass_map`]), which is made here once for the
-    /// frame (J-10227: a glass made under a map is drawn under that same map alone).
-    pub(crate) fn with_glasses(self, glasses: Rc<[GhostGlass]>, out: &OutputFrame) -> Self {
-        let map = if glasses.is_empty() {
-            None
-        } else {
-            self.glass_map(out)
+    /// drawn as its image is on `out`, which is told here once for the frame (J-10227: a glass
+    /// made under a map is drawn under that same map alone), with those of their `masks` that are
+    /// settled, for a ghost bent on a mesh or drawn by a user's shader: one that is to have none
+    /// is not drawn there.
+    pub(crate) fn with_glasses(
+        self,
+        glasses: Rc<[GhostGlass]>,
+        masks: Vec<GhostMask<SnapshotKey>>,
+        out: &OutputFrame,
+    ) -> Self {
+        let drawn = match &self.look {
+            _ if glasses.is_empty() => None,
+            None => self.glass_map(out).map(GlassDrawn::Mapped),
+            Some(look) => ghost_look::glasses_drawn(&self, look, out),
+        };
+        let glasses = match drawn {
+            Some(GlassDrawn::Masked(_)) => {
+                let without = |mask: &GhostMask<_>| mask.image.is_none();
+                let goes = |glass: &&GhostGlass| {
+                    !(masks.iter()).any(|mask| without(mask) && mask.is_of(glass))
+                };
+                glasses.iter().filter(goes).cloned().collect()
+            }
+            _ => glasses,
         };
         Self {
             glass: SceneGhostGlass {
                 glasses,
-                map,
+                drawn,
+                masks,
+                unsettled: Vec::new(),
                 pieces: None,
             },
             ..self
@@ -1009,41 +1095,62 @@ impl SceneGhost {
     /// Where its image is drawn on `out`, from the image's px to the output's physical px (its
     /// element's geometry: [`ghost_elements`]), at its alpha; `None` where it is not drawn.
     pub(crate) fn glass_map(&self, out: &OutputFrame) -> Option<GlassMap> {
-        let geometry = out.rect_to_physical(self.drawn).ok()?;
-        let (w, h) = (self.content.w, self.content.h);
-        if geometry.is_empty() || w <= 0 || h <= 0 {
-            return None;
-        }
-        let scaled = Affine2::scaling(
-            f64::from(geometry.width()) / f64::from(w),
-            f64::from(geometry.height()) / f64::from(h),
-        );
-        let moved = Affine2::translation(f64::from(geometry.left()), f64::from(geometry.top()));
+        let place = out.rect_to_physical(self.drawn).ok()?.to_f64();
         Some(GlassMap {
-            map: scaled.then(&moved),
+            map: self.image_over(place)?.homography(),
             alpha: self.alpha,
         })
+    }
+
+    /// The map of its image's px that stretches the image over `place`; `None` if either is
+    /// empty.
+    fn image_over(&self, place: Rect<f64, OutputPhysical>) -> Option<Affine2<OutputPhysical>> {
+        let (w, h) = (self.content.w, self.content.h);
+        if place.is_empty() || w <= 0 || h <= 0 {
+            return None;
+        }
+        let scaled = Affine2::scaling(place.width() / f64::from(w), place.height() / f64::from(h));
+        Some(scaled.then(&Affine2::translation(place.left(), place.top())))
     }
 }
 
 /// A closed window's ghost's glasses on one output's frame (judgment-log 139): those of its
-/// window's decoration as its image holds them, where it lay at the close; how its image is
-/// drawn there, which they are made and drawn under; and the pieces the frame made of them.
+/// window's decoration as its image holds them, where it lay at the close; how they are made and
+/// drawn there, as its image is; and the pieces the frame made of them.
 /// None for the ghost of a window kokeWM does not decorate, of a panel, or whose image could
 /// not be drawn with its decoration.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SceneGhostGlass {
     pub(crate) glasses: Rc<[GhostGlass]>,
-    /// The ghost's map from its image's px to the output's, at its alpha
-    /// ([`SceneGhost::glass_map`]); `None`: none drawn.
-    pub(crate) map: Option<GlassMap>,
+    /// From the image's px to the output's; `None`: none drawn.
+    pub(crate) drawn: Option<GlassDrawn>,
+    /// The masks of its glasses that are settled, for a ghost bent on a mesh or drawn by a user's
+    /// shader.
+    pub(crate) masks: Vec<GhostMask<SnapshotKey>>,
+    /// Those the frame settles, drawing its glasses through masks for the first time
+    /// (`State::draw_ghost_masks`).
+    pub(crate) unsettled: Vec<UnsettledMask>,
     /// The glasses' pieces as the frame's preparation made and admitted them (a
     /// `Vec<UiPiece<T>>` of the renderer's texture `T`: `app::ui::paint::frames`), front to
     /// back; `None`: none to draw.
     pub(crate) pieces: Option<Rc<dyn Any>>,
 }
 
+/// The mask of a ghost's glass that no frame has drawn yet ([`SceneGhostGlass::unsettled`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UnsettledMask {
+    /// The glass's element's id ([`GhostMask::glass`]).
+    pub(crate) glass: Id,
+    /// Whether the frame has room to draw it (`aero::admit_frame`).
+    pub(crate) admitted: bool,
+}
+
 impl SceneGhostGlass {
+    /// Whether the mask of `glass` is drawn.
+    pub(crate) fn has_mask(&self, glass: &GhostGlass) -> bool {
+        (self.masks.iter()).any(|mask| mask.image.is_some() && mask.is_of(glass))
+    }
+
     /// The ids the output keeps the blurs of the glasses the frame admitted under (of the
     /// renderer's texture `T`), front to back: the ghost's own (judgment-log 145).
     pub(crate) fn admitted_ids<T: 'static>(&self) -> Vec<u64> {
@@ -1080,46 +1187,87 @@ pub(crate) struct SceneWindow {
 }
 
 impl SceneWindow {
-    /// Whether its decoration's glasses blur under its bent layer while fx bends it: not while
-    /// a user's shader draws its mesh (the shader the app resolved for the frame is of the
-    /// mesh's kind: m7-plan 4.7), which draws the layer alone, the glasses' tints in it (Q29;
-    /// judgment-log J-8312).
-    pub(crate) fn glass_under_mesh(&self) -> bool {
-        !self
-            .visual
+    /// Whether a user's shader draws the window on its mesh this frame, if fx bends it: the
+    /// shader the app resolved for the frame is a mesh's (m7-plan 4.7). It draws the masks of
+    /// the decoration's glasses then, as it draws the bent layer over them.
+    pub(crate) fn shaded_on_a_mesh(&self) -> bool {
+        self.visual
             .as_ref()
             .is_some_and(|v| shader_draws(v, koke_render::UserVertex::Mesh))
     }
 
-    /// Whether the scene draws its decoration's glasses: where they lie while fx does not draw
-    /// the window, under its bent layer while fx bends it on a mesh
-    /// ([`Self::glass_under_mesh`]), or mapped with it while fx draws it mapped and seen
-    /// ([`Self::glass_map`]; judgment-log 136). Otherwise (fx turns it, a user's shader draws
-    /// its plane, it is unseen) its decoration is mapped with it, the tints and not the
-    /// glasses (J-9087).
+    /// Whether the scene draws its decoration's glasses ([`Self::glass_drawn`]): not while fx
+    /// draws the window at an alpha of 0.
     pub(crate) fn glass_is_drawn(&self) -> bool {
-        self.visual.as_ref().is_none_or(|v| {
-            v.alpha > 0.0
-                && if v.mesh.is_some() || v.squeeze.is_some() {
-                    self.glass_under_mesh()
-                } else {
-                    self.glass_mapped()
-                }
+        self.visual.as_ref().is_none_or(|v| v.alpha > 0.0)
+    }
+
+    /// How the scene draws the decoration's glasses on `out`: where they lie while fx does not
+    /// draw the window, through their masks under its bent layer while fx bends it (`picture`:
+    /// the most that layer may cover, where the window rests), else mapped with it (judgment-log
+    /// 136), as its tints are.
+    pub(crate) fn glass_drawn(
+        &self,
+        out: &OutputFrame,
+        picture: Option<Rect<f64, OutputPhysical>>,
+    ) -> GlassDrawn {
+        if let Some(mapped) = self.glass_map(out) {
+            return GlassDrawn::Mapped(mapped);
+        }
+        match (self.visual.as_ref()).and_then(|visual| self.mask_reach(visual, picture?, out)) {
+            Some(reach) => GlassDrawn::Masked(reach),
+            // At rest; or bent to where it has no place on the output, and is not drawn.
+            None => GlassDrawn::Lying,
+        }
+    }
+
+    /// How fx maps the window's frame on `out`, if it draws it on a plane: scaled, moved, turned
+    /// or tilted (not bent), at its alpha (faded, in grid's crossfade, or opaque). Its map is the
+    /// one the decoration's tints are drawn under ([`plane_map`]), its alpha theirs: at 0 no glass
+    /// is made (J-10219). A user's shader that draws the window's plane draws its client alone:
+    /// the decoration stays as without it.
+    pub(crate) fn glass_map(&self, out: &OutputFrame) -> Option<GlassMap> {
+        let visual = self.visual.as_ref().filter(|_| !self.is_bent())?;
+        Some(GlassMap {
+            map: plane_map(out, visual),
+            alpha: visual.alpha as f32,
         })
     }
 
-    /// How fx draws the window's decoration's glasses mapped with it on `out`, if it does
-    /// (judgment-log 136): while it draws the window's frame scaled about its middle and moved
-    /// (no mesh, no squeeze, no turn), at its alpha (faded, in grid's crossfade, or opaque),
-    /// and no user's shader draws its plane (J-10231, as [`Self::glass_under_mesh`] for a
-    /// mesh). Its map is the one the decoration's tints are drawn under ([`effect_map`]), its
-    /// alpha theirs: at 0 no glass is made (J-10219).
-    pub(crate) fn glass_map(&self, out: &OutputFrame) -> Option<GlassMap> {
-        let visual = self.visual.as_ref().filter(|_| self.glass_mapped())?;
-        Some(GlassMap {
-            map: effect_map(out, visual),
-            alpha: visual.alpha as f32,
-        })
+    /// Whether fx draws the window on a mesh (its crossfade is drawn on a plane whatever its look
+    /// has: [`crossfade_window_elements`]).
+    pub(crate) fn is_bent(&self) -> bool {
+        let bent = |v: &VisualState| v.mesh.is_some() || v.squeeze.is_some();
+        self.crossfade.is_none() && self.visual.as_ref().is_some_and(bent)
+    }
+
+    /// Where the mesh of `visual` draws what lies in the window's bent layer, which covers at most
+    /// `picture`; `None` if it has no place on `out`.
+    fn mask_reach(
+        &self,
+        visual: &VisualState,
+        picture: Rect<f64, OutputPhysical>,
+        out: &OutputFrame,
+    ) -> Option<MaskReach> {
+        let frame = mesh_frame(self, visual, self.tree_origin(out).ok()?, out).ok()?;
+        let map = effect_map(out, visual);
+        let mesh = MeshEffect {
+            shape: mesh_shape(visual, frame, &map)?,
+            map,
+            part: MeshPart::of(picture, frame)?,
+            size: picture.size(),
+            radii: Radii::SQUARE,
+            tint: [1.0; 4],
+            adapt: None,
+        };
+        if shader_draws(visual, koke_render::UserVertex::Mesh) {
+            return mesh.reach().map(MaskReach::Anywhere);
+        }
+        Some(MaskReach::Bent(Rc::new(BentPicture {
+            mesh,
+            frame,
+            size: picture.size(),
+        })))
     }
 
     /// Whether a user's shader draws the window's client on a plane this frame: fx draws it
@@ -1147,17 +1295,6 @@ impl SceneWindow {
                 .visual
                 .as_ref()
                 .is_some_and(|v| v.alpha > 0.0 && shader_draws(v, koke_render::UserVertex::Plane))
-    }
-
-    /// Whether fx draws the window's glasses mapped with it ([`Self::glass_map`]).
-    fn glass_mapped(&self) -> bool {
-        self.visual.as_ref().is_some_and(|v| {
-            v.mesh.is_none()
-                && v.squeeze.is_none()
-                && v.rotation == 0.0
-                && v.tilt.is_flat()
-                && !shader_draws(v, koke_render::UserVertex::Plane)
-        })
     }
 
     /// What the window's own surfaces (its toplevel's tree, not its popups) surely cover on
@@ -1381,15 +1518,17 @@ pub(crate) struct SceneUi {
     /// Its pieces: a `Vec<UiPiece<T>>` of the texture `T` of the renderer that draws the
     /// scene (the pieces of another renderer are not drawn); `None`: nothing to draw yet.
     pub(crate) pieces: Option<Rc<dyn Any>>,
+    /// On a face of the cube or of a declared mode, the pieces of the layer it is drawn from
+    /// (as [`Self::pieces`], which such a window has none of).
+    pub(crate) on_face: Option<Rc<dyn Any>>,
     /// While fx bends the window on a mesh (m6-plan U9; ADR-031 decision 45): its surfaces
     /// and these pieces drawn into one layer (`app::window_layers::bent`), which the mesh
     /// bends instead of both, the layer's rectangle grown by the decoration's reach; `None`:
     /// the pieces are drawn on their own.
     pub(crate) bent: Option<SceneWindowLayer>,
     /// The glasses of the decoration drawn on the mesh under the bent layer (the user's
-    /// request of 2026-11-16), front to back; none while it is not bent, a user's shader draws
-    /// its mesh ([`SceneWindow::glass_under_mesh`]), or its glasses do not blur (their tints,
-    /// in the bent layer, are drawn alone).
+    /// request of 2026-11-16), front to back; none while it is not bent, or its glasses do not
+    /// blur (their tints, in the bent layer, are drawn alone).
     pub(crate) bent_glasses: Vec<SceneBentGlass>,
 }
 
@@ -1401,9 +1540,18 @@ impl SceneUi {
             client_radii: Radii::SQUARE,
             client_composite: None,
             pieces: None,
+            on_face: None,
             bent: None,
             bent_glasses: Vec::new(),
         }
+    }
+
+    /// The names that count for the texts it draws with textures `T` ([`text_names`]).
+    pub(crate) fn text_names<T: 'static>(&self) -> AllNames {
+        let drawn = self.pieces.as_ref().or(self.on_face.as_ref());
+        drawn
+            .and_then(|pieces| pieces.downcast_ref::<Vec<UiPiece<T>>>())
+            .map_or_else(AllNames::default, |pieces| text_names(pieces))
     }
 }
 
@@ -1544,16 +1692,55 @@ impl SceneCursor {
 /// cursor tile instead of the pointer's cursor or under it (`elements::overlay`).
 #[derive(Clone, Debug)]
 pub(crate) struct SceneCursorDecoration {
-    /// Where it shows on the desktop: the picture's logical size, its hotspot on the
-    /// pointer.
-    pub(crate) rect: Rect<f64, GlobalLogical>,
+    /// The size it shows at on the desktop, from the corner of [`Self::picture`]: the picture's
+    /// logical size as it was made, which the edges of a rectangle at the pointer would round
+    /// one way or the other as it moves.
+    pub(crate) size: Size<f64, GlobalLogical>,
     /// Whether it shows instead of the pointer's cursor (REPLACE), else under it (DECORATE).
     pub(crate) replaces: bool,
     /// The factor on its (SDR) colors on an HDR output; 1.0 as declared.
     pub(crate) brightness: f64,
-    /// Its pixels at their own scale (premultiplied ARGB8888, its `loc` the corner of
-    /// `rect`), stretched over `rect` at the output's scale.
+    /// Its pixels at their own scale (premultiplied ARGB8888), stretched over [`Self::size`] at
+    /// the output's scale; its `loc` a whole number of the output's pixels from the pointer's.
     pub(crate) picture: SceneImage,
+}
+
+impl SceneCursorDecoration {
+    /// Whether it shows one of its picture's pixels a physical pixel on an output of `scale`.
+    pub(crate) fn shows_as_is(&self, scale: Scale120) -> bool {
+        self.shown_size(scale).is_ok_and(|shown| {
+            (shown.w(), shown.h()) == (self.picture.size.w(), self.picture.size.h())
+        })
+    }
+
+    /// The size it shows at on an output of `scale`, in physical pixels ([`Self::size_on`]).
+    pub(crate) fn shown_size(
+        &self,
+        scale: Scale120,
+    ) -> Result<Size<i32, OutputPhysical>, GeomError> {
+        Self::size_on(scale, self.size)
+    }
+
+    /// The size one of `size` on the desktop shows at on an output of `scale`, in physical
+    /// pixels: at least one a side (a replacement never hides the plain cursor with nothing
+    /// drawn).
+    pub(crate) fn size_on(
+        scale: Scale120,
+        size: Size<f64, GlobalLogical>,
+    ) -> Result<Size<i32, OutputPhysical>, GeomError> {
+        let side = |logical: f64| (logical * scale.as_f64()).round().max(1.0) as i32;
+        Size::new(side(size.w()), side(size.h()))
+    }
+}
+
+/// A picture for the cursor plane, one of its pixels a physical pixel.
+#[derive(Clone, Debug)]
+pub(crate) struct ScenePlanePicture {
+    /// Premultiplied ARGB8888, rows top-down with no padding; new pixels are a new `Rc`.
+    pub(crate) pixels: Rc<[u8]>,
+    pub(crate) size: Size<i32, OutputPhysical>,
+    /// Its top-left corner on the output.
+    pub(crate) corner: Point<i32, OutputPhysical>,
 }
 
 /// A client surface and its subsurfaces drawn as they are, with no role of a window (a
@@ -1610,6 +1797,8 @@ render_elements! {
     Image = ImageElement<<R as RendererSuper>::TextureId>,
     Solid = SolidColorRenderElement,
     Shape = ShapeElement,
+    /// The image behind a cube.
+    Sky = SkyElement<<R as RendererSuper>::TextureId>,
     Cursor = CursorElement<R>,
     Ghost = GhostElement<<R as RendererSuper>::TextureId>,
     Plane = SurfacePlane<R>,
@@ -1624,6 +1813,10 @@ render_elements! {
     Scanout = ScanoutElement<<R as RendererSuper>::TextureId>,
     /// The image of another output, on its mirror (ADR-041).
     Mirrored = MirroredElement<<R as RendererSuper>::TextureId>,
+    /// An element of a cube's bent face.
+    Folded = FoldedElement<R>,
+    /// The shade over a cube's bent face.
+    Shade = ShadeElement,
 }
 
 impl<R: EffectRenderer + ImportAll> OutputElement<R> {
@@ -1635,6 +1828,10 @@ impl<R: EffectRenderer + ImportAll> OutputElement<R> {
             Self::ColorSurface(e) => (Some(e.buffer()), None),
             Self::Effect(e) => (Some(e.surface.buffer()), None),
             Self::Plane(e) => (Some(&e.buffer), None),
+            Self::Folded(e) => match e.lying() {
+                Lying::Surface(e) => (Some(&e.buffer), None),
+                Lying::Picture(_) | Lying::Shape(_) => (None, None),
+            },
             Self::Mesh(e) => (e.buffer.as_ref(), None),
             Self::Cursor(c) => (None, Some(c.client_buffers())),
             _ => (None, None),
@@ -1670,6 +1867,21 @@ impl<R: EffectRenderer + ImportAll> OutputElement<R> {
         matches!(self, Self::Ui(UiElement::Aero(e)) if e.is_glass())
     }
 
+    /// Whether drawing the element leaves something of the scene under it in a texture that the
+    /// other scenes draw too (a decoration's live shader fill).
+    pub(super) fn writes_shared(&self) -> bool {
+        matches!(self, Self::Ui(UiElement::Aero(e)) if e.writes_shared())
+    }
+
+    /// Whether the element is a shadow kokeWM draws.
+    pub(super) fn is_shadow(&self) -> bool {
+        match self {
+            Self::Shape(e) => e.is_shadow(),
+            Self::Ui(UiElement::Shape(e)) => e.is_shadow(),
+            _ => false,
+        }
+    }
+
     /// Whether the element captures what the scene holds under it as it is drawn, asked to by
     /// Smithay (a framebuffer effect) or in its own draw (a user's shader that reads the
     /// backdrop). A cursor captures nothing: whether its tile reads the scene is the frame's to
@@ -1689,10 +1901,13 @@ impl<R: EffectRenderer + ImportAll> OutputElement<R> {
             | Self::Image(_)
             | Self::Solid(_)
             | Self::Shape(_)
+            | Self::Sky(_)
             | Self::Cursor(_)
             | Self::Ghost(_)
             | Self::Scanout(_)
-            | Self::Mirrored(_) => false,
+            | Self::Mirrored(_)
+            | Self::Folded(_)
+            | Self::Shade(_) => false,
             Self::_GenericCatcher((_, never)) => match *never {},
         }
     }
@@ -1760,7 +1975,8 @@ where
 
 /// The elements of `ghosts` on `out`, front to back, as [`ghost_elements`] makes them: each
 /// adapted to `color`'s target from its snapshot's decodes, its decoration's glasses right
-/// behind it, drawn under the map they were made for ([`SceneGhostGlass`]; judgment-log 139).
+/// behind it, drawn under the map they were made for ([`SceneGhostGlass`]; judgment-log 139);
+/// one that is bent, turned or shaded as [`ghost_look`] draws it.
 fn ghosts_on<R>(
     r: &mut R,
     ghosts: &[SceneGhost],
@@ -1778,61 +1994,89 @@ where
         let Some(texture) = r.snapshot_texture(ghost.key) else {
             continue;
         };
-        let geometry = match out.rect_to_physical(ghost.drawn) {
-            Ok(geometry) => geometry,
-            Err(e) => {
-                unplaced.push(e);
-                continue;
-            }
-        };
-        if geometry.is_empty() {
-            continue;
-        }
-        let src = Rectangle::from_size(ghost.content.to_f64());
         let adapt = color.adapt_of(&ghost.decodes);
-        let clipped = ghost.clip.and_then(|clip| {
-            clipped_ghost(
-                ghost,
-                texture.clone(),
-                clip,
-                out,
-                effects.id(&ghost.id),
-                adapt,
-            )
-        });
-        elements.push(match clipped {
-            Some(plane) => OutputElement::Picture(plane),
-            None => OutputElement::Ghost(
-                GhostElement::new(
-                    effects.id(&ghost.id),
-                    texture,
-                    src,
-                    rect_to_smithay(geometry),
-                    ghost.alpha,
-                )
-                .adapted(adapt),
-            ),
-        });
-        // Its decoration's glasses behind it, under the map they were made for (J-10227).
-        let pieces = ghost
-            .glass
-            .pieces
-            .as_ref()
-            .and_then(|p| p.downcast_ref::<Vec<UiPiece<R::TextureId>>>());
-        if let (Some(map), Some(pieces)) = (ghost.glass.map, pieces) {
-            let under = UiUnder {
-                map: &map.map.homography(),
-                alpha: map.alpha,
-                effects,
-            };
-            elements.extend(
-                ui_elements::<R>(pieces, Some(under))
-                    .into_iter()
-                    .map(OutputElement::Ui),
-            );
+        let drawn = match &ghost.look {
+            Some(look) => ghost_look::elements(r, ghost, look, texture, adapt, out, effects),
+            None => upright_ghost(ghost, texture, adapt, out, effects),
+        };
+        match drawn {
+            Ok(drawn) if color.withheld.hides_ghost(ghost.key) => {
+                elements.extend(blacked_out(drawn, None, out, effects));
+            }
+            Ok(drawn) => elements.extend(drawn),
+            Err(e) => unplaced.push(e),
         }
     }
     SceneElements { elements, unplaced }
+}
+
+/// The elements of `ghost` on `out`, front to back, its image (`texture`, adapted by `adapt`)
+/// stretched over where it is drawn, through its client's rounded corners if it has some, and
+/// its decoration's glasses behind it; none where nothing of it shows.
+fn upright_ghost<R>(
+    ghost: &SceneGhost,
+    texture: R::TextureId,
+    adapt: Option<OutputAdapt>,
+    out: &OutputFrame,
+    effects: EffectNamespace,
+) -> Result<Vec<OutputElement<R>>, GeomError>
+where
+    R: EffectRenderer + ImportAll,
+    R::TextureId: Clone + 'static,
+{
+    let geometry = out.rect_to_physical(ghost.drawn)?;
+    if geometry.is_empty() {
+        return Ok(Vec::new());
+    }
+    let src = Rectangle::from_size(ghost.content.to_f64());
+    let clipped = ghost.clip.and_then(|clip| {
+        clipped_ghost(
+            ghost,
+            texture.clone(),
+            clip,
+            out,
+            effects.id(&ghost.id),
+            adapt,
+        )
+    });
+    let mut elements = vec![match clipped {
+        Some(plane) => OutputElement::Picture(plane),
+        None => OutputElement::Ghost(
+            GhostElement::new(
+                effects.id(&ghost.id),
+                texture,
+                src,
+                rect_to_smithay(geometry),
+                ghost.alpha,
+            )
+            .adapted(adapt),
+        ),
+    }];
+    elements.extend(mapped_glasses(ghost, effects));
+    Ok(elements)
+}
+
+/// The glasses of ghost `ghost`'s decoration that are mapped with it, front to back, behind its
+/// image: under the map they were made for (J-10227).
+fn mapped_glasses<R>(ghost: &SceneGhost, effects: EffectNamespace) -> Vec<OutputElement<R>>
+where
+    R: EffectRenderer + ImportAll,
+    R::TextureId: Clone + 'static,
+{
+    let glass = &ghost.glass;
+    let pieces = glass.pieces.as_ref();
+    let pieces = pieces.and_then(|p| p.downcast_ref::<Vec<UiPiece<R::TextureId>>>());
+    let mapped = glass.drawn.as_ref().and_then(GlassDrawn::mapped);
+    let (Some(mapped), Some(pieces)) = (mapped, pieces) else {
+        return Vec::new();
+    };
+    let under = UiUnder {
+        map: &mapped.map,
+        alpha: mapped.alpha,
+        effects,
+    };
+    let elements = ui_elements::<R>(pieces, Some(under)).into_iter();
+    elements.map(OutputElement::Ui).collect()
 }
 
 /// Ghost `ghost`'s image (`texture`) on `out` through its window's client's corners (`clip`,
@@ -1851,7 +2095,7 @@ where
     R: EffectRenderer,
 {
     let map = ghost.glass_map(out)?;
-    let transform = map.map.homography();
+    let transform = map.map;
     let rect = rect_from_smithay(clip.rect).ok()?.to_f64();
     let src = Rectangle::new(
         (rect.left(), rect.top()).into(),
@@ -1937,14 +2181,27 @@ where
             (Some(visual), Some(crossfade)) => {
                 match crossfade_window_elements(r, w, visual, crossfade, loc, out, effects, color) {
                     Some(placed) => placed,
-                    None => effect_window_elements(r, w, visual, loc, out, effects, &root),
+                    None => {
+                        // On a plane as the crossfade would be: its glasses were made for it
+                        // ([`SceneWindow::is_bent`]).
+                        let flat = VisualState {
+                            mesh: None,
+                            squeeze: None,
+                            ..visual.clone()
+                        };
+                        effect_window_elements(r, w, &flat, loc, out, effects, &root)
+                    }
                 }
             }
             (Some(visual), None) => effect_window_elements(r, w, visual, loc, out, effects, &root),
         };
         match placed {
             Ok(placed) => {
-                elements.extend(placed.elements);
+                elements.extend(if color.withheld.hides_window(&w.window) {
+                    blacked_out(placed.elements, frame_box(w, out), out, effects)
+                } else {
+                    placed.elements
+                });
                 unplaced.extend(placed.unplaced);
             }
             Err(e) => unplaced.push(e),
@@ -2508,8 +2765,8 @@ where
         )?
     {
         // The layer shows the popups, the surfaces and the decoration: nothing else is drawn
-        // but the decoration's glasses under it, on the same mesh (none under a user's shader).
-        let glasses = bent_glasses(w, bent.mesh.effect(), out, effects);
+        // but the decoration's glasses under it, on the same mesh, by the same shader.
+        let glasses = bent_glasses(w, bent.mesh.effect(), shade, out, effects);
         let bent = WindowMesh {
             mesh: shaded(bent.mesh),
             ..bent
@@ -2758,11 +3015,12 @@ where
 
 /// The glasses of window `w`'s decoration bent with it in its bent layer (the user's request
 /// of 2026-11-16), each on the mesh `effect` that draws the bent layer (its masks are of the
-/// bent layer's rectangle), front to back: none of another renderer's, and none while a
-/// user's shader draws the mesh ([`SceneWindow::glass_under_mesh`]).
+/// bent layer's rectangle), its mask drawn by the user's shader `shade` that draws the layer,
+/// if any, front to back: none of another renderer's.
 fn bent_glasses<R>(
     w: &SceneWindow,
     effect: &MeshEffect,
+    shade: Option<UserShade>,
     out: &OutputFrame,
     effects: EffectNamespace,
 ) -> Vec<OutputElement<R>>
@@ -2770,12 +3028,7 @@ where
     R: EffectRenderer + ImportAll,
     R::TextureId: Clone + 'static,
 {
-    let Some(ui) = w
-        .decoration
-        .as_ref()
-        .map(|d| &d.ui)
-        .filter(|_| w.glass_under_mesh())
-    else {
+    let Some(ui) = w.decoration.as_ref().map(|d| &d.ui) else {
         return Vec::new();
     };
     let size = out.physical_size();
@@ -2792,14 +3045,9 @@ where
                 transform: Transform::Normal,
             };
             let commit = commit_of(&(glass.commit, glass.mask.revision));
-            let element = crate::elements::ui::aero::BentGlassElement::new(
-                effects.id(&glass.mask.id),
-                commit,
-                mask,
-                *effect,
-                glass.blur,
-                output,
-            )?;
+            let drawn = MaskDraw::on_mesh(*effect, shade);
+            let id = effects.id(&glass.mask.id);
+            let element = BentGlassElement::new(id, commit, mask, drawn, glass.blur, output)?;
             let ui: crate::elements::ui::UiElement<R> =
                 crate::elements::ui::aero::AeroElement::BentGlass(Box::new(element)).into();
             Some(OutputElement::Ui(ui))
@@ -2807,29 +3055,42 @@ where
         .collect()
 }
 
-/// Where window `w`'s frame (`visual.rest`: its geometry and the decoration kokeWM draws
-/// around it) lies on `out` in physical pixels, its surface tree's origin at `loc`: its
-/// geometry placed as a capture of the window places it (`layer_geometry`), grown by the
-/// decoration's insets. A mesh at rest covers exactly this.
+/// Where window `w`'s frame lies on `out` in physical pixels, its surface tree's origin at `loc`
+/// ([`frame_on_pixels`]). A mesh at rest covers exactly this.
 fn mesh_frame(
     w: &SceneWindow,
     visual: &VisualState,
     loc: SmithayPoint<i32, Physical>,
     out: &OutputFrame,
 ) -> Result<Rect<f64, OutputPhysical>, GeomError> {
-    let geometry = if w.client_radii() == Radii::SQUARE {
-        let inner = layer_geometry(w.window.geometry(), out.scale());
-        Rectangle::new(loc + inner.loc, inner.size)
+    let rounded = w.client_radii() != Radii::SQUARE;
+    frame_on_pixels(&w.window, rounded, w.loc, visual.rest, loc, out.scale())
+}
+
+/// Where the frame of `window` (`rest`: its geometry, whose corner rests at `corner`, and the
+/// decoration kokeWM draws around it) lies in physical pixels at `scale`, its surface tree's
+/// origin at `tree`: its geometry placed as a capture of the window places it (`layer_geometry`),
+/// or its client's box if its corners are `rounded`, grown by the decoration's insets.
+pub(crate) fn frame_on_pixels(
+    window: &Window,
+    rounded: bool,
+    corner: Point<f64, GlobalLogical>,
+    rest: Rect<f64, GlobalLogical>,
+    tree: SmithayPoint<i32, Physical>,
+    scale: Scale120,
+) -> Result<Rect<f64, OutputPhysical>, GeomError> {
+    let geometry = if rounded {
+        super::layer::client_geometry(window, tree, scale)?
     } else {
-        super::layer::client_geometry(&w.window, loc, out.scale())?
+        let inner = layer_geometry(window.geometry(), scale);
+        Rectangle::new(tree + inner.loc, inner.size)
     };
     let client = rect_from_smithay(geometry)?.to_f64();
-    let k = out.scale().as_f64();
-    let size = w.window.geometry().size;
-    let rest = visual.rest;
-    let (left, top) = (w.loc.x() - rest.left(), w.loc.y() - rest.top());
-    let right = rest.right() - (w.loc.x() + f64::from(size.w));
-    let bottom = rest.bottom() - (w.loc.y() + f64::from(size.h));
+    let k = scale.as_f64();
+    let size = window.geometry().size;
+    let (left, top) = (corner.x() - rest.left(), corner.y() - rest.top());
+    let right = rest.right() - (corner.x() + f64::from(size.w));
+    let bottom = rest.bottom() - (corner.y() + f64::from(size.h));
     Rect::from_edges(
         client.left() - left * k,
         client.top() - top * k,
@@ -2863,20 +3124,18 @@ fn mesh_shape(
         )
     };
     if let Some(Squeeze { into, t }) = visual.squeeze {
-        let unplaced = map.inverse().unwrap_or(Affine2::identity());
         let corners = [
             Point::new(into.left(), into.top()),
             Point::new(into.right(), into.top()),
             Point::new(into.left(), into.bottom()),
             Point::new(into.right(), into.bottom()),
-        ]
-        .map(|p| unplaced.map(point(p)));
-        let (mut l, mut t0, mut r, mut b) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-        for p in corners {
-            (l, t0, r, b) = (l.min(p.x()), t0.min(p.y()), r.max(p.x()), b.max(p.y()));
-        }
-        let to = Rect::from_edges(l, t0, r, b).ok()?;
-        return Some(MeshShape::Squeeze { from: frame, to, t });
+        ];
+        return Some(MeshShape::Squeeze {
+            from: frame,
+            to: before_placement(map, corners.map(point))?,
+            t,
+            leads: visual.squeeze_leads()?,
+        });
     }
     let mesh = visual.mesh.as_ref()?;
     Some(MeshShape::Bezier(mesh.points().map(point)))
@@ -3391,8 +3650,8 @@ where
         // A layer surface and its popups are adapted as one root, each surface on its own.
         let root = color.layer_surface(&shown.surface);
         match out.snap(shown.loc) {
-            Ok(loc) => elements.extend(
-                shown
+            Ok(loc) => {
+                let surfaces: Vec<_> = shown
                     .surface
                     .render_elements::<WaylandSurfaceRenderElement<R>>(
                         r,
@@ -3401,8 +3660,15 @@ where
                         shown.alpha as f32,
                     )
                     .into_iter()
-                    .map(|e| colored_element(e, &root)),
-            ),
+                    .map(|e| colored_element(e, &root))
+                    .collect();
+                let withheld = color.withheld.hides_tree(shown.surface.wl_surface());
+                elements.extend(if withheld {
+                    blacked_out(surfaces, None, out, scene.effects)
+                } else {
+                    surfaces
+                });
+            }
             Err(e) => unplaced.push(e),
         }
     }
@@ -3499,6 +3765,14 @@ impl<R: Renderer> SurfacePlane<R> {
         self.plane.clip_to(place);
     }
 
+    /// [`PlaneElement::over`] of its plane.
+    pub(super) fn over(self, part: Rect<f64, OutputPhysical>) -> Self {
+        Self {
+            plane: self.plane.over(part),
+            ..self
+        }
+    }
+
     /// `plane`, which samples the client buffer `buffer`.
     pub(super) fn new(plane: PlaneElement<R>, buffer: Buffer) -> Self {
         Self {
@@ -3519,7 +3793,6 @@ impl<R: Renderer> std::fmt::Debug for SurfacePlane<R> {
     }
 }
 
-#[cfg(test)]
 impl<R: Renderer> SurfacePlane<R> {
     /// How its plane draws.
     pub(crate) fn effect(&self) -> &super::effect::PlaneEffect {
@@ -3818,7 +4091,12 @@ impl SurfaceCrop {
         let place = rect_from_smithay(geometry)
             .ok()?
             .intersection(&rect_from_smithay(clip).ok()?)?;
-        let src = cropped_src(surface.src(), surface.transform(), geometry, place.to_f64());
+        let src = cropped_src(
+            surface.src(),
+            surface.transform(),
+            geometry.to_f64(),
+            place.to_f64(),
+        );
         Some(Self { place, src })
     }
 }
@@ -3984,7 +4262,7 @@ mod tests {
     #[test]
     fn the_elements_that_read_the_scene_are_told_from_the_others() {
         use koke_geom::{Affine2, Homography, Rect};
-        use koke_render::ops::{BlendMode, TextureColor, UserValues};
+        use koke_render::ops::{BlendMode, SqueezeLead, TextureColor, UserValues};
         use koke_render::{UserDrawKey, UserVertex};
         use smithay::backend::allocator::Fourcc;
         use smithay::backend::renderer::element::solid::SolidColorRenderElement;
@@ -4000,7 +4278,7 @@ mod tests {
         };
         use crate::elements::plane::{MeshElement, PlaneElement, Sampled};
         use crate::elements::ui::UiElement;
-        use crate::elements::ui::aero::{AeroElement, BentGlassElement, BlendedElement};
+        use crate::elements::ui::aero::{AeroElement, BentGlassElement, BlendedElement, MaskDraw};
 
         type Out = OutputElement<RecordingRenderer>;
 
@@ -4059,6 +4337,7 @@ mod tests {
                 from: area,
                 to: Rect::from_edges(20.0, 80.0, 30.0, 90.0).expect("a target"),
                 t: 0.5,
+                leads: SqueezeLead::Bottom,
             },
             map: Affine2::identity(),
             part: MeshPart::WHOLE,
@@ -4090,10 +4369,7 @@ mod tests {
             Transform::Normal,
         )
         .expect("an output frame");
-        let color = super::SceneColor {
-            surfaces: None,
-            target: koke_color::AdaptTarget::sdr(),
-        };
+        let color = super::SceneColor::default();
         let surface = expect_placed(surface_elements(&mut renderer, &snapshot, &out, &color))
             .pop()
             .expect("the window's surface");
@@ -4105,7 +4381,7 @@ mod tests {
             Id::new(),
             Default::default(),
             sampled(),
-            mesh,
+            MaskDraw::Mesh(mesh),
             GlassBlur {
                 id: 1,
                 region: place,
@@ -5501,13 +5777,12 @@ mod tests {
     }
 
     /// Judgment-log 136 (J-10223, J-10230, J-10231, J-10234, J-10235; J-9087, J-8312): which
-    /// windows' glasses the scene draws, and under which map of fx's. Where they lie with no
-    /// visual; under the bent layer of a squeeze, with no map (not while a user's shader draws
-    /// the mesh); mapped with the window under its tints' map (the rest frame's corners onto
-    /// the drawn frame's) at its alpha while fx draws it scaled and moved, opaque, faded or in
-    /// a crossfade, a declared shader of the mesh's kind drawing its plane the built-in way.
-    /// Not while fx turns it or a user's shader draws its plane; unseen (an alpha of 0), the
-    /// map is told at 0 and no glass is drawn.
+    /// windows' glasses the scene draws, and how. Where they lie with no visual; through their
+    /// masks under the bent layer of a squeeze, with no map; mapped with the window under its
+    /// tints' map (the rest frame's corners onto the drawn frame's) at its alpha while fx draws
+    /// it on a plane: scaled and moved, turned, tilted, faded or in a crossfade, by a user's
+    /// shader (which draws its client alone) or not. Unseen (an alpha of 0), the map is told at
+    /// 0 and no glass is drawn.
     #[test]
     fn how_the_scene_draws_a_windows_glasses() {
         use crate::fx::{ShaderDrawn, ShaderLook, Squeeze, VisualState};
@@ -5557,7 +5832,7 @@ mod tests {
                     shader: Some(shader(UserVertex::Mesh)),
                     ..squeezed
                 }),
-                false,
+                true,
                 false,
             ),
             ("scaled and moved", Some(scaled.clone()), true, true),
@@ -5576,8 +5851,8 @@ mod tests {
                     rotation: 0.3,
                     ..at_rest.clone()
                 }),
-                false,
-                false,
+                true,
+                true,
             ),
             (
                 "tilted",
@@ -5585,8 +5860,8 @@ mod tests {
                     tilt: crate::fx::Tilt::default().rotated(0.4, 0.1),
                     ..at_rest.clone()
                 }),
-                false,
-                false,
+                true,
+                true,
             ),
             (
                 "its plane shaded",
@@ -5594,8 +5869,8 @@ mod tests {
                     shader: Some(shader(UserVertex::Plane)),
                     ..scaled.clone()
                 }),
-                false,
-                false,
+                true,
+                true,
             ),
             (
                 "unseen",
@@ -5641,8 +5916,11 @@ mod tests {
             let (Some(map), Some(visual)) = (map, visual) else {
                 continue;
             };
-            assert_eq!(map.map, super::effect_map(&out, &visual), "{what}");
+            assert_eq!(map.map, super::plane_map(&out, &visual), "{what}");
             assert_eq!(map.alpha, visual.alpha as f32, "{what}");
+            if visual.drawn != drawn {
+                continue;
+            }
             let k = 1.5;
             for (from, to) in [
                 ((rest.left(), rest.top()), (drawn.left(), drawn.top())),
@@ -5651,7 +5929,8 @@ mod tests {
                     (drawn.right(), drawn.bottom()),
                 ),
             ] {
-                let p = map.map.map(Point::new(from.0 * k, from.1 * k));
+                let p = Point::new(from.0 * k, from.1 * k);
+                let p = map.map.map(p).expect("in front of the viewer");
                 assert!(
                     (p.x() - to.0 * k).abs() < 1e-9 && (p.y() - to.1 * k).abs() < 1e-9,
                     "{what}: {from:?} goes to {p:?}, not {to:?}"

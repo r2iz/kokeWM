@@ -50,7 +50,7 @@ fn as_pushed(gradient: &Gradient) -> Gradient {
 /// shape's, or the target's for an image fixed to it), where a scene pixel moves the point
 /// by `dx` and `dy`, before the shape's coverage: a gradient's color at the
 /// point's offset; an image's sample of its copy there (repeated when it tiles, else
-/// covered at the copy's edge), times its tint.
+/// covered at the copy's edge), times its tint, over black if it lies on it.
 pub(crate) fn paint_color(
     paint: &Paint<RefTexture>,
     local: Point<f64, Framebuffer>,
@@ -76,7 +76,8 @@ pub(crate) fn paint_color(
             }
             let c = tex.sample_plane(&image.sampling, (s, t), image.filter);
             let tint = image.tint.0.map(f64::from);
-            std::array::from_fn(|i| c[i] * tint[i] * edge)
+            let [r, g, b, a] = std::array::from_fn(|i| c[i] * tint[i] * edge);
+            [r, g, b, if image.over_black { 1.0 } else { a }]
         }
     }
 }

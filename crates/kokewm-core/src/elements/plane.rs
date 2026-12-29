@@ -12,6 +12,8 @@
 
 mod clip;
 
+use std::rc::Rc;
+
 use clip::ProjectedClip;
 use koke_geom::{Homography, OutputPhysical, Rect};
 use koke_render::ops::TextureColor;
@@ -32,6 +34,7 @@ use super::effect::{
     BackdropEffect, EffectOps, EffectRenderer, MeshEffect, PlaneEffect, PlaneTexture, Radii,
     RoundedArea, SdfShape, ShapePlace, UserBinding, UserSecond, UserShade, UserSurface,
 };
+use super::fold::{self, Piece};
 use crate::geom_bridge::{rect_from_smithay, rect_to_smithay};
 
 /// A texture drawn on a plane ([`PlaneEffect`]): placed with fractional coordinates, mapped
@@ -251,7 +254,7 @@ impl<R: Renderer> PlaneElement<R> {
         let src = if part == place {
             surface.src()
         } else {
-            cropped_src(surface.src(), surface.transform(), geometry, part)
+            cropped_src(surface.src(), surface.transform(), geometry.to_f64(), part)
         };
         let effect = PlaneEffect {
             area: RoundedArea {
@@ -280,6 +283,19 @@ impl<R: Renderer> PlaneElement<R> {
         }
     }
 
+    /// The same plane drawn over `part` of its own units instead of its rectangle (square): its
+    /// texture goes on there as it lies.
+    pub(super) fn over(mut self, part: Rect<f64, OutputPhysical>) -> Self {
+        let own = self.effect.area.rect;
+        let own = Rectangle::new(
+            (own.left(), own.top()).into(),
+            (own.width(), own.height()).into(),
+        );
+        self.src = cropped_src(self.src, self.src_transform, own, part);
+        self.effect.area.rect = part;
+        self
+    }
+
     /// How it draws.
     pub(crate) fn effect(&self) -> &PlaneEffect {
         &self.effect
@@ -302,23 +318,18 @@ pub(crate) struct Sampled<T> {
 pub(crate) fn cropped_src(
     src: Rectangle<f64, Buffer>,
     transform: Transform,
-    geometry: Rectangle<i32, Physical>,
+    geometry: Rectangle<f64, Physical>,
     part: Rect<f64, OutputPhysical>,
 ) -> Rectangle<f64, Buffer> {
     let relative = Rectangle::<f64, Physical>::new(
-        (
-            part.left() - f64::from(geometry.loc.x),
-            part.top() - f64::from(geometry.loc.y),
-        )
-            .into(),
+        (part.left() - geometry.loc.x, part.top() - geometry.loc.y).into(),
         (part.width(), part.height()).into(),
     );
-    let to_buffer = src.size / transform.invert().transform_size(geometry.size).to_f64();
-    let mut cropped = relative.to_logical(1.0).to_buffer(
-        to_buffer,
-        transform,
-        &geometry.size.to_f64().to_logical(1.0),
-    );
+    let to_buffer = src.size / transform.invert().transform_size(geometry.size);
+    let mut cropped =
+        relative
+            .to_logical(1.0)
+            .to_buffer(to_buffer, transform, &geometry.size.to_logical(1.0));
     cropped.loc += src.loc;
     cropped
 }
@@ -633,6 +644,8 @@ pub(crate) struct ShapeElement {
     place: ShapePlace,
     reach: Rectangle<i32, Physical>,
     clip: Option<Box<ProjectedClip>>,
+    /// The parts of it that are drawn; `None`: all of it.
+    pieces: Option<Rc<[Piece]>>,
 }
 
 impl ShapeElement {
@@ -655,8 +668,21 @@ impl ShapeElement {
             commit,
             reach: shape.reach_on(&place)?,
             clip: None,
+            pieces: None,
             shape,
             place,
+        })
+    }
+
+    /// The same shape drawn in `pieces` alone, each through its own map (the shape's place, or
+    /// one after it); `None` if they draw nothing of it. Its commit advances with them.
+    pub(super) fn in_pieces(self, pieces: Rc<[Piece]>) -> Option<Self> {
+        let reach = self.reach.intersection(fold::reach(&pieces)?)?;
+        (!reach.is_empty()).then(|| Self {
+            commit: commit_of(&(self.commit, &pieces[..])),
+            reach,
+            pieces: Some(pieces),
+            ..self
         })
     }
 
@@ -667,14 +693,28 @@ impl ShapeElement {
         }
     }
 
+    /// The same fill drawn over `part` of its own units instead of its rectangle (square) and
+    /// its clip; any other shape as it is.
+    pub(super) fn over(mut self, part: Rect<f64, OutputPhysical>) -> Self {
+        if let SdfShape::Fill { area, .. } = &mut self.shape {
+            area.rect = part;
+            self.place.clip = None;
+            self.pieces = None;
+        }
+        self
+    }
+
+    /// Whether it draws a shadow.
+    pub(super) fn is_shadow(&self) -> bool {
+        matches!(self.shape, SdfShape::Shadow { .. })
+    }
+
     /// The shape it draws.
-    #[cfg(test)]
     pub(crate) fn shape(&self) -> &SdfShape {
         &self.shape
     }
 
     /// Where its shape is drawn.
-    #[cfg(test)]
     pub(crate) fn place(&self) -> ShapePlace {
         self.place
     }
@@ -709,12 +749,20 @@ impl<R: EffectRenderer> RenderElement<R> for ShapeElement {
         _cache: Option<&UserDataMap>,
     ) -> Result<(), R::Error> {
         let clipped = self.clip.as_ref().map(|clip| clip.damage(dst, damage));
-        R::effects(frame).draw_sdf(
+        let mut ops = R::effects(frame);
+        if let Some(pieces) = &self.pieces {
+            ops.begin_pieces(pieces);
+        }
+        let drawn = ops.draw_sdf(
             &self.shape,
             &self.place,
             dst,
             clipped.as_deref().unwrap_or(damage),
-        )
+        );
+        if self.pieces.is_some() {
+            ops.end_pieces();
+        }
+        drawn
     }
 }
 

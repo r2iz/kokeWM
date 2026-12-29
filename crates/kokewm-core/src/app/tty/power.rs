@@ -15,7 +15,8 @@
 //! paused device at the flip is left to the activation. While the session is paused it is
 //! only marked off: the activation turns every CRTC off, and leaves a head that is off as
 //! it is. Powering a head on resumes it as an activation does (its presenter reads its CRTC
-//! back, it is drawn in full in a modeset, its color driver resumes); while the session is
+//! back, its CRTC gets the gamma ramp set last while it is still off, it is drawn in full in a
+//! modeset, its color driver resumes); while the session is
 //! paused, the activation does. One that was off as the machine woke is then read back, as
 //! the heads that were on through the suspend are (`wake`). A head is not powered off while a
 //! color switch holds it, and is given no color while it is off.
@@ -31,7 +32,7 @@ use crate::backend::tty::color::ConnectorColors;
 use crate::backend::tty::kms::KmsSession;
 use crate::backend::tty::seat::VtSwitch;
 use crate::output::InvalidateReason;
-use crate::output::configure::{ConfigureError, Head, HeadId, Power};
+use crate::output::configure::{ConfigureError, Head, HeadId, HeadIdentity, Power};
 use crate::output::drm::{ScanoutChain, ScanoutError};
 
 /// The INFO line of each power ask the loop carries out (s11-power reads it: the connector,
@@ -56,23 +57,37 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// not wanted, so the next activation does not ask it again, and the state is told
     /// (`power_answered`): the output-power clients learn the mode the head kept.
     ///
-    /// The sleep ends for every monitor at once: a [`PowerAsk::Resume`] of any head is one of
-    /// each monitor the sleep holds off (`OutputWishes::asleep`), first. One that was unplugged
-    /// meanwhile, or is on another connector now, would stay dark for a reason nobody undoes.
+    /// The idleness and the sleep are followed as such too ([`OutputWishes::follow_rest`]), and end
+    /// for every monitor at once ([`OutputWishes::asks_of_the_session`]).
+    ///
+    /// [`OutputWishes::follow_rest`]: crate::app::profiles::OutputWishes::follow_rest
+    /// [`OutputWishes::asks_of_the_session`]: crate::app::profiles::OutputWishes::asks_of_the_session
     pub(super) fn carry_out_power(&mut self) {
-        let asked = self.runtime.state_mut().take_power_requests();
-        if asked.is_empty() {
+        let state = self.runtime.state_mut();
+        let (asked, resting) = (state.take_power_requests(), state.resting());
+        let is_called = state.take_call();
+        let wakes = state.config().power.wake_on_input;
+        if is_called {
+            self.retry.called();
+        }
+        let changed = (self.wishes).follow_rest(resting, self.configured.heads(), &self.shown);
+        if asked.is_empty() && changed.is_none() {
+            if is_called {
+                self.follow_lid();
+            }
             return;
         }
-        let sleep_ends = asked.iter().any(|(_, ask)| *ask == PowerAsk::Resume);
-        let asleep = self.wishes.asleep().filter(|_| sleep_ends);
-        let mut asks: Vec<_> = asleep
-            .map(|monitor| (monitor.clone(), PowerAsk::Resume))
-            .collect();
-        for (head, ask) in asked {
-            let ask = self.identity_of(head).map(|monitor| (monitor, ask));
-            asks.extend(ask.filter(|ask| !asks.contains(ask)));
+        let mut ended = changed.unwrap_or_default();
+        ended.retain(|end| *end != PowerAsk::Wake || wakes);
+        ended.extend((asked.iter().map(|(_, ask)| *ask)).filter(|ask| ask.is_way_back()));
+        let is_explicit = asked.iter().any(|(_, ask)| *ask == PowerAsk::ExplicitOn);
+        if is_explicit || ended.contains(&PowerAsk::Resume) {
+            self.retry.anew();
         }
+        let asked = asked.into_iter();
+        let asked = asked.filter_map(|(head, ask)| Some((self.identity_of(head)?, ask)));
+        let asks = (self.wishes).asks_of_the_session(asked.collect(), &ended);
+        self.desired = self.wanted(&self.wishes, &self.shown);
         for (monitor, ask) in &asks {
             tracing::info!(
                 connector = %monitor.connector,
@@ -81,7 +96,18 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 "{POWER_ASKED}"
             );
         }
-        let refused = self.power_monitors(&asks);
+        if !asks.is_empty() {
+            self.power_and_answer(&asks);
+        }
+        self.follow_lid();
+    }
+
+    /// Asks `asks` of the monitors ([`Self::power_monitors`]), and tells the state of the heads
+    /// that kept their power.
+    pub(super) fn power_and_answer(&mut self, asks: &[(HeadIdentity, PowerAsk)]) {
+        // A client is told of no output but those that show something, and asks each by itself: it
+        // cannot say that it puts off them all.
+        let refused = self.power_monitors(asks, true);
         if let Err(e) = &refused {
             tracing::warn!(%e, "the heads cannot be powered as asked");
         }
@@ -255,7 +281,11 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 .resume()
                 .map_err(|e| ControlError::Refused(Box::new(e)))?;
             h.output.invalidate_render_state(InvalidateReason::PowerOn);
+            self.write_ramp_before_lighting(head);
         }
+        let Some(h) = self.heads.get_mut(head) else {
+            return Ok(());
+        };
         h.power = HeadPower::On;
         tracing::info!(connector = %h.name, "the head is powered on");
         let id = h.id;

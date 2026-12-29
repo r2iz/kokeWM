@@ -7,8 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{IpcError, Value};
 
+mod input_devices;
 mod shortcuts;
 
+pub use input_devices::{InputDevice, InputDevices, InputMapping, InputSetting, InputSwitch};
 pub use shortcuts::{Shortcut, ShortcutApp, Shortcuts};
 
 /// The payload of [`Request::Version`](crate::Request::Version).
@@ -130,6 +132,26 @@ pub struct Workspace {
     pub active: bool,
 }
 
+/// The payload of [`Request::ShareStatus`](crate::Request::ShareStatus): what each switchable
+/// share that runs shows, the oldest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitchableShares {
+    /// The shares.
+    pub shares: Vec<SwitchableShare>,
+}
+
+/// What a switchable share shows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwitchableShare {
+    /// Black.
+    Nothing,
+    /// The window of this identifier.
+    Window(String),
+    /// The output of this connector name.
+    Output(String),
+}
+
 /// The payload of [`Request::Outputs`](crate::Request::Outputs): the outputs that show
 /// windows, in the order kokeWM added them, and those that mirror another one instead.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -175,6 +197,10 @@ pub struct Output {
     /// The luminance SDR content is shown at in HDR, in cd/m²; `null` in SDR.
     #[serde(default)]
     pub sdr_white: Option<f64>,
+    /// Whether it is a virtual one: it has no monitor, and is there to be shared. Absent (an
+    /// older kokeWM): false.
+    #[serde(rename = "virtual", default)]
+    pub is_virtual: bool,
 }
 
 /// One output that shows the image of another. It is no part of the desktop: it has no
@@ -1364,6 +1390,7 @@ mod tests {
             height: 1440,
             hdr: true,
             sdr_white: Some(203.0),
+            is_virtual: false,
         }
     }
 
@@ -2282,6 +2309,19 @@ mod tests {
         assert_eq!(decode::<super::Workspaces>(value).unwrap(), workspaces);
     }
 
+    /// ADR-051: what each switchable share shows.
+    #[test]
+    fn switchable_shares_have_their_documented_json() {
+        use super::SwitchableShare::{Nothing, Output, Window};
+
+        let shares = super::SwitchableShares {
+            shares: vec![Nothing, Window("6e3f".into()), Output("DP-2".into())],
+        };
+        let value = json!({"shares": ["nothing", {"window": "6e3f"}, {"output": "DP-2"}]});
+        assert_eq!(serde_json::to_value(&shares).unwrap(), value);
+        assert_eq!(decode::<super::SwitchableShares>(value).unwrap(), shares);
+    }
+
     /// m3-plan C4: the capture sessions with what they capture, who (the client's pid and
     /// executable, never a title), how, and their counts.
     #[test]
@@ -2586,7 +2626,7 @@ mod tests {
                 "mode": {"width": 3840, "height": 2160, "refresh_mhz": 143998},
                 "scale": 1.5, "transform": "normal",
                 "x": 1920, "y": 0, "width": 2560, "height": 1440,
-                "hdr": true, "sdr_white": 203.0
+                "hdr": true, "sdr_white": 203.0, "virtual": false
             }], "mirrors": []})
         );
     }
@@ -2621,6 +2661,19 @@ mod tests {
                 mirrors: vec![],
             }
         );
+    }
+
+    /// The reply of a kokeWM without virtual outputs tells of none.
+    #[test]
+    fn an_output_not_said_to_be_virtual_has_a_monitor() {
+        let mut value = serde_json::to_value(dp2()).unwrap();
+        assert_eq!(
+            value.as_object_mut().unwrap().remove("virtual"),
+            Some(json!(false))
+        );
+        assert!(!decode::<Output>(value.clone()).unwrap().is_virtual);
+        value["virtual"] = json!(true);
+        assert!(decode::<Output>(value).unwrap().is_virtual);
     }
 
     /// The reply of a kokeWM that told no HDR state reads as SDR.

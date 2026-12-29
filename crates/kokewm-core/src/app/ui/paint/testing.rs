@@ -433,5 +433,40 @@ pub(crate) fn ghost_glass(
             _ => None,
         })
         .expect("its glass");
-    crate::elements::ghost::GhostGlass::of(glass, (0, 0), scale).expect("a ghost's glass")
+    crate::elements::ghost::GhostGlass::of(glass.lie(), (0, 0), scale).expect("a ghost's glass")
+}
+
+/// A closed window's decoration's glass that lies at `rect` in its ghost's image (taken at a
+/// scale of 1), square, blurred by `radius` px.
+pub(crate) fn ghost_glass_at(
+    rect: smithay::utils::Rectangle<i32, smithay::utils::Physical>,
+    radius: f64,
+) -> crate::elements::ghost::GhostGlass {
+    use crate::elements::effect::{Radii, RoundedArea};
+    use crate::elements::ui::UiElementKey;
+    use crate::elements::ui::aero::{AeroFrame, GlassDrawn, GlassLie};
+
+    let key = UiElementKey {
+        window: crate::wm::WindowId::from_parts(78, 1),
+        node: koke_ui::NodeId(rect.loc.x.unsigned_abs() + 1),
+        part: koke_ui::Part::Backdrop,
+        piece: 0,
+    };
+    let area = RoundedArea {
+        rect: crate::geom_bridge::rect_from_smithay(rect)
+            .expect("a rectangle")
+            .to_f64(),
+        radii: Radii::SQUARE,
+    };
+    let frame = AeroFrame::new((4000, 4000).into(), true);
+    let glass = GlassLie::of_decoration(key, area, radius)
+        .glass(
+            &GlassDrawn::Lying,
+            &[None],
+            &frame,
+            smithay::backend::renderer::element::Id::new,
+        )
+        .expect("a glass");
+    let scale = koke_geom::Scale120::ONE;
+    crate::elements::ghost::GhostGlass::of(glass.lie(), (0, 0), scale).expect("a ghost's glass")
 }

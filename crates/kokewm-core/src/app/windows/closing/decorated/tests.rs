@@ -25,10 +25,12 @@ use super::{
 };
 use crate::app::ui::paint::decorations::LatestPieces;
 use crate::app::ui::revision::UiSceneRevision;
-use crate::app::window_layers::bent::testing::{INSETS, framed};
+use crate::app::window_layers::bent::testing::{INSETS, framed, framed_looking};
 use crate::app::windows::closing::WaitingSeed;
 use crate::elements::effect::{Radii, RoundedArea, SdfShape};
-use crate::elements::ui::aero::{AeroFrame, ClientCover, ClientGlass, GlassLie, GlassRegion};
+use crate::elements::ui::aero::{
+    AeroFrame, ClientCover, ClientGlass, GlassDrawn, GlassLie, GlassRegion, LyingImage,
+};
 use crate::elements::ui::{
     UiDraw, UiElement, UiElementIds, UiImage, UiOps, UiPiece, UiPlace, UiTextBands, UiTextRun,
     bent_elements, scene_pieces, ui_elements,
@@ -180,7 +182,7 @@ fn surfaces() -> Rectangle<i32, Physical> {
 /// window (the image's box: the surfaces and the pieces' box; the pieces moved by minus the
 /// box's corner and the tree's origin on the output), only if there is such a frame, at the
 /// seed's scale, the surfaces need no adaptation, and the pieces draw something in an image (or
-/// blur for the client: the next test); else it keeps its surfaces alone, and says why.
+/// blur: the next tests); else it keeps its surfaces alone, and says why.
 #[test]
 fn a_ghost_is_decorated_only_from_its_outputs_latest_pieces_of_a_plain_window_at_its_scale() {
     let latest = latest(true);
@@ -246,19 +248,6 @@ fn a_ghost_is_decorated_only_from_its_outputs_latest_pieces_of_a_plain_window_at
         Err(Undressed::ManagedColor),
         "a managed decode"
     );
-    let glasses: Vec<UiPiece<RecordingTexture>> = latest
-        .pieces()
-        .iter()
-        .filter(|p| matches!(p, UiPiece::Glass(_)))
-        .cloned()
-        .collect();
-    assert_eq!(glasses.len(), 1, "its glass");
-    let glass_alone = LatestPieces::new(Rc::new(glasses), tree, Scale120::ONE, covers, geometry());
-    assert_eq!(
-        undressed(Some(&glass_alone), Scale120::ONE, true),
-        Err(Undressed::NothingDrawn),
-        "a glass alone draws nothing in an image"
-    );
     let empty = LatestPieces::new(
         latest.pieces().clone(),
         tree,
@@ -271,6 +260,125 @@ fn a_ghost_is_decorated_only_from_its_outputs_latest_pieces_of_a_plain_window_at
         Err(Undressed::NothingDrawn),
         "a box of nothing"
     );
+}
+
+/// A decoration that is a clear glass alone goes with its closing window: the ghost is dressed
+/// in the blur, its image is the snapshot as it is, and the glass lies whole in it, however far
+/// past the surfaces and the pieces' box.
+#[test]
+fn a_ghost_is_dressed_in_its_decorations_glass_alone() {
+    let latest = latest(true);
+    let glasses: Vec<UiPiece<RecordingTexture>> = latest
+        .pieces()
+        .iter()
+        .filter(|p| matches!(p, UiPiece::Glass(_)))
+        .cloned()
+        .collect();
+    let [UiPiece::Glass(glass)] = &glasses[..] else {
+        panic!("its glass alone: {glasses:?}");
+    };
+    let whole = glass.whole().expect("a box");
+    let tree = latest.tree();
+    let alone = LatestPieces::new(
+        Rc::new(glasses.clone()),
+        tree,
+        Scale120::ONE,
+        surfaces(),
+        geometry(),
+    );
+    let dressed = GhostDecoration::of::<RecordingRenderer>(
+        window(),
+        Some(&alone),
+        Scale120::ONE,
+        surfaces(),
+        true,
+        geometry(),
+    )
+    .expect("dressed in its glass");
+    let from_the_tree = Rectangle::new(whole.loc - tree, whole.size);
+    assert_eq!(dressed.rect(), surfaces().merge(from_the_tree));
+    let mut composed = false;
+    let compose = |_: &u32| -> Result<u32, String> {
+        composed = true;
+        Ok(2)
+    };
+    let (image, glasses, client) = dressed_image(1, compose, &dressed);
+    assert_eq!((image, glasses.len(), client), (1, 1, None));
+    assert!(!composed, "the snapshot is its image");
+}
+
+/// The mask of a ghost's glass is drawn once in the glass's shape, whatever the image under it
+/// holds there: its rounded corners' pixels are covered by the shape alone, not again by the
+/// colors over the black.
+#[test]
+fn the_mask_of_a_ghosts_glass_covers_its_shape_once() {
+    let coverage = mask_in_the_image(&latest(true)).0;
+    assert_eq!(coverage.len(), 1, "one draw: {coverage:?}");
+}
+
+/// What the mask of the one glass of a ghost dressed as `latest` draws, and the ghost's client box
+/// in its image.
+fn mask_in_the_image(
+    latest: &LatestPieces<RecordingTexture>,
+) -> (Vec<UiPiece<RecordingTexture>>, Rectangle<i32, Physical>) {
+    let dressed = GhostDecoration::of::<RecordingRenderer>(
+        window(),
+        Some(latest),
+        Scale120::ONE,
+        surfaces(),
+        true,
+        geometry(),
+    )
+    .expect("dressed");
+    let [glass] = &dressed.glasses[..] else {
+        panic!("its glass alone: {:?}", dressed.glasses);
+    };
+    let size = dressed.rect().size;
+    let bytes = 4 * (size.w * size.h) as usize;
+    let image = LyingImage {
+        texture: RecordingRenderer::new()
+            .import_memory(
+                &vec![0; bytes],
+                Fourcc::Argb8888,
+                (size.w, size.h).into(),
+                false,
+            )
+            .expect("a texture"),
+        size: (size.w.unsigned_abs(), size.h.unsigned_abs()),
+        at: Rect::from_edges(0.0, 0.0, f64::from(size.w), f64::from(size.h)).expect("a rect"),
+        identity: 7,
+    };
+    let by = smithay::utils::Point::from(dressed.by);
+    let client = Rectangle::new(latest.tree() + by, SIZE.into());
+    (glass.coverage_showing(&image), client)
+}
+
+/// The mask of a ghost's glass that leaves out its client (`under_client: false`) does so too, as
+/// a live bent window's: nothing blurs behind a translucent client that it does not blur behind.
+#[test]
+fn the_mask_of_a_ghosts_glass_leaves_out_the_client_the_glass_does() {
+    for (under_client, blurs) in [(None, true), (Some(true), true), (Some(false), false)] {
+        let look = Style {
+            backdrop: Some(Backdrop {
+                blur_radius: 12.0,
+                saturation: None,
+                tint: Color(0xFFFF_FF40),
+                under_client,
+            }),
+            ..Style::default()
+        };
+        let size = (SIZE.0 as u32, SIZE.1 as u32);
+        let (coverage, client) = mask_in_the_image(&latest_of(&framed_looking(size, look, None)));
+        let mask: Vec<UiElement<RecordingRenderer>> = bent_elements(&coverage, (0, 0));
+        let drawn: Vec<_> = mask.iter().map(|m| m.geometry(Scale::from(1.0))).collect();
+        let under = drawn.iter().any(|r| r.overlaps(client));
+        assert_eq!(under, blurs, "{under_client:?}: {drawn:?} over {client:?}");
+        let bar = Rectangle::new((client.loc.x, client.loc.y - 5).into(), (SIZE.0, 5).into());
+        assert!(
+            drawn.iter().any(|r| r.contains_rect(bar)),
+            "{under_client:?}: the bar, {drawn:?}"
+        );
+    }
 }
 
 /// ADR-040: the blur a client asked for goes with its closing window though the decoration draws
@@ -296,7 +404,7 @@ fn a_ghost_is_dressed_in_its_clients_blur_alone() {
     });
     let frame = AeroFrame::new((400, 300).into(), true);
     let glass = client
-        .glass(None, &[None], &frame, Id::new)
+        .glass(&GlassDrawn::Lying, &[None], &frame, Id::new)
         .expect("a glass");
     let latest = LatestPieces::<RecordingTexture>::new(
         Rc::new(vec![UiPiece::Glass(Box::new(glass))]),
@@ -1349,6 +1457,7 @@ fn a_refused_ghost_seed_alone_draws_a_clipped_plane() {
                 decodes: Vec::new(),
                 glass: Default::default(),
                 clip: image.clip,
+                look: None,
             }],
             effects: EffectNamespace::of(OutputId(3)),
             ..SceneSnapshot::default()

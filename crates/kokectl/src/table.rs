@@ -37,6 +37,9 @@ pub(crate) enum Value {
     Window,
     /// The same, or [`FOCUSED`] for the window with the focus.
     WindowOrFocused,
+    /// The connector name of an output that shows the desktop, or [`FOCUSED`] for the one
+    /// with the window that has the focus.
+    OutputOrFocused,
     Seat,
     /// A workspace's identifier (`workspace list`').
     Workspace,
@@ -74,6 +77,7 @@ impl Value {
             Self::TestChange => "NAME=SETTING[,SETTING...]",
             Self::Window => "WINDOW",
             Self::WindowOrFocused => "WINDOW|--focused",
+            Self::OutputOrFocused => "NAME|--focused",
             Self::Seat => "existing|separate",
             Self::Workspace => "WORKSPACE",
             Self::Effect => "EFFECT",
@@ -90,13 +94,14 @@ impl Value {
     fn takes_flag(self, arg: &str) -> bool {
         match self {
             Self::Argument => true,
-            Self::WindowOrFocused => arg == FOCUSED,
+            Self::WindowOrFocused | Self::OutputOrFocused => arg == FOCUSED,
             _ => false,
         }
     }
 }
 
-/// What names the window with the focus where a command takes a window.
+/// What names the window with the focus where a command takes a window, and its output where
+/// one takes an output.
 pub(crate) const FOCUSED: &str = "--focused";
 
 /// A flag of a command, after its words.
@@ -311,11 +316,30 @@ pub(crate) const COMMANDS: &[Spec] = &[
         example: "ime restart",
     },
     Spec {
+        words: &[L("input-devices")],
+        tail: Tail::Nothing,
+        flags: &[JSON],
+        about: "the input devices, with the name, vendor and product that [[input.device]] in \
+                config.toml matches, what each is set to, and the output a drawing tablet \
+                spans; --json: kokeWM's answer as a JSON line",
+        example: "input-devices",
+    },
+    Spec {
         words: &[L("policy"), L("restart")],
         tail: Tail::Nothing,
         flags: &[],
         about: "restart the policy process",
         example: "policy restart",
+    },
+    Spec {
+        words: &[L("policy"), L("message"), V(Value::Text("NAME"))],
+        tail: Tail::Optional(Value::Text("BODY")),
+        flags: &[],
+        about: "send the policy the message NAME (up to 64 bytes) with the text BODY (up to 4096 \
+                bytes, empty if left out), whose meaning is the policy's own; an error if no \
+                policy process that takes messages decides now, or after 64 in a second; to \
+                send --help or -h, put -- before policy",
+        example: "policy message volume 42",
     },
     Spec {
         words: &[L("config"), L("reload")],
@@ -437,6 +461,41 @@ pub(crate) const COMMANDS: &[Spec] = &[
                 commit do: the policy decides, and while the session is locked it waits for \
                 the unlock",
         example: "workspace activate 2",
+    },
+    Spec {
+        words: &[L("share"), L("window"), WINDOW],
+        tail: Tail::Nothing,
+        flags: &[JSON],
+        about: "show window WINDOW in every switchable share that runs: one you started by \
+                picking \"切り替えられる対象\" among the windows of the portal's dialog; a \
+                window [[capture.hide]] hides from shares shows black; fails while no such \
+                share runs, and is refused while the session is locked",
+        example: "share window --focused",
+    },
+    Spec {
+        words: &[L("share"), L("output"), V(Value::OutputOrFocused)],
+        tail: Tail::Nothing,
+        flags: &[JSON],
+        about: "show output NAME, or the one with the focused window (without one, the \
+                pointer's), in every switchable share that runs, as share window does a \
+                window; refused for an output that is off",
+        example: "share output DP-2",
+    },
+    Spec {
+        words: &[L("share"), L("none")],
+        tail: Tail::Nothing,
+        flags: &[JSON],
+        about: "show black in every switchable share that runs, which goes on (also while the \
+                session is locked)",
+        example: "share none",
+    },
+    Spec {
+        words: &[L("share"), L("status")],
+        tail: Tail::Nothing,
+        flags: &[JSON],
+        about: "what each switchable share that runs shows, a line each: window WINDOW, output \
+                NAME, or nothing",
+        example: "share status",
     },
     Spec {
         words: &[L("session"), L("exit")],

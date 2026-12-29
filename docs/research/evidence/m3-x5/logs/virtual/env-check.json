@@ -1,0 +1,90 @@
+[
+ {
+  "process": "scenario",
+  "problems": []
+ },
+ {
+  "process": "fake-mutter",
+  "comm": "python3",
+  "vars": [
+   "DBUS_SESSION_BUS_ADDRESS",
+   "DBUS_SYSTEM_BUS_ADDRESS",
+   "HOME",
+   "PIPEWIRE_CONFIG_DIR",
+   "PIPEWIRE_REMOTE",
+   "WAYLAND_DISPLAY",
+   "XDG_CACHE_HOME",
+   "XDG_CONFIG_HOME",
+   "XDG_DATA_HOME",
+   "XDG_RUNTIME_DIR",
+   "XDG_STATE_HOME"
+  ],
+  "problems": [],
+  "devices": []
+ },
+ {
+  "process": "org.freedesktop.portal.Desktop",
+  "comm": "xdg-desktop-por",
+  "vars": [
+   "DBUS_SESSION_BUS_ADDRESS",
+   "DBUS_SYSTEM_BUS_ADDRESS",
+   "HOME",
+   "PIPEWIRE_CONFIG_DIR",
+   "PIPEWIRE_REMOTE",
+   "WAYLAND_DISPLAY",
+   "XDG_CACHE_HOME",
+   "XDG_CONFIG_HOME",
+   "XDG_CURRENT_DESKTOP",
+   "XDG_DATA_HOME",
+   "XDG_RUNTIME_DIR",
+   "XDG_SESSION_TYPE",
+   "XDG_STATE_HOME"
+  ],
+  "problems": [],
+  "devices": []
+ },
+ {
+  "process": "org.freedesktop.impl.portal.PermissionStore",
+  "comm": "xdg-permission-",
+  "vars": [
+   "DBUS_SESSION_BUS_ADDRESS",
+   "DBUS_SYSTEM_BUS_ADDRESS",
+   "HOME",
+   "PIPEWIRE_CONFIG_DIR",
+   "PIPEWIRE_REMOTE",
+   "WAYLAND_DISPLAY",
+   "XDG_CACHE_HOME",
+   "XDG_CONFIG_HOME",
+   "XDG_CURRENT_DESKTOP",
+   "XDG_DATA_HOME",
+   "XDG_RUNTIME_DIR",
+   "XDG_SESSION_TYPE",
+   "XDG_STATE_HOME"
+  ],
+  "problems": [],
+  "devices": []
+ },
+ {
+  "process": "org.freedesktop.impl.portal.desktop.gnome",
+  "comm": "xdg-desktop-por",
+  "vars": [
+   "DBUS_SESSION_BUS_ADDRESS",
+   "DBUS_SYSTEM_BUS_ADDRESS",
+   "HOME",
+   "PIPEWIRE_CONFIG_DIR",
+   "PIPEWIRE_REMOTE",
+   "WAYLAND_DISPLAY",
+   "XDG_CACHE_HOME",
+   "XDG_CONFIG_HOME",
+   "XDG_CURRENT_DESKTOP",
+   "XDG_DATA_HOME",
+   "XDG_RUNTIME_DIR",
+   "XDG_SESSION_TYPE",
+   "XDG_STATE_HOME"
+  ],
+  "problems": [],
+  "devices": [
+   "/dev/dri/renderD128"
+  ]
+ }
+]

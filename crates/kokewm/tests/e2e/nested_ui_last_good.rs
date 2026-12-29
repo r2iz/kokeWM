@@ -86,8 +86,12 @@ fn nested_ui_last_good_restart() {
     });
     let dir = state.join(COPY_DIR);
     let copy = dir.join(COPY);
-    let written = poll(WRITE_TIMEOUT, POLL, || modified(&copy));
-    let written = written.unwrap_or_else(|| panic!("no copy at {}", copy.display()));
+    // The default package's declarations are written first, the sample's a second after they
+    // came: a save before that write would take it for its own.
+    let written = poll(WRITE_TIMEOUT, POLL, || {
+        names(&copy, FLAGGED_APP).then(|| modified(&copy)).flatten()
+    });
+    let written = written.unwrap_or_else(|| panic!("no copy of the sample at {}", copy.display()));
 
     let declared = p.count(|l| l.contains(UI_CHANGED));
     let policy = p.s.artifacts.path("config/policy/UiDecoration.cs");
@@ -192,6 +196,11 @@ fn nested_ui_last_good_restart() {
     drop(flagged);
     drop(other);
     s.close_from_host();
+}
+
+/// Whether the copy at `path` has a declaration that names the app id `app`.
+fn names(path: &std::path::Path, app: &str) -> bool {
+    fs::read(path).is_ok_and(|copy| copy.windows(app.len()).any(|w| w == app.as_bytes()))
 }
 
 /// When `path` was last modified, if it is there.

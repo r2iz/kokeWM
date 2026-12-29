@@ -171,6 +171,22 @@ fn key_path<'a>(root: &'a toml::Table, pointer: &str) -> (String, Option<&'a tom
     (path, current)
 }
 
+/// What is wrong with the command whose argument is at `pointer`, if one is: it is told as a unit,
+/// in the words of its own check.
+fn command_problem(root: &toml::Table, pointer: &str) -> Option<Problem> {
+    let (command, _) = pointer.rsplit_once('/')?;
+    if !command.ends_with("/spawn") {
+        return None;
+    }
+    let (path, argv) = key_path(root, command);
+    let argv: Vec<String> = argv?.clone().try_into().ok()?;
+    let error = bindings::valid_command(&argv, &()).err()?;
+    Some(Problem {
+        path,
+        message: error.to_string(),
+    })
+}
+
 fn article(kind: &str) -> String {
     if kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
         format!("an {kind}")
@@ -206,6 +222,12 @@ impl Diagnostics {
         problems: &mut Vec<Problem>,
     ) {
         let pointer = error.instance_path().as_str();
+        if matches!(error.kind(), Kind::Pattern { .. } | Kind::MinLength { .. })
+            && let Some(problem) = command_problem(root, pointer)
+        {
+            problems.push(problem);
+            return;
+        }
         let (path, input) = key_path(root, pointer);
         let value = error.instance().as_ref();
         let message = match error.kind() {
@@ -274,6 +296,10 @@ impl Diagnostics {
                 format!("{value} is not one of {names}")
             }
             Kind::Enum { .. } => return,
+            // What another key of the table leaves no room for.
+            Kind::FalseSchema | Kind::MaxProperties { limit: 0 } => {
+                "cannot be set beside the other keys here".into()
+            }
             Kind::Maximum { .. } | Kind::Minimum { .. } => {
                 let parent = error
                     .schema_path()
@@ -289,6 +315,12 @@ impl Diagnostics {
                     }
                     _ => error.to_string(),
                 }
+            }
+            // How the schema has it that a table needs one key of some.
+            Kind::Not { schema } if schema["properties"].is_object() => {
+                let keys = schema["properties"].as_object().into_iter().flatten();
+                let keys: Vec<&str> = keys.map(|(key, _)| key.as_str()).collect();
+                format!("needs one of {}", keys.join(", "))
             }
             _ => error.to_string(),
         };

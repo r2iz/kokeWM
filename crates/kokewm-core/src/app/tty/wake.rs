@@ -43,6 +43,7 @@ use koke_timing::{ClockEvent, FrameClock as _};
 use super::power::HeadPower;
 use super::{TtyApp, refresh_interval};
 use crate::app::deadline::DeadlineTimer;
+use crate::app::input;
 use crate::app::input_capture::CaptureEnd;
 use crate::app::wake::{HeadWake, SleepClock, Verdict, WakeDetector, WakeStep};
 use crate::backend::tty::color::{ConnectorColor as _, ConnectorColors};
@@ -50,7 +51,7 @@ use crate::backend::tty::kms::{HeadState, KmsSession};
 use crate::backend::tty::seat::VtSwitch;
 use crate::output::InvalidateReason;
 use crate::output::configure::HeadId;
-use crate::output::drm::ScanoutChain;
+use crate::output::drm::{ScanoutChain, ShownAgain};
 
 /// The TTY's look-out for a wake, and its heads' ways back from one.
 pub(super) struct TtyWake<D> {
@@ -143,9 +144,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         // The simulation jumps at its next advance (ADR-006 decision 5).
         self.runtime.state_mut().animations_woke();
         // logind may not have told of the sleep.
-        self.runtime
-            .state_mut()
-            .end_capture(CaptureEnd::Interrupted);
+        let state = self.runtime.state_mut();
+        state.end_capture(CaptureEnd::Interrupted);
+        input::forget_contacts(state);
         if self.stop.is_stopping() {
             return;
         }
@@ -298,7 +299,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let Some(h) = self.heads.get_mut(head) else {
             return;
         };
-        let repeat = h.output.presenter().repeat_pending();
+        let again = h.output.presenter().shows_again();
         let frame = match h.output.presenter_mut().abandon_flip() {
             Ok(Some(frame)) => frame,
             Ok(None) => return,
@@ -307,7 +308,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 return;
             }
         };
-        if !repeat {
+        if again.is_none() {
             h.planes.flip_abandoned();
         }
         tracing::warn!(
@@ -319,10 +320,10 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         // Also across a pause: the device's order keeps a flip pending until it is told.
         self.kms_order.flip_done(h.crtc);
         let id = h.id;
-        if repeat {
-            self.vrr_present_failed(head);
-        } else {
-            self.runtime.state_mut().frame_discarded(id, frame.frame.id);
+        match again {
+            Some(ShownAgain::Repeat) => self.vrr_present_failed(head),
+            Some(ShownAgain::Ramp) => {}
+            None => self.runtime.state_mut().frame_discarded(id, frame.frame.id),
         }
         let Some(h) = self.heads.get_mut(head) else {
             return;

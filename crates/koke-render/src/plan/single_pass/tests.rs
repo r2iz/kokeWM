@@ -15,8 +15,8 @@ use crate::ops::{
     SdfShape, TextureColor, TextureDraw,
 };
 use crate::plan::{
-    DisplayList, Draw, DrawPass, EncodePush, EncodeSpec, FramePlan, Pass, PipelineKind, Push,
-    Source, TileRead, f16_bits, f16_value, plan,
+    Correction, DisplayList, Draw, DrawPass, EncodePush, EncodeSpec, FramePlan, Pass, PipelineKind,
+    Push, Source, TileRead, f16_bits, f16_value, plan,
 };
 use crate::post::Warp;
 use crate::scene::{EncodeFormat, Region};
@@ -447,7 +447,7 @@ fn a_fill_a_scanout_shape_and_a_delay_keep_two_passes() {
 }
 
 /// The encode must be the identity on 8-bit codes: 10-bit targets, PQ, the encodes that
-/// adapt to SDR and the dither keep two passes.
+/// adapt to SDR, the dither and the correction keep two passes.
 #[test]
 fn an_encode_that_changes_the_codes_keeps_two_passes() {
     for format in [EncodeFormat::A2r10g10b10, EncodeFormat::A2b10g10r10] {
@@ -470,6 +470,13 @@ fn an_encode_that_changes_the_codes_keeps_two_passes() {
     let mut dithered = Frame::whole();
     dithered.list.blue_noise = true;
     assert_eq!(dithered.single(), Err(TwoPasses::Dithered));
+    let mut corrected = Frame::whole();
+    let lut = koke_color::Lut3::bake(2, |[r, g, b]| [b, r, g]).unwrap();
+    corrected.list.correction = Some(Correction {
+        lut: std::sync::Arc::new(lut),
+        tex: CODES,
+    });
+    assert_eq!(corrected.single(), Err(TwoPasses::Corrected));
 }
 
 /// A texture that is not written 1:1 from 8-bit codes keeps two passes, each way alone.

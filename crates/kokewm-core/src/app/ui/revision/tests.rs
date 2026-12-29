@@ -307,7 +307,8 @@ fn a_revision_carries_its_looks_at_rest_and_its_tree_s_motion() {
         &FixedAdvance::default(),
     );
     let motion = Arc::clone(r.motion());
-    let from_built = UiSceneRevision::built(Arc::clone(&m.tree), built, motion, &facts("a title"));
+    let from_built =
+        UiSceneRevision::built(Arc::clone(&m.tree), built, motion, &facts("a title"), &[]);
     assert_eq!(from_built.looks(), r.looks(), "the build's looks, kept");
     assert!(Arc::ptr_eq(from_built.motion(), r.motion()), "shared");
 }
@@ -458,8 +459,8 @@ fn an_audit_counts_its_jobs_work_and_its_revisions_drops_on_either_thread() {
     assert_eq!(audit.loop_built_worker_trees(), 0);
 
     let facts = WindowFacts::default();
-    let ours = UiSceneRevision::built(Arc::clone(&small), here.built, here.motion, &facts);
-    let theirs = UiSceneRevision::built(Arc::clone(&large), there.built, there.motion, &facts);
+    let ours = UiSceneRevision::built(Arc::clone(&small), here.built, here.motion, &facts, &[]);
+    let theirs = UiSceneRevision::built(Arc::clone(&large), there.built, there.motion, &facts, &[]);
     assert_eq!((audit.made(), audit.live_count()), (2, 2));
     drop(ours);
     std::thread::spawn(move || drop(theirs))
@@ -507,8 +508,8 @@ fn a_retarget_worked_out_on_the_loop_for_a_worker_tree_is_counted() {
     };
     let facts = WindowFacts::default();
     let (one, two) = (built(800), built(820));
-    let before = UiSceneRevision::built(Arc::clone(&large), one.built, one.motion, &facts);
-    let after = UiSceneRevision::built(Arc::clone(&large), two.built, two.motion, &facts);
+    let before = UiSceneRevision::built(Arc::clone(&large), one.built, one.motion, &facts, &[]);
+    let after = UiSceneRevision::built(Arc::clone(&large), two.built, two.motion, &facts, &[]);
     assert_eq!(audit.loop_built_worker_trees(), 0);
     let _ = Prepared::over(
         Some(&before),

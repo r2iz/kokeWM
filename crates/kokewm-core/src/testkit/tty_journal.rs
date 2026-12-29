@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use smithay::reexports::rustix::io::Errno;
 
-use crate::backend::tty::color::ConnectorColorState;
+use crate::backend::tty::color::{ConnectorColorState, RampCommit};
 use crate::output::drm::ScanoutDepth;
 use crate::output::vrr::{ModesetVrr, VrrTry};
 
@@ -25,6 +25,10 @@ pub(crate) enum TtyEntry {
     KmsReset,
     /// `ConnectorColor::apply` of this state (also through `restore_default`).
     ColorApply(ConnectorColorState),
+    /// `ConnectorRamps::write_ramp` of `connector`.
+    Ramp { connector: u32, commit: RampCommit },
+    /// `ConnectorRamps::withdraw_ramp` of `connector`, which had a ramp on its CRTC.
+    RampWithdrawn { connector: u32 },
     /// `ScanoutChain::resume`.
     ChainResume,
     /// `ScanoutChain::turn_off` (DPMS).

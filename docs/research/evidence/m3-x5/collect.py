@@ -26,7 +26,8 @@ KEEP = re.compile(r"WARNING|CRITICAL|Gdk-Message|Activat|activated|providing|"
                   r"Lost connection|missbehave|Failed|portal configuration file|Using .*portal")
 TESTS = {"fixture_xdp_gnome_contract": "contract", "fixture_x5_fake_mutter_variants": "variants",
          "fixture_x5_restart": "restart", "fixture_x5_real_mutter": "mutter",
-         "fixture_x5_standard_services": "standard"}
+         "fixture_x5_standard_services": "standard", "fixture_xdp_gnome_virtual": "virtual",
+         "fixture_x5_real_mutter_virtual": "mutter-virtual"}
 
 
 def clean(text, roots):

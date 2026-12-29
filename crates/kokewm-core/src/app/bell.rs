@@ -132,14 +132,14 @@ impl State {
         }
     }
 
-    /// What a ring of `window` flashes: the window while it is shown; without one, the output
+    /// What a ring of `window` flashes: the window while it is shown; without one, the monitor
     /// the pointer is on, else the first.
     fn marked_by(&self, window: Option<WindowId>) -> Option<Marked> {
         match window {
             Some(id) => self.windows.is_shown(id).then_some(Marked::Window(id)),
             None => self
-                .pointer_output()
-                .or_else(|| self.outputs.iter().next().map(|(id, _)| id))
+                .pointer_monitor()
+                .or_else(|| self.outputs.monitors().next().map(|(id, _)| id))
                 .map(Marked::Output),
         }
     }
@@ -208,13 +208,14 @@ impl State {
         id: OutputId,
         area: &Rect<f64, GlobalLogical>,
     ) -> Option<Rect<f64, GlobalLogical>> {
+        let desk = self.outputs.desk_of(id);
         let on_it = |window| {
             let rect = self.windows.rect(window)?;
-            rect.intersects(area).then_some(rect)
+            (self.windows.desk(window) == desk && rect.intersects(area)).then_some(rect)
         };
         match marked {
             Marked::Output(output) => {
-                (output == id && !self.has_front_fullscreen(area)).then_some(*area)
+                (output == id && !self.has_front_fullscreen(id)).then_some(*area)
             }
             Marked::Window(window) => {
                 let rect = on_it(window).filter(|_| self.windows.is_shown(window))?;

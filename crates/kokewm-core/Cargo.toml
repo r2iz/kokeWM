@@ -38,6 +38,7 @@ koke-timing.workspace = true
 koke-anim.workspace = true
 koke-geom.workspace = true
 koke-color.workspace = true
+koke-correction.workspace = true
 koke-resource.workspace = true
 koke-gpu.workspace = true
 koke-render.workspace = true
@@ -58,6 +59,9 @@ koke-ui.workspace = true
 koke-text.workspace = true
 # backend_libinput and backend_udev: the TTY's input devices, on the seat's udev (M2 B5).
 smithay = { workspace = true, features = ["wayland_frontend", "desktop", "backend_drm", "backend_gbm", "backend_session_libseat", "backend_libinput", "backend_udev"] }
+# The same crate as Smithay's, for the device settings that libinput has since 1.28
+# (backend::tty::input::configure; ADR-049): Smithay asks for those of 1.19 alone.
+input.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
 wayland-protocols-plasma.workspace = true

@@ -10,8 +10,8 @@ use super::{
     Rejected,
 };
 use crate::contract::{
-    AnimationRule, AnimationSpec, DeclarationKind, Effect, FractionRect, GroupDecl, SnapResult,
-    SnapTrigger, SnapZone,
+    AnimationRule, AnimationSpec, DeclarationKind, Effect, FractionRect, GroupDecl, HeadIdentity,
+    SnapResult, SnapTrigger, SnapZone,
 };
 use crate::transition::{self, Kind};
 
@@ -67,6 +67,19 @@ fn name(text: &str) -> Result<(), Rejected> {
     } else {
         Ok(())
     }
+}
+
+/// Each part of a monitor's identity as [`name`] checks a name.
+fn monitor(identity: &HeadIdentity) -> Result<(), Rejected> {
+    let HeadIdentity {
+        make,
+        model,
+        serial,
+        connector,
+    } = identity;
+    [make, model, serial, connector]
+        .into_iter()
+        .try_for_each(|part| name(part))
 }
 
 /// The rules kokeWM takes of `rules`. A rule whose spec is refused, or specifies nothing,
@@ -175,6 +188,7 @@ pub(super) fn groups(groups: Vec<GroupDecl>, refused: &mut Vec<RefusedPart>) -> 
         refused,
         |group, _| {
             name(&group.name)?;
+            group.output.as_ref().map_or(Ok(()), monitor)?;
             if let Some(cell) = group.cell {
                 if cell.column >= GRID_CELLS || cell.row >= GRID_CELLS {
                     return Err(Rejected::OffGrid(cell));

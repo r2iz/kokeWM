@@ -32,6 +32,8 @@
     <None Include="../samples/ui-cursor/*.cs" LinkBase="samples/ui-cursor" CopyToOutputDirectory="PreserveNewest" />
     <!-- The text shadow sample (m8-plan 3.1), compiled as the launcher does. -->
     <None Include="../samples/ui-text-shadow/*.cs" LinkBase="samples/ui-text-shadow" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The on-screen display sample (ADR-047), compiled as the launcher does. -->
+    <None Include="../samples/ui-osd/*.cs" LinkBase="samples/ui-osd" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <!-- The skel an installed kokeWM copies from (m3-plan K2): its policy and skel.toml. -->
@@ -64,6 +66,8 @@
   <ItemGroup>
     <!-- The version 7 frames (what clients say of their toplevels, the bell) are shared with koke-policy's tests. -->
     <None Include="../../proto/kokewm/policy/v1/testdata/tier7/*.frames" LinkBase="tier7" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The version 8 frames (the user's messages, the overlays) are shared with koke-policy's tests. -->
+    <None Include="../../proto/kokewm/policy/v1/testdata/tier8/*.frames" LinkBase="tier8" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <!-- koke-ir's shared data (the E0/E1 join): KIR1's op table, its typed semantics' cases, the grid

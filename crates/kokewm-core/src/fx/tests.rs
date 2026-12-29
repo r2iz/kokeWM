@@ -331,6 +331,94 @@ fn each_output_sees_a_change_from_its_first_target_at_or_after_its_time() {
 }
 }
 
+/// Window 1 is shown, or hidden, by `choice` at `at`.
+fn change(fx: &mut Driven, shows: bool, choice: &TransitionChoice, at: MonoTime) {
+    match shows {
+        true => fx.show(window(1), choice, at),
+        false => fx.hide(window(1), choice, at),
+    }
+}
+
+on_both_paths! {
+/// A window that rests changes again (a restore soon after a minimize, a minimize soon after an
+/// opening) as the right output's latest frame lies past the left's next one: that one, before
+/// the change, draws the window as it was and asks for the frame that sees it change. The change
+/// starts when it would without it.
+#[test]
+fn a_frame_before_a_change_asks_for_the_one_that_sees_it() {
+    let now = at_ms(10_000);
+    let cases = [true, false].map(|shows| {
+        [fade(300), TransitionChoice::AtOnce].map(|again| (shows, again))
+    });
+    for (shows, again) in cases.into_iter().flatten() {
+        let what = format!("shows {shows}, {again:?}");
+        let changed_again_at = |ms| {
+            let mut fx = quiet_desktop();
+            change(&mut fx, !shows, &fade(100), now);
+            frame(&mut fx, LEFT, window(1), after(now, 112));
+            frame(&mut fx, RIGHT, window(1), after(now, 133));
+            let rests = !fx.needs_frame(LEFT) && !fx.needs_frame(RIGHT);
+            assert!(rests, "{what}");
+            change(&mut fx, shows, &again, after(now, ms));
+            fx
+        };
+        let mut fx = changed_again_at(120);
+
+        let before = frame(&mut fx, LEFT, window(1), after(now, 128));
+        assert_close(before.alpha, if shows { 0.0 } else { 1.0 });
+        assert!(fx.needs_frame(LEFT), "{what}");
+
+        let mut told_then = changed_again_at(133);
+        for ms in [144, 250, 432, 433] {
+            let target = after(now, ms);
+            let got = frame(&mut fx, LEFT, window(1), target);
+            let want = frame(&mut told_then, LEFT, window(1), target);
+            assert_eq!(got, want, "+{ms} ms: {what}");
+            let moves = ms < 433 && !matches!(again, TransitionChoice::AtOnce);
+            assert_eq!(fx.needs_frame(LEFT), moves, "+{ms} ms: {what}");
+            let vanishes = fx.vanishing(window(1), target);
+            assert_eq!(vanishes, moves && !shows, "+{ms} ms: {what}");
+        }
+    }
+}
+}
+
+on_both_paths! {
+/// The first change of a window (it opens) told the same way: a frame before it draws the window
+/// as it starts, and asks for the next.
+#[test]
+fn a_frame_before_a_first_change_sees_its_start() {
+    let now = at_ms(10_000);
+    let mut fx = quiet_desktop();
+    fx.begin_frame(RIGHT, after(now, 33));
+    fx.begin_frame(RIGHT, after(now, 133));
+    fx.show(window(1), &fade(300), after(now, 120));
+
+    for (ms, alpha) in [(128, 0.0), (133, 0.0), (163, 0.1), (433, 1.0)] {
+        let look = frame(&mut fx, LEFT, window(1), after(now, ms));
+        assert_close(look.alpha, alpha);
+        assert_eq!(fx.needs_frame(LEFT), ms < 433, "+{ms} ms");
+    }
+}
+}
+
+on_both_paths! {
+/// An output that shows nothing of a window waits for no more of its change than the start.
+#[test]
+fn an_output_without_the_window_needs_no_frame_once_its_change_started() {
+    let now = at_ms(10_000);
+    let mut fx = quiet_desktop();
+    fx.show(window(1), &fade(100), now);
+    frame(&mut fx, RIGHT, window(1), after(now, 133));
+    fx.hide(window(1), &fade(300), after(now, 120));
+
+    for (ms, needs) in [(128, true), (133, false), (144, false)] {
+        fx.begin_frame(LEFT, after(now, ms));
+        assert_eq!(fx.needs_frame(LEFT), needs, "+{ms} ms");
+    }
+}
+}
+
 on_both_paths! {
 #[test]
 fn a_window_changed_again_and_again_keeps_only_the_steps_a_frame_can_see() {
@@ -1371,6 +1459,79 @@ fn a_horizontal_drag_still_turns_about_the_screen_axis_after_a_vertical_flip() {
     let front = projected_right(flat.rotated(0.7, 0.0));
     let back = projected_right(flat.rotated(0.0, std::f64::consts::PI).rotated(0.7, 0.0));
     assert!((front.x() - back.x()).abs() < 1e-9);
+}
+
+on_both_paths! {
+/// A window squeezed into a target on another output shows there on its way: the outputs pick
+/// it by where its mesh is, not by its place alone.
+#[test]
+fn a_window_squeezed_onto_another_output_is_drawn_there() {
+    let mut fx = quiet_desktop();
+    let id = window(1);
+    let start = at_ms(10_000);
+    let into = Rect::from_edges(2500.0, 900.0, 2540.0, 910.0).expect("a rectangle");
+    let choice = TransitionChoice::Animate(TransitionSpec {
+        params: Some(EffectParams::Squeezimize { target: Some(into) }),
+        ..spec(EffectKind::Squeezimize, 500, Curve::wf_sigmoid())
+    });
+    fx.hide(id, &choice, start);
+    let t = after(start, 250);
+    let visual = frame(&mut fx, LEFT, id, t);
+    let squeezed = visual.squeeze.expect("squeezing");
+    assert_eq!(squeezed.into, into);
+    let there = Rect::from_edges(1920.0, 0.0, 3840.0, 1080.0).expect("a rectangle");
+    let bounds = fx.drawn_bounds(id, rest(), &[rest()], t);
+    assert!(bounds.iter().any(|b| b.intersects(&there)), "{bounds:?}");
+}
+}
+
+on_both_paths! {
+/// kokeWM's own effects draw a window off its rest by a squeeze alone, which is told ahead
+/// ([`Fx::leaves_its_rest`]): squeezimize's, or one that the effect after it goes on with. The
+/// others draw it within its rest, unbent and unturned.
+#[test]
+fn only_a_squeeze_takes_a_window_off_its_rest() {
+    let of = |effect| TransitionChoice::Animate(spec(effect, 400, Curve::wf_linear()));
+    let id = window(1);
+    let start = at_ms(10_000);
+    let stays = |fx: &mut Driven, from: MonoTime| {
+        for ms in (0..=400).step_by(40) {
+            let t = after(from, ms);
+            let look = frame(fx, LEFT, id, t);
+            assert!(!fx.leaves_its_rest(id, t), "+{ms}");
+            assert!(look.squeeze.is_none() && look.mesh.is_none(), "+{ms}: {look:?}");
+            assert_eq!(look.rotation, 0.0, "+{ms}: {look:?}");
+            let (r, d) = (rest(), look.drawn);
+            let across = r.left() <= d.left() + 1e-9 && d.right() <= r.right() + 1e-9;
+            let down = r.top() <= d.top() + 1e-9 && d.bottom() <= r.bottom() + 1e-9;
+            assert!(across && down, "+{ms}: {look:?}");
+        }
+    };
+    for choice in [
+        fade(400),
+        zoom(400),
+        of(EffectKind::Zap),
+        of(EffectKind::Slide),
+        of(EffectKind::Crossfade),
+        // Squeezed into nothing, it fades.
+        of(EffectKind::Squeezimize),
+    ] {
+        let mut fx = quiet_desktop();
+        fx.show(id, &choice, start);
+        stays(&mut fx, start);
+        let hidden = after(start, 1000);
+        fx.hide(id, &choice, hidden);
+        stays(&mut fx, hidden);
+    }
+
+    let mut fx = quiet_desktop();
+    fx.hide(id, &squeezimize(400), start);
+    assert!(fx.leaves_its_rest(id, after(start, 200)));
+    fx.show(id, &fade(400), after(start, 200));
+    let look = frame(&mut fx, LEFT, id, after(start, 300));
+    assert!(look.squeeze.is_some(), "{look:?}");
+    assert!(fx.leaves_its_rest(id, after(start, 300)), "it goes on squeezed");
+}
 }
 
 on_both_paths! {

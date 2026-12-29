@@ -18,8 +18,8 @@ use koke_render::EncodeDamage;
 use koke_render::reference::{Image8, RefTexture, Tolerance};
 use koke_time::{Clock as _, MonoTime};
 use smithay::backend::allocator::Fourcc as DrmFourcc;
-use smithay::backend::renderer::Color32F;
 use smithay::backend::renderer::damage::OutputDamageTracker;
+use smithay::backend::renderer::{Color32F, ImportMem as _};
 use smithay::utils::Transform;
 
 use crate::app::clock::MonotonicClock;
@@ -32,8 +32,8 @@ use crate::input::InputEvent;
 use crate::testkit::client::{ShmContents, TestClient};
 use crate::testkit::gpu_fixture::GpuFixture;
 use crate::testkit::input_codes::{BTN_LEFT, KEY_ESC, KEY_LEFTALT, KEY_LEFTCTRL};
-use crate::testkit::recording::{RecordingFramebuffer, RecordingRenderer};
-use crate::vk_smithay::frame_ops::{TextureFilters, replay};
+use crate::testkit::recording::{RecordingFramebuffer, RecordingRenderer, RecordingTexture};
+use crate::vk_smithay::frame::aero::reference_of;
 use crate::vk_smithay::testing;
 use crate::wm::WindowId;
 use crate::wm::ops::WmOp;
@@ -48,11 +48,26 @@ fn after(t: MonoTime, ms: u64) -> MonoTime {
 /// The CPU reference of the output's frame of `target` (today's L3's: the scene's elements
 /// recorded and replayed by the reference rasterizer).
 fn reference(gpu: &mut GpuFixture, target: MonoTime) -> Image8 {
+    reference_under(gpu, target, None)
+}
+
+/// As [`reference`], the scene's sky, if it has one, of `sky`'s pixels.
+pub(in crate::app::overview) fn reference_under(
+    gpu: &mut GpuFixture,
+    target: MonoTime,
+    sky: Option<&Image8>,
+) -> Image8 {
     let frame = gpu.frame();
     let id = gpu.fixture().output_id();
     let mut scene = gpu.fixture().state_mut().scene_at(id, target);
     crate::app::ui::paint::testing::attach_recorded(gpu.fixture().state_mut(), id, &mut scene);
     let mut recording = RecordingRenderer::new();
+    let recorded_sky = recording
+        .import_memory(&[0; 4], DrmFourcc::Abgr8888, (1, 1).into(), false)
+        .expect("a texture");
+    if let Some(sky) = &mut scene.sky {
+        sky.texture = std::rc::Rc::new(recorded_sky.clone());
+    }
     let placed = output_elements(&mut recording, &scene, &frame, &mut OverlayCache::new())
         .expect("the elements");
     assert!(placed.unplaced.is_empty(), "{:?}", placed.unplaced);
@@ -67,19 +82,18 @@ fn reference(gpu: &mut GpuFixture, target: MonoTime) -> Image8 {
         .render_output(&mut recording, &mut framebuffer, 0, &placed.elements, CLEAR)
         .expect("the recording renderer does not fail");
     let recorded = recording.frames().last().expect("a recorded frame");
-    let (w, h) = (size.w() as u32, size.h() as u32);
-    let mut reference = testing::ref_frame(w, h, DrmFourcc::Xrgb8888);
-    for op in replay(recorded, TextureFilters::default(), |_| RefTexture {
-        image: testing::image(512, 512, DrmFourcc::Argb8888, |_, _| [255; 4]),
-    }) {
-        reference.record(op);
-    }
-    reference.finish(&EncodeDamage::Full, None)
+    let texture = |texture: &RecordingTexture| RefTexture {
+        image: match sky {
+            Some(sky) if *texture == recorded_sky => sky.clone(),
+            _ => testing::image(512, 512, DrmFourcc::Argb8888, |_, _| [255; 4]),
+        },
+    };
+    reference_of(recorded, texture).finish(&EncodeDamage::Full, None)
 }
 
 /// Maps a white `width`x`height` window of `client` (decorated by kokeWM if `decorated`) with
 /// its frame at `at`; its id.
-fn white_at(
+pub(in crate::app::overview) fn white_at(
     gpu: &mut GpuFixture,
     client: &mut TestClient,
     (width, height): (i32, i32),
@@ -124,7 +138,7 @@ fn white_at(
 
 /// Groups 1–4 on the grid's first row, `windows` in them, the output showing group 1; the
 /// heavy effects' trials bypassed (today's cube L3's `cube_groups`).
-fn cube_groups(gpu: &mut GpuFixture, windows: &[(WindowId, u32)]) {
+pub(in crate::app::overview) fn cube_groups(gpu: &mut GpuFixture, windows: &[(WindowId, u32)]) {
     let output = PolicyOutputId(gpu.fixture().output_id().0);
     let mut commands = vec![Command::DeclareGroups(
         (1..=4)
@@ -154,7 +168,10 @@ fn cube_groups(gpu: &mut GpuFixture, windows: &[(WindowId, u32)]) {
 
 /// The default package's modes declared at the fourth stage, as its host declares them; the
 /// id of the one whose entry `is` picks.
-fn declare_defaults(gpu: &mut GpuFixture, is: impl Fn(&OverviewEntry) -> bool) -> u32 {
+pub(in crate::app::overview) fn declare_defaults(
+    gpu: &mut GpuFixture,
+    is: impl Fn(&OverviewEntry) -> bool,
+) -> u32 {
     let modes = default_modes();
     let id = (modes.iter())
         .find(|m| {
@@ -177,16 +194,16 @@ fn declare_defaults(gpu: &mut GpuFixture, is: impl Fn(&OverviewEntry) -> bool) -
 }
 
 /// The default package's modes forgotten (today's modes are the keys' again).
-fn forget_defaults(gpu: &mut GpuFixture) {
+pub(in crate::app::overview) fn forget_defaults(gpu: &mut GpuFixture) {
     gpu.fixture()
         .state_mut()
         .apply_commands(vec![Command::ResetDeclarations], 4);
 }
 
 /// Alt, Ctrl and the left button at the output's logical point `at`, then a drag of `dx`
-/// logical px across (the button stays down); the pointer then leaves (no cursor in the
-/// frames: the reference draws none).
-fn turn_cube(gpu: &mut GpuFixture, at: (f64, f64), dx: f64) {
+/// logical px across (the button stays down); the cursor is hidden then, as a finger's is (the
+/// reference draws none, and a pointer that left would close the cube).
+pub(in crate::app::overview) fn turn_cube(gpu: &mut GpuFixture, at: (f64, f64), dx: f64) {
     let fixture = gpu.fixture();
     let output = fixture.output_id();
     let mut time_us = 2_000_000_000;
@@ -203,11 +220,11 @@ fn turn_cube(gpu: &mut GpuFixture, at: (f64, f64), dx: f64) {
     fixture.key(KEY_LEFTCTRL, true);
     fixture.button(BTN_LEFT, true);
     move_to(fixture, at.0 + dx, at.1);
-    fixture.inject(InputEvent::PointerLeft);
+    fixture.state_mut().touch_cursor(true);
 }
 
 /// The mode ends at once and the input goes back up (no mode owns it then).
-fn end_and_let_go(gpu: &mut GpuFixture) {
+pub(in crate::app::overview) fn end_and_let_go(gpu: &mut GpuFixture) {
     gpu.fixture().state_mut().end_overview(End::VtLeft);
     gpu.fixture().button(BTN_LEFT, false);
     gpu.fixture()

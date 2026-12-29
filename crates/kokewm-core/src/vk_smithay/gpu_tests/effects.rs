@@ -1121,3 +1121,42 @@ fn a_backdrop_repairs_only_what_it_draws() {
     drop((output, vk, second, target));
     env.finish();
 }
+
+/// What a frame reads where it has drawn nothing is what the scene's memory held, or black in
+/// a frame told to clear the scene first.
+#[test]
+fn a_scene_cleared_first_shows_nothing_of_what_it_held() {
+    let env = GpuTestEnv::new("a_scene_cleared_first_shows_nothing_of_what_it_held");
+    let second = env.second_device();
+    let mut vk = renderer(&env);
+    let mut output = scene_of(&mut vk, 16, 16);
+    let target_bo = buffer(&env, 16, 16, DrmFourcc::Xrgb8888);
+    let mut target = linear_dmabuf(&target_bo, 16, 16, DrmFourcc::Xrgb8888);
+    let (whole, bottom) = (phys(0, 0, 16, 16), phys(0, 8, 16, 8));
+    for (clears, held) in [(false, BACKGROUND), (true, [0.0; 3])] {
+        if clears {
+            output.clear_first();
+        }
+        {
+            let mut view = vk.view(&mut output);
+            let mut fb = view.bind(&mut target).expect("bind the target");
+            if !clears {
+                let mut frame = frame16(&mut view, &mut fb);
+                frame.clear(opaque(BACKGROUND), &[whole]).expect("clear");
+                frame.finish().expect("a frame").wait().expect("done");
+            }
+            let mut frame = frame16(&mut view, &mut fb);
+            let under = capture(&mut frame, bottom);
+            frame.clear(opaque(SQUARE), &[whole]).expect("clear");
+            draw(&mut frame, &under, bottom);
+            frame.finish().expect("a frame").wait().expect("done");
+        }
+        assert_eq!(
+            shown16(&second, &target),
+            rect16(bottom, invert(held), SQUARE),
+            "cleared: {clears}"
+        );
+    }
+    drop((output, vk, second, target));
+    env.finish();
+}

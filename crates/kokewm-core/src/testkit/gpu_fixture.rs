@@ -260,7 +260,7 @@ impl GpuFixture {
         look: impl FnOnce(&mut crate::elements::scene::SceneSnapshot),
     ) -> crate::elements::scene::SceneSnapshot {
         let id = self.fixture.output_id();
-        let mut snapshot = self.fixture.state_mut().scene_at(id, target);
+        let mut snapshot = (self.fixture.state_mut()).scene_without_captures(id, target);
         look(&mut snapshot);
         self.prepared(snapshot, Some(target))
     }
@@ -269,7 +269,7 @@ impl GpuFixture {
     /// ([`Self::prepared`]).
     fn scene_at(&mut self, target: koke_time::MonoTime) -> crate::elements::scene::SceneSnapshot {
         let id = self.fixture.output_id();
-        let snapshot = self.fixture.state_mut().scene_at(id, target);
+        let snapshot = (self.fixture.state_mut()).scene_without_captures(id, target);
         self.prepared(snapshot, Some(target))
     }
 
@@ -278,7 +278,8 @@ impl GpuFixture {
     /// windows given their
     /// bent layers (with their UI decorations) or raw layers, and an overview mode's
     /// thumbnails resolved
-    /// (`app::runtime::prepare_overview`).
+    /// (`app::runtime::prepare_overview`), and, for the frame of a `target`, its captures
+    /// (`State::ride_captures`).
     fn prepared(
         &mut self,
         mut snapshot: crate::elements::scene::SceneSnapshot,
@@ -315,7 +316,11 @@ impl GpuFixture {
         );
         if let Some(target) = target {
             (self.fixture.state_mut()).declared_pictures_gate(id, &mut snapshot, target);
+            self.fixture.state_mut().ride_captures(id, &mut snapshot);
         }
+        self.fixture
+            .state_mut()
+            .draw_ghost_masks(&mut self.vk.borrow_mut(), &mut snapshot);
         snapshot
     }
 
@@ -480,6 +485,29 @@ impl GpuFixture {
         self.output
             .invalidate_render_state(InvalidateReason::RenderError);
         self.present_scene(snapshot)
+    }
+
+    /// Asserts that an output with a correction (ADR-048) shows `snapshot` as its LUT makes it of
+    /// what one without shows, everywhere and once. The output has none after it.
+    ///
+    /// # Panics
+    /// If it does not, or presenting fails.
+    #[cfg(all(test, feature = "gpu-tests"))]
+    pub(crate) fn assert_corrected_once(
+        &mut self,
+        snapshot: &crate::elements::scene::SceneSnapshot,
+        what: &str,
+    ) {
+        let lut = crate::testkit::through_lut::strong();
+        let [plain, shown] = [None, Some(lut.clone())].map(|lut| {
+            self.output.scene_mut().correct(lut);
+            assert!(self.present_scene_in_full(snapshot), "{what}: a frame");
+            self.read_output()
+        });
+        self.output.scene_mut().correct(None);
+        self.output
+            .invalidate_render_state(InvalidateReason::ColorChanged);
+        crate::testkit::through_lut::assert_through(&lut, &plain, &shown, 2, what);
     }
 
     /// The renderer, shared with the compositor (borrow it only between the fixture's calls).

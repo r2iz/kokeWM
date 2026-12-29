@@ -323,18 +323,13 @@ struct SurfaceDigest {
 impl OutputDigest {
     /// What output `o` would draw at `at`.
     pub(super) fn of(state: &State, o: OutputId, at: MonoTime) -> Self {
-        let area = state
-            .outputs
-            .get(o)
-            .map(|entry| entry.frame.logical_rect().to_f64());
         let locked = state.session_locked();
-        let windows = match area {
-            Some(area) if !locked => state
-                .windows_drawn_on(&area, at)
-                .into_iter()
+        let windows = if locked {
+            Vec::new()
+        } else {
+            (state.windows_drawn_on(o, at).into_iter())
                 .filter_map(|(id, _, shown)| WindowDigest::of(state, id, shown))
-                .collect(),
-            _ => Vec::new(),
+                .collect()
         };
         let layers = state
             .live_layers_on(o)

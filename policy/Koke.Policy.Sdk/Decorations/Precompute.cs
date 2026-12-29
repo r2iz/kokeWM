@@ -33,6 +33,20 @@ sealed record Compiled
     /// The compositor-only atoms fixed false for this declaration, and why. Its runs, a window's too, read them false.
     /// </summary>
     public IReadOnlyList<(UiAtom Atom, string Why)> Fixed { get; init; } = [];
+
+    /// <summary>Whether it switches on <paramref name="atom"/>, rebuilds on it or fixes it.</summary>
+    public bool Knows(UiAtom atom) =>
+        Space.Contains(atom) || Rebuild.Atoms.Contains(atom) || RebuiltMatchers.Contains(atom) || Fixed.Any(f => f.Atom == atom);
+
+    /// <summary>
+    /// The same that rebuilds on the title and the app id too, for the windows' trees (it reads
+    /// them nowhere itself: a tree that does is declared with them): itself when it does already.
+    /// </summary>
+    public Compiled RebuiltOn(bool title, bool appId)
+    {
+        var rebuild = Rebuild with { Title = Rebuild.Title || title, AppId = Rebuild.AppId || appId };
+        return rebuild == Rebuild ? this : this with { Rebuild = rebuild, Decoration = Decoration with { RebuildOn = rebuild } };
+    }
 }
 
 /// <summary>
@@ -91,32 +105,49 @@ sealed class Precompute
 
     /// <summary>
     /// The slot's declaration: its inputs that are not in the space, as a new window's (false,
-    /// empty texts). <paramref name="learned"/> are atoms the windows' rebuilds read first, which
-    /// it switches on (or rebuilds) too. It is done by <paramref name="deadline"/> and within the
+    /// empty texts). <paramref name="learned"/> is what the windows' rebuilds read first, which it
+    /// switches on or rebuilds too. It is done by <paramref name="deadline"/> and within the
     /// limits' time from now. <paramref name="stage5"/> enables the session's stage 5 features.
     /// </summary>
     /// <exception cref="DecorationException">The decoration cannot be declared.</exception>
-    public static Compiled Slot(DecorationComponent decoration, PrecomputeLimits limits, Deadline deadline, bool stage5, IReadOnlyCollection<UiAtom>? learned = null) =>
-        new Precompute(decoration, limits, deadline, "", "", learned ?? [], window: false, stage5).Declare();
+    public static Compiled Slot(DecorationComponent decoration, PrecomputeLimits limits, Deadline deadline, bool stage5, Learned? learned = null) =>
+        new Precompute(decoration, limits, deadline, "", "", learned?.Atoms ?? [], window: false, stage5)
+        {
+            _readTitle = learned?.Title ?? false,
+            _readAppId = learned?.AppId ?? false,
+        }.Declare();
 
     /// <summary>
     /// The tree of a window whose rebuild inputs are <paramref name="atoms"/> (in the order of
     /// <paramref name="slot"/>'s) and whose title and app id are these, in the slot's space (null
-    /// when it cannot be built there: a limit passed), and the atoms its runs read that the slot
-    /// neither switches on nor rebuilds (false in the tree: the slot is to learn them). It is done
-    /// by <paramref name="deadline"/> and within the limits' time from now. The slot's fixed atoms
-    /// are false in it, and none of the unknown.
+    /// when it cannot be built there: a limit passed), and what its runs read that the slot neither
+    /// switches on nor rebuilds, for the slot to learn. The tree has none of that: kokeWM does not
+    /// ask for it again when that changes. A Build that throws after it read such a text may do so of
+    /// the empty one it was given: it has no tree. It is done by <paramref name="deadline"/> and
+    /// within the limits' time from now. The slot's fixed atoms are false in it, and not to learn.
     /// </summary>
-    public static (Compiled? Tree, IReadOnlyList<UiAtom> Unknown) Window(DecorationComponent decoration, PrecomputeLimits limits, Deadline deadline, Compiled slot, IReadOnlyList<bool> atoms, string title, string appId, bool stage5)
+    public static (Compiled? Tree, Unheld Unheld) Window(DecorationComponent decoration, PrecomputeLimits limits, Deadline deadline, Compiled slot, IReadOnlyList<bool> atoms, string title, string appId, bool stage5)
     {
-        var precompute = new Precompute(decoration, limits, deadline, Matching.Cut(title), appId, [], window: true, stage5);
+        var held = slot.Rebuild;
+        var precompute = new Precompute(decoration, limits, deadline, held.Title ? Matching.Cut(title) : "", held.AppId ? appId : "", [], window: true, stage5);
         for (int i = 0; i < slot.Rebuild.Atoms.Count; i++)
             precompute.Rebuild(slot.Rebuild.Atoms[i], i < atoms.Count && atoms[i]);
         foreach (var matcher in slot.RebuiltMatchers) precompute.Rebuild(matcher, false);
         foreach (var (atom, _) in slot.Fixed) precompute.Rebuild(atom, false);
-        if (precompute.Attempt([.. slot.Space], grow: false, purity: false) is not Outcome.Done done) return (null, precompute._unknown);
+        Unheld Read() => new(precompute._unknown, precompute._readTitle && !held.Title, precompute._readAppId && !held.AppId);
+        Outcome? outcome = null;
+        try
+        {
+            outcome = precompute.Attempt([.. slot.Space], grow: false, purity: false);
+        }
+        catch
+        {
+            if (Read() is { Title: false, AppId: false }) throw;
+        }
+        var unheld = Read();
+        if (outcome is not Outcome.Done done) return (null, unheld);
         var window = precompute.Compile(done, slot.Space, slot.Decoration.Insets, slot.Decoration.InsetsCases);
-        return (window with { Decoration = slot.Decoration with { Root = done.Root }, Rebuild = slot.Rebuild, RebuiltMatchers = slot.RebuiltMatchers, Fixed = slot.Fixed }, precompute._unknown);
+        return (window with { Decoration = slot.Decoration with { Root = done.Root }, Rebuild = slot.Rebuild, RebuiltMatchers = slot.RebuiltMatchers, Fixed = slot.Fixed }, unheld);
     }
 
     abstract record Outcome
@@ -265,7 +296,15 @@ sealed class Precompute
     BuiltNode RunBuild(Evaluation evaluation)
     {
         _firstCall = false;
-        return evaluation.Run(() => Resolver.Root(_decoration, new DecorationState(evaluation), evaluation));
+        try
+        {
+            return evaluation.Run(() => Resolver.Root(_decoration, new DecorationState(evaluation), evaluation));
+        }
+        finally
+        {
+            _readTitle |= evaluation.ReadTitle;
+            _readAppId |= evaluation.ReadAppId;
+        }
     }
 
     Outcome Attempt(List<UiAtom> start, bool grow, bool purity)
@@ -300,8 +339,6 @@ sealed class Precompute
             }
             int count = ClientAreas(tree);
             if (count != 1) throw new DecorationException($"{Name}'s tree has {count} ClientAreas; it has exactly one in every state");
-            _readTitle |= evaluation.ReadTitle;
-            _readAppId |= evaluation.ReadAppId;
             foreach (var atom in evaluation.Reads.Where(a => !_rebuiltValues.ContainsKey(a) && !space.Contains(a)))
             {
                 if (grow) space.Add(atom);

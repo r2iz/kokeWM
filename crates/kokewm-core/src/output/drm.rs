@@ -372,6 +372,16 @@ pub(crate) struct QueuedFrame {
     pub(crate) async_reason: &'static str,
 }
 
+/// Why a flip shows the frame on screen again.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ShownAgain {
+    /// To refresh a VRR display before its longest interval ends
+    /// ([`DrmPresenter::repeat_current`]).
+    Repeat,
+    /// For a new gamma ramp ([`DrmPresenter::flip_ramp`]).
+    Ramp,
+}
+
 /// Async requests and KMS acceptances among successful non-repeat queues.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AsyncFlipTotals {
@@ -388,7 +398,9 @@ pub(crate) struct DrmPresenter<C = KmsScanout> {
     ids: FrameIds,
     /// The queued frame whose flip has not happened yet.
     pending: Option<QueuedFrame>,
-    repeat_pending: bool,
+    /// Why the pending flip shows the frame on screen again, if it does: it carries no frame
+    /// of the chain's.
+    again: Option<ShownAgain>,
     last: Option<QueuedFrame>,
     async_totals: AsyncFlipTotals,
     /// A frame composited by the GPU is owed ([`OutputPresenter::composite_next`]) until
@@ -398,6 +410,9 @@ pub(crate) struct DrmPresenter<C = KmsScanout> {
     vrr_wanted: bool,
     /// The VRR_ENABLED of the frame flipped last.
     applied_vrr: Option<bool>,
+    /// Whether a frame flipped since the CRTC was turned off, or another DRM master may have
+    /// had it.
+    lit: bool,
     /// The queues refused in a row while they carried a VRR value a try prepared.
     vrr_carry_refusals: u32,
     /// Authorization or reason for declining async on the next `present` call only.
@@ -416,12 +431,13 @@ impl<C: ScanoutChain> DrmPresenter<C> {
             fencing: Fencing::Unknown,
             ids: FrameIds::default(),
             pending: None,
-            repeat_pending: false,
+            again: None,
             last: None,
             async_totals: AsyncFlipTotals::default(),
             composite_due: false,
             vrr_wanted: false,
             applied_vrr: None,
+            lit: false,
             vrr_carry_refusals: 0,
             async_next: None,
             last_primary_path: None,
@@ -456,8 +472,10 @@ impl<C: ScanoutChain> DrmPresenter<C> {
         self.last_cursor_outcome = None;
     }
 
-    pub(crate) fn repeat_pending(&self) -> bool {
-        self.repeat_pending
+    /// Whether the pending flip shows the frame on screen again, and why; `None` for a
+    /// frame's flip, and without a pending flip.
+    pub(crate) fn shows_again(&self) -> Option<ShownAgain> {
+        self.again
     }
 
     /// Repeat the displayed frame without drawing, advancing buffer ages or replacing
@@ -472,6 +490,29 @@ impl<C: ScanoutChain> DrmPresenter<C> {
         {
             return Ok(false);
         }
+        self.wait_again(ShownAgain::Repeat, true);
+        Ok(true)
+    }
+
+    /// Flips the CRTC for its gamma ramp: `write` commits it alone, asking for the page-flip
+    /// event of a commit that touches no plane. The frame on screen stays, with its buffers and
+    /// its VRR; the flip is pending until its vblank, as a repeat's. `None` without calling
+    /// `write` while a flip is pending, or before a frame was shown since the CRTC was off (KMS
+    /// gives no event of one that is).
+    pub(crate) fn flip_ramp<E>(
+        &mut self,
+        write: impl FnOnce() -> Result<(), E>,
+    ) -> Option<Result<(), E>> {
+        if self.pending.is_some() || !self.lit {
+            return None;
+        }
+        let vrr = self.applied_vrr?;
+        Some(write().map(|()| self.wait_again(ShownAgain::Ramp, vrr)))
+    }
+
+    /// The flip of a commit that shows the frame on screen again is pending; the CRTC keeps
+    /// VRR `vrr`.
+    fn wait_again(&mut self, why: ShownAgain, vrr: bool) {
         self.pending = Some(QueuedFrame {
             frame: PresentedFrame {
                 id: self.ids.next(),
@@ -479,26 +520,27 @@ impl<C: ScanoutChain> DrmPresenter<C> {
             },
             in_fence: InFence::Signaled,
             modeset: false,
-            vrr: true,
+            vrr,
             armed_async: false,
             requested_async: false,
             async_flip: false,
-            async_reason: "repeat",
+            async_reason: match why {
+                ShownAgain::Repeat => "repeat",
+                ShownAgain::Ramp => "ramp",
+            },
         });
-        self.repeat_pending = true;
-        Ok(true)
+        self.again = Some(why);
     }
 
     /// `DrmEvent::VBlank` of the presenter's CRTC: the flipped frame, once; `None` for a
     /// stale vblank.
     pub(crate) fn flipped(&mut self) -> Result<Option<QueuedFrame>, PresentError> {
-        let flipped = if std::mem::take(&mut self.repeat_pending)
-            || self.chain.flipped().map_err(present_error)?
-        {
-            self.pending.take()
-        } else {
-            None
-        };
+        let flipped =
+            if self.again.take().is_some() || self.chain.flipped().map_err(present_error)? {
+                self.pending.take()
+            } else {
+                None
+            };
         match flipped {
             Some(queued) => {
                 tracing::trace!(frame = queued.frame.id.0, "flipped");
@@ -506,6 +548,7 @@ impl<C: ScanoutChain> DrmPresenter<C> {
                     tracing::info!(frame = queued.frame.id.0, vrr = queued.vrr, "VRR applied");
                 }
                 self.applied_vrr = Some(queued.vrr);
+                self.lit = true;
             }
             None => tracing::debug!("stale vblank"),
         }
@@ -518,6 +561,7 @@ impl<C: ScanoutChain> DrmPresenter<C> {
     pub(crate) fn resume(&mut self) -> Result<(), PresentError> {
         self.clear_async_baseline();
         self.chain.resume().map_err(present_error)?;
+        self.lit = false;
         if let Some(queued) = self.pending {
             tracing::warn!(
                 frame = queued.frame.id.0,
@@ -535,7 +579,9 @@ impl<C: ScanoutChain> DrmPresenter<C> {
             return Err(ScanoutError::FlipPending);
         }
         self.clear_async_baseline();
-        self.chain.turn_off()
+        self.chain.turn_off()?;
+        self.lit = false;
+        Ok(())
     }
 
     /// Gives the pending flip up ([`ScanoutChain::abandon_flip`]): its frame, which the
@@ -545,7 +591,7 @@ impl<C: ScanoutChain> DrmPresenter<C> {
         let Some(queued) = self.pending else {
             return Ok(None);
         };
-        if !std::mem::take(&mut self.repeat_pending) {
+        if self.again.take().is_none() {
             self.chain.abandon_flip().map_err(present_error)?;
         }
         self.pending = None;

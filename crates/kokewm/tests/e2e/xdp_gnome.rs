@@ -352,6 +352,44 @@ fn fixture_xdp_gnome_contract() {
     }
 }
 
+/// ADR-051: what xdp-gnome asks of the compositor for an application's virtual monitor
+/// (source type 4), with its dialog and then with the restore token.
+#[test]
+#[ignore = "X5 record (ADR-051), not a gate"]
+fn fixture_xdp_gnome_virtual() {
+    let artifacts = Artifacts::new("fixture_xdp_gnome_virtual");
+    let mut session = PortalSession::start(&portal_services(), &artifacts);
+
+    let status = session.run_scenario("virtual", &[], &artifacts);
+
+    assert!(
+        status.success(),
+        "the scenario failed ({status}); see {}",
+        artifacts.dir().display()
+    );
+}
+
+/// ADR-051's record: the source type 4 of a headless mutter in the sandbox.
+#[test]
+#[ignore = "X5 record (ADR-051), not a gate"]
+fn fixture_x5_real_mutter_virtual() {
+    let artifacts = Artifacts::new("fixture_x5_real_mutter_virtual");
+    let mut session = PortalSession::start(&portal_services(), &artifacts);
+    let _mutter = session.start_mutter(&artifacts);
+
+    let status = session.run_scenario(
+        "mutter-virtual",
+        &[("X5_MUTTER_DISPLAY", MUTTER_DISPLAY.into())],
+        &artifacts,
+    );
+
+    assert!(
+        status.success(),
+        "{status}; see {}",
+        artifacts.dir().display()
+    );
+}
+
 /// X5 only (m3-plan 3 の 14): xdp-gnome against the fake Mutter without ServiceChannel and
 /// org.gnome.Shell, then with org.gnome.Shell, across the names dropped and taken again.
 #[test]

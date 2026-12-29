@@ -19,6 +19,20 @@ public class PlacementTests
         Assert.Equal((12.0, 34.0), Where(Placement.At(12, 34), Desk(), Hints()));
     }
 
+    /// <summary>Neither the pointer nor the focus on a virtual output, whose picture others see, takes a new window there.</summary>
+    [Fact]
+    public void ANewWindowGoesOnNoVirtualOutputUnasked()
+    {
+        var world = DeskWith(1);
+        var shared = world.Outputs[0] with { Identity = new HeadIdentity { Make = "kokeWM", Model = "Virtual", Connector = "VIRTUAL-1" } };
+        world = world with { Outputs = [shared, world.Outputs[1]] };
+        Assert.Equal(1u, new NewWindow(world, Id(99), Hints()).Output?.Id.Value);
+
+        world = world with { Pointer = new Point(-5, -5) };
+        Assert.Equal(1u, new NewWindow(world, Id(99), Hints()).Output?.Id.Value);
+        Assert.Null(new NewWindow(world with { Outputs = [shared] }, Id(99), Hints()).Output);
+    }
+
     [Fact]
     public void ANewWindowGoesOnTheOutputUnderThePointerElseTheFocusedWindowsElseTheFirst()
     {

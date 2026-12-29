@@ -5,7 +5,7 @@
 //! a group hides.
 //!
 //! A window's group hides it when the group is declared for an output there (its monitor is
-//! connected, or it names none) and the window's output (the one it overlaps most) shows
+//! connected, or it names none) and the window's output ([`Groups::output_of`]) shows
 //! another group, or the window is on no output. A window of no group, of a group that is
 //! not declared, or of a group whose monitor is away (a stray group) is not hidden by it.
 //! `Windows` adds the rest of the rule: a window the user drags is never hidden by its
@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 
 use koke_geom::{GlobalLogical, Rect};
 
+use super::Desk;
 use crate::input::OutputId;
 use crate::output::configure::HeadIdentity;
 
@@ -51,6 +52,7 @@ impl GroupSpec {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct OutputSlot {
     pub(crate) id: OutputId,
+    pub(crate) desk: Desk,
     pub(crate) head: HeadIdentity,
     /// Where it is.
     pub(crate) rect: Rect<f64, GlobalLogical>,
@@ -113,10 +115,11 @@ impl Groups {
             .collect()
     }
 
-    /// The output a window at `rect` overlaps most, if it overlaps one (the last of the
-    /// outputs on a tie, as the policy's SDK takes it).
-    pub(crate) fn output_of(&self, rect: Rect<f64, GlobalLogical>) -> Option<OutputId> {
-        self.overlaps(rect)
+    /// The output a window of `desk` at `rect` is on: a virtual output's own window is on
+    /// that output, wherever it lies; one of the monitors' on the monitor it overlaps most, if
+    /// it overlaps one (the last of them on a tie, as the policy's SDK takes it).
+    pub(crate) fn output_of(&self, desk: Desk, rect: Rect<f64, GlobalLogical>) -> Option<OutputId> {
+        self.overlaps(desk, rect)
             .fold(
                 None,
                 |best: Option<(OutputId, f64)>, (id, area)| match best {
@@ -127,13 +130,17 @@ impl Groups {
             .map(|(id, _)| id)
     }
 
-    /// The output a window at `rect` overlaps more than any other, if one does: none when
-    /// two overlap it equally most (outputs that overlap each other, as while a monitor comes
-    /// back where another still is until the layout moves that one away).
-    pub(crate) fn sole_output_of(&self, rect: Rect<f64, GlobalLogical>) -> Option<OutputId> {
+    /// [`Self::output_of`], but none when two monitors overlap the window equally most
+    /// (outputs that overlap each other, as while a monitor comes back where another still is
+    /// until the layout moves that one away).
+    pub(crate) fn sole_output_of(
+        &self,
+        desk: Desk,
+        rect: Rect<f64, GlobalLogical>,
+    ) -> Option<OutputId> {
         let mut most: Option<(OutputId, f64)> = None;
         let mut tied = false;
-        for (id, area) in self.overlaps(rect) {
+        for (id, area) in self.overlaps(desk, rect) {
             match most {
                 Some((_, best)) if best > area => {}
                 Some((_, best)) if best == area => tied = true,
@@ -146,14 +153,20 @@ impl Groups {
         most.filter(|_| !tied).map(|(id, _)| id)
     }
 
-    /// How much of `rect` each output that overlaps it holds.
+    /// How much of a window of `desk` at `rect` each output of the desk holds, of those it is
+    /// on.
     fn overlaps(
         &self,
+        desk: Desk,
         rect: Rect<f64, GlobalLogical>,
     ) -> impl Iterator<Item = (OutputId, f64)> + '_ {
         self.outputs
             .iter()
+            .filter(move |o| o.desk == desk)
             .map(move |o| {
+                if let Desk::Virtual(_) = desk {
+                    return (o.id, f64::INFINITY);
+                }
                 let across = rect.right().min(o.rect.right()) - rect.left().max(o.rect.left());
                 let down = rect.bottom().min(o.rect.bottom()) - rect.top().max(o.rect.top());
                 (o.id, across.max(0.0) * down.max(0.0))
@@ -161,22 +174,22 @@ impl Groups {
             .filter(|&(_, area)| area > 0.0)
     }
 
-    /// Whether a window of `group` at `rect` is hidden by its group (see the module
-    /// documentation).
-    pub(crate) fn hides(&self, group: Option<GroupId>, rect: Rect<f64, GlobalLogical>) -> bool {
-        self.hides_given(group, rect, |output| self.shown_on(output))
+    /// Whether a window of `group` on `output` (none: on no output) is hidden by its group
+    /// (see the module documentation).
+    pub(crate) fn hides(&self, group: Option<GroupId>, output: Option<OutputId>) -> bool {
+        self.hides_given(group, output, |output| self.shown_on(output))
     }
 
-    /// Whether a window of `group` at `rect` would be hidden by its group were output
+    /// Whether a window of `group` on `output` would be hidden by its group were output
     /// `showing.0` to show group `showing.1` (an overview's tile of that group: m4-plan E9),
     /// the other outputs showing theirs.
     pub(crate) fn hides_while(
         &self,
         group: Option<GroupId>,
-        rect: Rect<f64, GlobalLogical>,
+        output: Option<OutputId>,
         showing: (OutputId, GroupId),
     ) -> bool {
-        self.hides_given(group, rect, |output| {
+        self.hides_given(group, output, |output| {
             if output == showing.0 {
                 Some(showing.1)
             } else {
@@ -226,7 +239,7 @@ impl Groups {
     fn hides_given(
         &self,
         group: Option<GroupId>,
-        rect: Rect<f64, GlobalLogical>,
+        output: Option<OutputId>,
         shown_on: impl Fn(OutputId) -> Option<GroupId>,
     ) -> bool {
         let Some(group) = group else {
@@ -238,7 +251,7 @@ impl Groups {
         if !self.outputs.iter().any(|o| spec.is_for(&o.head)) {
             return false;
         }
-        self.output_of(rect).and_then(shown_on) != Some(group)
+        output.and_then(shown_on) != Some(group)
     }
 
     /// The groups on the grid's row of the group output `output` shows that the output may
@@ -284,7 +297,7 @@ fn names(head: &HeadIdentity, output: &HeadIdentity) -> bool {
 mod tests {
     use koke_geom::{GlobalLogical, Point, Rect, Size};
 
-    use super::{GroupId, GroupSpec, Groups, OutputSlot};
+    use super::{Desk, GroupId, GroupSpec, Groups, OutputSlot};
     use crate::input::OutputId;
     use crate::output::configure::HeadIdentity;
 
@@ -304,6 +317,7 @@ mod tests {
     fn slot(n: u32, x: f64) -> OutputSlot {
         OutputSlot {
             id: OutputId(n),
+            desk: Desk::Monitors,
             head: head(&format!("DP-{n}")),
             rect: rect(x, 0.0, 1000.0, 800.0),
         }
@@ -337,23 +351,53 @@ mod tests {
     fn a_window_is_on_the_output_it_overlaps_most() {
         let groups = desk();
         assert_eq!(
-            groups.output_of(rect(10.0, 10.0, 100.0, 100.0)),
+            groups.output_of(Desk::Monitors, rect(10.0, 10.0, 100.0, 100.0)),
             Some(OutputId(1))
         );
         assert_eq!(
-            groups.output_of(rect(950.0, 10.0, 100.0, 100.0)),
+            groups.output_of(Desk::Monitors, rect(950.0, 10.0, 100.0, 100.0)),
             Some(OutputId(2)),
             "a tie: the last"
         );
         assert_eq!(
-            groups.output_of(rect(940.0, 10.0, 100.0, 100.0)),
+            groups.output_of(Desk::Monitors, rect(940.0, 10.0, 100.0, 100.0)),
             Some(OutputId(1))
         );
         assert_eq!(
-            groups.output_of(rect(960.0, 10.0, 100.0, 100.0)),
+            groups.output_of(Desk::Monitors, rect(960.0, 10.0, 100.0, 100.0)),
             Some(OutputId(2))
         );
-        assert_eq!(groups.output_of(rect(-500.0, 10.0, 100.0, 100.0)), None);
+        assert_eq!(
+            groups.output_of(Desk::Monitors, rect(-500.0, 10.0, 100.0, 100.0)),
+            None
+        );
+    }
+
+    /// ADR-051: a virtual output has the windows of its own desk, wherever they lie, and no
+    /// other, however far that reaches; one that went has none.
+    #[test]
+    fn a_virtual_output_has_the_windows_of_its_desk_alone() {
+        let mut groups = desk();
+        let made = OutputId(7);
+        let mut slots = vec![slot(1, 0.0), slot(2, 1000.0)];
+        slots.push(OutputSlot {
+            id: made,
+            desk: Desk::Virtual(made),
+            ..slot(7, 3000.0)
+        });
+        groups.set_outputs(slots.clone());
+        let there = rect(3010.0, 10.0, 100.0, 100.0);
+        let across = rect(900.0, 10.0, 7680.0, 700.0);
+        for at in [there, across, rect(10.0, 10.0, 100.0, 100.0)] {
+            assert_eq!(groups.output_of(Desk::Virtual(made), at), Some(made));
+            assert_eq!(groups.sole_output_of(Desk::Virtual(made), at), Some(made));
+        }
+        assert_eq!(groups.output_of(Desk::Monitors, there), None);
+        assert_eq!(groups.output_of(Desk::Monitors, across), Some(OutputId(2)));
+
+        slots.pop();
+        groups.set_outputs(slots);
+        assert_eq!(groups.output_of(Desk::Virtual(made), there), None);
     }
 
     /// m4-stage2-freeze 7.1's rule: no group, the output's group, a group not declared and
@@ -362,9 +406,7 @@ mod tests {
     #[test]
     fn a_group_hides_its_windows_where_their_output_shows_another() {
         let groups = desk();
-        let on_1 = rect(10.0, 10.0, 100.0, 100.0);
-        let on_2 = rect(1010.0, 10.0, 100.0, 100.0);
-        let off = rect(-500.0, 10.0, 100.0, 100.0);
+        let (on_1, on_2, off) = (Some(OutputId(1)), Some(OutputId(2)), None);
         let cases = [
             (None, on_1, false),
             (Some(10), on_1, false),
@@ -419,8 +461,7 @@ mod tests {
     #[test]
     fn a_group_hides_as_if_its_output_showed_another() {
         let groups = desk();
-        let on_1 = rect(10.0, 10.0, 100.0, 100.0);
-        let on_2 = rect(1010.0, 10.0, 100.0, 100.0);
+        let (on_1, on_2) = (Some(OutputId(1)), Some(OutputId(2)));
         let if_11 = (OutputId(1), GroupId(11));
         assert!(groups.hides_while(Some(GroupId(10)), on_1, if_11));
         assert!(!groups.hides_while(Some(GroupId(11)), on_1, if_11));
@@ -464,7 +505,7 @@ mod tests {
         groups.set_outputs(vec![slot(2, 1000.0)]);
         assert_eq!(groups.shown_on(OutputId(1)), None);
         assert!(
-            !groups.hides(Some(GroupId(10)), rect(1010.0, 10.0, 10.0, 10.0)),
+            !groups.hides(Some(GroupId(10)), Some(OutputId(2))),
             "DP-1's groups are stray while it is away"
         );
         groups.set_outputs(vec![slot(1, 0.0), slot(2, 1000.0)]);
@@ -507,17 +548,13 @@ mod tests {
         );
         assert!(groups.cells_for(OutputId(9)).is_empty());
 
-        let on_1 = rect(10.0, 10.0, 100.0, 100.0);
+        let on_1 = Some(OutputId(1));
         let showing = |group| (OutputId(1), GroupId(group));
         assert!(!groups.hides_while(Some(GroupId(11)), on_1, showing(11)));
         assert!(groups.hides_while(Some(GroupId(10)), on_1, showing(11)));
         assert!(!groups.hides_while(None, on_1, showing(11)));
         assert!(
-            groups.hides_while(
-                Some(GroupId(11)),
-                rect(1010.0, 10.0, 10.0, 10.0),
-                showing(11)
-            ),
+            groups.hides_while(Some(GroupId(11)), Some(OutputId(2)), showing(11)),
             "DP-2 shows none"
         );
         assert_eq!(groups.shown_on(OutputId(1)), Some(GroupId(10)), "unchanged");

@@ -13,14 +13,14 @@ use koke_time::MonoTime;
 
 use crate::contract::{Answer, Hello, Request, RequestKind, ToPolicy, World};
 
-/// The versions of the contract this kokeWM speaks (ADR-022 decision 4's table: stage 7 adds
-/// modal dialogs, toplevel tags and the bell and retains versions 2 to 6, k = 2: a host of the
+/// The versions of the contract this kokeWM speaks (ADR-022 decision 4's table: stage 8 adds
+/// the user's messages and the overlays and retains versions 2 to 7, k = 2: a host of the
 /// first stage alone is refused, J-273; m8-stage5-freeze 2). A session of version 5 has its parts (text shadows, live cursors, the
 /// overview's sends) checked here; the app draws the text shadows, plays and draws the live
 /// cursors and applies the sends (m8-plan 3).
 pub const PROTOCOL_VERSIONS: Versions = Versions {
     lowest: 2,
-    highest: 7,
+    highest: 8,
 };
 
 /// The highest version of the contract this kokeWM speaks.
@@ -507,10 +507,10 @@ mod tests {
         }
     }
 
-    /// Stage 7 still accepts the second stage (k = 2).
+    /// Stage 8 still accepts the second stage (k = 2).
     #[test]
-    fn this_kokewm_speaks_versions_2_to_7() {
-        assert_eq!(PROTOCOL_VERSIONS, Versions::new(2, 7).unwrap());
+    fn this_kokewm_speaks_versions_2_to_8() {
+        assert_eq!(PROTOCOL_VERSIONS, Versions::new(2, 8).unwrap());
         assert_eq!(PROTOCOL_VERSION, PROTOCOL_VERSIONS.highest());
         assert_eq!(Versions::new(0, 1), None);
         assert_eq!(Versions::new(2, 1), None);
@@ -518,7 +518,7 @@ mod tests {
 
     /// A host's hello, as numbers that may name no versions.
     fn any_hello() -> impl Strategy<Value = Hello> {
-        (0..9_u32, 0..9_u32).prop_map(|(protocol_version, min_version)| Hello {
+        (0..10_u32, 0..10_u32).prop_map(|(protocol_version, min_version)| Hello {
             protocol_version,
             host_name: "any".into(),
             min_version,
@@ -586,7 +586,7 @@ mod tests {
     }
 
     /// A host of version 1 alone (M2's, which sends no `min_version`, and M3's) is refused
-    /// (k = 2): kokeWM speaks [2, 7], and the connection ends as one whose versions do not meet.
+    /// (k = 2): kokeWM speaks [2, 8], and the connection ends as one whose versions do not meet.
     #[test]
     fn a_host_of_version_1_alone_is_refused() {
         for min_version in [0, 1] {
@@ -616,6 +616,7 @@ mod tests {
     fn a_welcome_of_version_3_announces_the_node_cap_and_of_4_the_declarations_caps() {
         let ui = Some(UiLimits { max_nodes: 4096 });
         for (highest, ui_limits, declaration_limits) in [
+            (8, ui, Some(crate::limits::announced())),
             (7, ui, Some(crate::limits::announced())),
             (6, ui, Some(crate::limits::announced())),
             (5, ui, Some(crate::limits::announced())),

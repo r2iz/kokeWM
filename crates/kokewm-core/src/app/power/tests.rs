@@ -12,10 +12,9 @@ use std::time::Duration;
 
 use koke_policy::contract::Event;
 use koke_time::MonoTime;
-use smithay::output::{Output, PhysicalProperties, Subpixel};
 use tempfile::TempDir;
 
-use super::{PowerAnswer, PowerAsk};
+use super::{PowerAnswer, PowerAsk, Resting};
 use crate::config::{CONFIG_FILE, ModContext};
 use crate::output::configure::HeadId;
 use crate::testkit::client::{ClientSurface, ClientToplevel, TestClient};
@@ -153,9 +152,10 @@ fn hold_input_leaves_an_output_asked_off_from_outside() {
     );
 }
 
-/// An output whose power on the backend refused stays the input's wake's to ask again.
+/// The input's wake is asked once. Whether the backend refused it is its own to know: each input
+/// calls it, and it asks again as it sees fit (`app::always_lit`).
 #[test]
-fn hold_a_refused_wake_is_asked_again_by_the_next_input() {
+fn a_refused_wake_is_the_backends_to_ask_again() {
     let (mut fixture, _dir) = two_outputs_with_dpms("");
     let due = dpms_deadline(&mut fixture);
     fixture.state_mut().follow_idle(due);
@@ -166,22 +166,42 @@ fn hold_a_refused_wake_is_asked_again_by_the_next_input() {
     fixture.key_combo(&[KEY_A]);
     fixture.state_mut().take_power_requests();
 
+    assert!(fixture.state_mut().take_call());
+    assert!(!fixture.state_mut().take_call(), "it was told");
+
     fixture
         .state_mut()
         .power_answered(HEADS[1], PowerAnswer::Refused);
     fixture.key_combo(&[KEY_A]);
 
-    assert_eq!(
-        fixture.state_mut().take_power_requests(),
-        [(HEADS[1], PowerAsk::Wake)]
-    );
+    assert_eq!(fixture.state_mut().take_power_requests(), []);
+    assert!(fixture.state_mut().take_call());
 }
 
-/// An output the timeout put off whose head is let go (disabled, say) and comes back held
-/// off for the idleness (the backend's wishes keep its monitor's reasons) is still the
-/// input's wake's: the wake is the head's, not the output's.
+/// The idleness lasts until the user is active, whatever the outputs do meanwhile.
 #[test]
-fn hold_an_output_back_on_its_head_is_woken_by_the_next_input() {
+fn the_session_rests_until_the_user_is_active() {
+    let (mut fixture, _dir) = two_outputs_with_dpms("wake_on_input = false\n");
+    assert_eq!(fixture.state_mut().resting(), Resting::default());
+    let due = dpms_deadline(&mut fixture);
+    fixture.state_mut().follow_idle(due);
+    fixture.state_mut().take_power_requests();
+    let first = fixture.output_ids()[0];
+    fixture.state_mut().set_output_powered(first, true);
+    let idle = Resting {
+        idle: true,
+        asleep: false,
+    };
+    assert_eq!(fixture.state_mut().resting(), idle);
+
+    fixture.key_combo(&[KEY_A]);
+    assert_eq!(fixture.state_mut().resting(), Resting::default());
+}
+
+/// An output the timeout put off whose head is let go (disabled, or a panel under the closed lid)
+/// is not off for the idleness once that is over: the wake is the head's, not the output's.
+#[test]
+fn hold_the_input_wakes_a_head_whose_output_went() {
     let (mut fixture, _dir) = two_outputs_with_dpms("");
     let [left, right] = fixture.output_ids()[..] else {
         panic!("two outputs");
@@ -192,34 +212,12 @@ fn hold_an_output_back_on_its_head_is_woken_by_the_next_input() {
     for id in [left, right] {
         fixture.state_mut().set_output_powered(id, false);
     }
-    let frame = fixture.state().output_frame(right).expect("its frame");
     fixture.remove_output(right);
 
     fixture.key_combo(&[KEY_A]);
     assert_eq!(
         fixture.state_mut().take_power_requests(),
-        [(HEADS[0], PowerAsk::Wake)],
-        "the head without an output waits"
-    );
-    fixture.state_mut().set_output_powered(left, true);
-
-    let monitor = Output::new(
-        "back".into(),
-        PhysicalProperties {
-            size: (0, 0).into(),
-            subpixel: Subpixel::Unknown,
-            make: "kokeWM".into(),
-            model: "back".into(),
-            serial_number: String::new(),
-        },
-    );
-    let back = fixture.state_mut().add_output(monitor, frame, HEADS[1]);
-    fixture.state_mut().set_output_powered(back, false);
-    fixture.key_combo(&[KEY_A]);
-
-    assert_eq!(
-        fixture.state_mut().take_power_requests(),
-        [(HEADS[1], PowerAsk::Wake)]
+        HEADS.map(|head| (head, PowerAsk::Wake))
     );
     fixture.key_combo(&[KEY_A]);
     assert!(fixture.state_mut().take_power_requests().is_empty(), "once");

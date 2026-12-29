@@ -148,13 +148,15 @@ fn a_wheel_with_the_keys_that_zoom_is_kokewms() {
 #[test]
 fn a_client_is_told_of_the_tablets_and_of_each_tool_once_it_is_used() {
     let mut f = Fixture::new().expect("a fixture");
-    let info = TabletInfo {
-        size_mm: Some([224.0, 148.0]),
+    let info = DeviceInfo {
         usb_id: Some((0x056a, 0x0357)),
-        syspath: Some("/sys/devices/a/tablet".into()),
-        display: false,
+        tablet: Some(TabletInfo {
+            syspath: Some("/sys/devices/a/tablet".into()),
+            display: false,
+        }),
+        ..DeviceInfo::new(TABLET, "a tablet")
     };
-    plug(&mut f, TABLET, "a tablet", info);
+    plug(&mut f, info);
     let mut client = f.connect().expect("a client");
     client.take_tablets().expect("the tablets");
     let window = f.map_toplevel(&mut client).expect("a window");
@@ -213,7 +215,7 @@ fn a_client_is_told_of_the_tablets_and_of_each_tool_once_it_is_used() {
 fn a_tablet_that_goes_takes_its_tools_and_a_tool_of_two_stays() {
     let (mut f, mut client, window) = with_tablet();
     let other = DeviceId(8);
-    plug(&mut f, other, "another", TabletInfo::default());
+    plug(&mut f, tablet(other, "another"));
     let mut both = Hand::pen();
     let mut one = Hand::new(TABLET, tool(TabletToolType::Brush, 99));
     one.comes(&mut f, 10.0, 20.0);
@@ -254,7 +256,7 @@ fn a_tablet_that_goes_takes_its_tools_and_a_tool_of_two_stays() {
     assert!(f.state().input.buttons().is_empty(), "nothing stays down");
 
     // It comes back as new, with its pen.
-    plug(&mut f, other, "another", TabletInfo::default());
+    plug(&mut f, tablet(other, "another"));
     both.comes(&mut f, 10.0, 20.0);
     f.roundtrip(&mut client).expect("a roundtrip");
     assert_eq!((client.tablets().len(), client.tools().len()), (3, 3));
@@ -263,7 +265,7 @@ fn a_tablet_that_goes_takes_its_tools_and_a_tool_of_two_stays() {
 #[test]
 fn tablets_alike_in_every_way_are_one_until_both_are_gone() {
     let (mut f, mut client, _) = with_tablet();
-    plug(&mut f, DeviceId(8), "a tablet", TabletInfo::default());
+    plug(&mut f, tablet(DeviceId(8), "a tablet"));
     f.roundtrip(&mut client).expect("a roundtrip");
     assert_eq!(client.tablets().len(), 1);
     unplug(&mut f, TABLET);
@@ -278,7 +280,7 @@ fn tablets_alike_in_every_way_are_one_until_both_are_gone() {
 fn tools_without_a_serial_are_one_on_each_tablet() {
     let (mut f, mut client, _) = with_tablet();
     let other = DeviceId(8);
-    plug(&mut f, other, "another", TabletInfo::default());
+    plug(&mut f, tablet(other, "another"));
     let mut nameless = tool(TabletToolType::Pen, 0);
     nameless.capabilities = TabletToolCapabilities::PRESSURE;
     let mut here = Hand::new(TABLET, nameless.clone());

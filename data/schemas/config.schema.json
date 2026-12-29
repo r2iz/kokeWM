@@ -17,7 +17,7 @@
       "$ref": "#/definitions/BindingSettings"
     },
     "capture": {
-      "$ref": "#/definitions/CaptureConfig"
+      "$ref": "#/definitions/CaptureSettings"
     },
     "cursor": {
       "$ref": "#/definitions/CursorConfig"
@@ -89,21 +89,86 @@
   },
   "additionalProperties": false,
   "definitions": {
-    "AccelProfile": {
-      "description": "How pointer motion is accelerated.",
-      "type": "string",
-      "enum": [
-        "adaptive",
-        "flat"
+    "AccelCurve": {
+      "description": "A speed for each speed of the device, in its units per millisecond: the first point for a\ndevice at rest, each of the others for one `step` more. Between two points, and past the\nlast, it goes on in a straight line.",
+      "type": "object",
+      "properties": {
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double",
+            "maximum": 10000.0,
+            "minimum": 0.0
+          },
+          "maxItems": 64,
+          "minItems": 2
+        },
+        "step": {
+          "type": "number",
+          "format": "double",
+          "exclusiveMinimum": 0,
+          "maximum": 10000.0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "step",
+        "points"
       ]
     },
-    "Action": {
-      "type": "string",
-      "enum": [
-        "previous-group",
-        "next-group",
-        "expo",
-        "cube"
+    "AccelCurves": {
+      "description": "The curves of [`AccelProfile::Custom`].",
+      "type": "object",
+      "properties": {
+        "motion": {
+          "description": "For moving the pointer.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/AccelCurve"
+            }
+          ]
+        },
+        "scroll": {
+          "description": "For scrolling. By default it is not accelerated.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/AccelCurve"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "motion"
+      ]
+    },
+    "AccelProfile": {
+      "description": "How pointer motion is accelerated.",
+      "oneOf": [
+        {
+          "description": "The faster the device moves, the farther the pointer goes.",
+          "type": "string",
+          "const": "adaptive"
+        },
+        {
+          "description": "One factor for every speed.",
+          "type": "string",
+          "const": "flat"
+        },
+        {
+          "description": "The pointer's speed for each speed of the device, for its resolution and the screen's.\n`accel_speed` changes nothing.",
+          "type": "object",
+          "properties": {
+            "custom": {
+              "$ref": "#/definitions/AccelCurves"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "custom"
+          ]
+        }
       ]
     },
     "AgentConfig": {
@@ -261,28 +326,6 @@
       },
       "additionalProperties": false
     },
-    "Binding": {
-      "type": "object",
-      "properties": {
-        "action": {
-          "$ref": "#/definitions/Action"
-        },
-        "fingers": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
-        "gesture": {
-          "$ref": "#/definitions/Gesture"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "gesture",
-        "fingers",
-        "action"
-      ]
-    },
     "BindingSettings": {
       "description": "A modifier setting and bindings keyed by shortcuts such as `Mod+Return`.",
       "type": "object",
@@ -337,9 +380,17 @@
             "spawn": {
               "description": "Program and arguments to start, without a shell.",
               "type": "array",
-              "items": {
-                "type": "string"
+              "additionalItems": {
+                "type": "string",
+                "pattern": "^[^\\u0000]*$"
               },
+              "items": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^[^\\u0000]*$"
+                }
+              ],
               "minItems": 1
             },
             "vt": {
@@ -381,12 +432,37 @@
         }
       ]
     },
-    "CaptureConfig": {
-      "description": "`[capture]`: what the outputs show while anything captures (m6-plan 4.6 and 3 の 41), what\na capture gets while a cursor of the policy's shows (judgment-log 140), and what a share of\na window shows around it (judgment-log 144).",
+    "ButtonMap": {
+      "description": "The buttons of one, two and three fingers in that order.",
+      "type": "string",
+      "enum": [
+        "lrm",
+        "lmr"
+      ]
+    },
+    "Calibration": {
+      "description": "Where a place on a device counts for what it points at (libinput's calibration matrix): the\nplace x, y, in fractions of the device, becomes a·x + b·y + c, d·x + e·y + f.",
+      "type": "array",
+      "items": {
+        "type": "number",
+        "format": "float"
+      },
+      "maxItems": 6,
+      "minItems": 6
+    },
+    "CaptureSettings": {
+      "description": "What the outputs show while anything captures, and what the captures show.",
       "type": "object",
       "properties": {
+        "hide": {
+          "description": "Windows and panels that captures show as black. Any matching rule hides.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/HideSettings"
+          }
+        },
         "indicator": {
-          "description": "`indicator`: `\"badge\"` (the default) or `\"none\"`.",
+          "description": "What the outputs show while anything captures.",
           "allOf": [
             {
               "$ref": "#/definitions/IndicatorStyle"
@@ -399,15 +475,25 @@
           "default": false
         },
         "policy_cursor": {
-          "description": "`policy_cursor`: `\"theme\"` (the default), `\"embed\"` or `\"image\"`.",
+          "description": "What a capture whose consumer draws the cursor itself gets for a cursor of the policy's.",
           "allOf": [
             {
               "$ref": "#/definitions/PolicyCursorCapture"
             }
           ]
         },
+        "switchable_share": {
+          "description": "List a share whose contents can be switched while it runs among the windows of the\nportal's dialog.",
+          "type": "boolean",
+          "default": true
+        },
+        "virtual_monitor": {
+          "description": "Let a share have a monitor made for it: the virtual monitor of the portal's dialog.",
+          "type": "boolean",
+          "default": false
+        },
         "window_decoration": {
-          "description": "`window_decoration`: `\"frame\"` (the default) or `\"none\"`: what a share of a window\nshows around it.",
+          "description": "What a share of a window shows around it.",
           "allOf": [
             {
               "$ref": "#/definitions/WindowDecorationCapture"
@@ -465,6 +551,14 @@
           "type": "string",
           "pattern": "^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$"
         },
+        "deform": {
+          "description": "Shape of the open cube's faces: flat (\"none\"), one round column (\"cylinder\"), or curved\ninward between the edges (\"star\").",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Deform"
+            }
+          ]
+        },
         "light": {
           "description": "Darken faces as they turn away.",
           "type": "boolean"
@@ -476,6 +570,15 @@
               "$ref": "#/definitions/TimingSettings"
             }
           ]
+        },
+        "skydome_mirror": {
+          "description": "Mirror the sky's image behind the viewer, so that any image joins. Otherwise the image\ngoes round once, as a full panorama.",
+          "type": "boolean"
+        },
+        "skydome_texture": {
+          "description": "PNG image shown as the sky behind the cube: an absolute path, or one that starts with ~/.\nEmpty shows only the background color.",
+          "type": "string",
+          "pattern": "^(?:$|/|~/)"
         },
         "speed_spin_horiz": {
           "description": "Horizontal rotation in radians per logical pixel.",
@@ -565,10 +668,252 @@
         "server"
       ]
     },
+    "Deform": {
+      "description": "How the faces of an open cube bend (Wayfire's `deform`).",
+      "type": "string",
+      "enum": [
+        "none",
+        "cylinder",
+        "star"
+      ]
+    },
+    "DeviceKind": {
+      "description": "The kinds of devices that settings can be for. A mouse is every device that moves the\npointer and is no touchpad: a trackball and a trackpoint too.",
+      "type": "string",
+      "enum": [
+        "mouse",
+        "touchpad",
+        "tablet",
+        "touchscreen",
+        "keyboard"
+      ]
+    },
+    "DeviceRule": {
+      "description": "One `[[input.device]]`: which devices it is for (each key it gives matches), and what it\nsets on them.",
+      "type": "object",
+      "properties": {
+        "calibration": {
+          "description": "Correct where the device points: [a, b, c, d, e, f] turns the place x, y (from 0 to 1\nacross the device) into a*x + b*y + c, d*x + e*y + f. By default as udev's\nLIBINPUT_CALIBRATION_MATRIX says, which this replaces.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Calibration"
+            }
+          ]
+        },
+        "kind": {
+          "description": "Match the kind of device. `mouse` is every pointing device that is no touchpad.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/DeviceKind"
+            }
+          ]
+        },
+        "name": {
+          "description": "Match the entire name of the device, as `kokectl input-devices` shows it. An asterisk\nmatches any sequence of characters.",
+          "type": "string",
+          "pattern": "^[^\\u0000]+$"
+        },
+        "pointer": {
+          "description": "The settings of `[input.pointer]`.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/PointerOptions"
+            }
+          ]
+        },
+        "product": {
+          "description": "Match the USB or Bluetooth product.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "tablet": {
+          "description": "The settings of `[input.tablet]`.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/TabletOptions"
+            }
+          ]
+        },
+        "touch": {
+          "description": "The settings of `[input.touch]`.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/TouchOptions"
+            }
+          ]
+        },
+        "touchpad": {
+          "description": "The settings of `[input.touchpad]`.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/TouchpadOptions"
+            }
+          ]
+        },
+        "vendor": {
+          "description": "Match the USB or Bluetooth vendor (0x056a).",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "mouse"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "calibration": false,
+              "tablet": {
+                "maxProperties": 0
+              },
+              "touch": {
+                "maxProperties": 0
+              },
+              "touchpad": {
+                "maxProperties": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "touchpad",
+                  "keyboard"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "calibration": false,
+              "tablet": {
+                "maxProperties": 0
+              },
+              "touch": {
+                "maxProperties": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "touchpad"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "pointer": {
+                "propertyNames": {
+                  "enum": [
+                    "accel_profile",
+                    "accel_speed",
+                    "natural_scroll"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "tablet"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "pointer": {
+                "maxProperties": 0
+              },
+              "touch": {
+                "maxProperties": 0
+              },
+              "touchpad": {
+                "maxProperties": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "touchscreen"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "pointer": {
+                "maxProperties": 0
+              },
+              "tablet": {
+                "maxProperties": 0
+              },
+              "touchpad": {
+                "maxProperties": 0
+              }
+            }
+          }
+        }
+      ],
+      "not": {
+        "properties": {
+          "kind": false,
+          "name": false,
+          "product": false,
+          "vendor": false
+        }
+      }
+    },
     "DisabledAnimation": {
       "type": "string",
       "enum": [
         "none"
+      ]
+    },
+    "DragLock": {
+      "description": "Whether a tap-and-drag goes on when the finger lifts: `true` for a moment, `\"sticky\"` until\nthe next tap.",
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/definitions/Sticky"
+        }
       ]
     },
     "Easing": {
@@ -643,6 +988,15 @@
       },
       "additionalProperties": false
     },
+    "FingerDrag": {
+      "description": "How many fingers drag as if the left button were down.",
+      "type": "string",
+      "enum": [
+        "disabled",
+        "three-finger",
+        "four-finger"
+      ]
+    },
     "FisheyeSettings": {
       "type": "object",
       "properties": {
@@ -675,33 +1029,174 @@
         "hold"
       ]
     },
+    "GestureAction": {
+      "description": "The actions of `[bindings]` but the switchers, which last while a key is held, and those\nthat follow the fingers.",
+      "type": "string",
+      "enum": [
+        "previous-group",
+        "next-group",
+        "expo",
+        "cube",
+        "exit",
+        "reload-config",
+        "wrot-reset",
+        "wrot-reset-one",
+        "annotate-clear",
+        "fisheye-toggle"
+      ]
+    },
+    "GestureBinding": {
+      "description": "A gesture, and what it does: exactly one of spawn, vt and action.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "description": "Built-in action to invoke. previous-group, next-group, expo and cube follow the fingers;\nthe others run once, as the fingers lift. All of them count the way the fingers' speed\nwould still take them (inertia_ms): half the distance with it is enough, so a quick short\nswipe does.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/GestureAction"
+            }
+          ]
+        },
+        "fingers": {
+          "description": "How many fingers: 3 to 10, or 2 to 10 for a pinch on a touchpad.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "gesture": {
+          "$ref": "#/definitions/Gesture"
+        },
+        "spawn": {
+          "description": "Program and arguments to start, without a shell.",
+          "type": "array",
+          "additionalItems": {
+            "type": "string",
+            "pattern": "^[^\\u0000]*$"
+          },
+          "items": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[^\\u0000]*$"
+            }
+          ],
+          "minItems": 1
+        },
+        "vt": {
+          "description": "Virtual terminal to switch to.",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 63,
+          "minimum": 1
+        },
+        "when_inhibited": {
+          "description": "Take the gesture while a client inhibits shortcuts too.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "gesture": {
+                "const": "hold"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "action": {
+                "not": {
+                  "const": "cube"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "else": {
+        "properties": {
+          "fingers": {
+            "maximum": 10,
+            "minimum": 3
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "gesture": {
+            "enum": [
+              "pinch-in",
+              "pinch-out"
+            ]
+          }
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "spawn"
+          ]
+        },
+        {
+          "required": [
+            "vt"
+          ]
+        },
+        {
+          "required": [
+            "action"
+          ]
+        }
+      ],
+      "required": [
+        "gesture",
+        "fingers"
+      ],
+      "then": {
+        "properties": {
+          "fingers": {
+            "maximum": 10,
+            "minimum": 2
+          }
+        }
+      }
+    },
     "Gestures": {
+      "description": "`[input.gestures]` as written.",
       "type": "object",
       "properties": {
         "bindings": {
           "type": "array",
           "items": {
-            "$ref": "#/definitions/Binding"
+            "$ref": "#/definitions/GestureBinding"
           }
         },
         "distance": {
+          "description": "How far a swipe goes for one step, in logical pixels.",
           "type": "integer",
           "format": "uint16",
           "default": 240,
-          "maximum": 65535,
-          "minimum": 0
+          "maximum": 2000,
+          "minimum": 40
         },
         "inertia_ms": {
+          "description": "For how many milliseconds the fingers' speed counts on as they lift (0: not at all).",
           "type": "integer",
           "format": "uint16",
           "default": 90,
-          "maximum": 65535,
+          "maximum": 300,
           "minimum": 0
         },
         "scroll_factor": {
+          "description": "What the finger scrolling is multiplied by.",
           "type": "number",
           "format": "double",
-          "default": 1.0
+          "default": 1.0,
+          "maximum": 10.0,
+          "minimum": 0.1
         }
       },
       "additionalProperties": false
@@ -728,6 +1223,74 @@
       "enum": [
         "fade",
         "slide"
+      ]
+    },
+    "HideFrom": {
+      "description": "Which captures something is hidden from: the later, the more of them.",
+      "type": "string",
+      "enum": [
+        "shares",
+        "captures"
+      ]
+    },
+    "HideSettings": {
+      "type": "object",
+      "properties": {
+        "app_id": {
+          "description": "Match a window's entire app ID. An asterisk matches any sequence of characters.",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^\\u0000]+$"
+        },
+        "from": {
+          "description": "Which captures show it as black.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/HideFrom"
+            }
+          ]
+        },
+        "namespace": {
+          "description": "Match a layer-shell surface's entire namespace. An asterisk matches any sequence of\ncharacters.",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^\\u0000]+$"
+        },
+        "title": {
+          "description": "Match a window's entire title. An asterisk matches any sequence of characters.",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^\\u0000]+$"
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {
+            "app_id": false,
+            "title": false
+          },
+          "required": [
+            "namespace"
+          ]
+        },
+        {
+          "properties": {
+            "namespace": false
+          },
+          "anyOf": [
+            {
+              "required": [
+                "app_id"
+              ]
+            },
+            {
+              "required": [
+                "title"
+              ]
+            }
+          ]
+        }
       ]
     },
     "IconsConfig": {
@@ -775,6 +1338,13 @@
     "Input": {
       "type": "object",
       "properties": {
+        "device": {
+          "description": "Settings for some of the devices. The first entry that has a setting decides it.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/DeviceRule"
+          }
+        },
         "gestures": {
           "$ref": "#/definitions/Gestures"
         },
@@ -786,13 +1356,16 @@
           ]
         },
         "pointer": {
-          "$ref": "#/definitions/PointerConfig"
+          "$ref": "#/definitions/PointerOptions"
         },
         "tablet": {
           "$ref": "#/definitions/TabletConfig"
         },
+        "touch": {
+          "$ref": "#/definitions/Touch"
+        },
         "touchpad": {
-          "$ref": "#/definitions/TouchpadConfig"
+          "$ref": "#/definitions/TouchpadOptions"
         }
       },
       "additionalProperties": false
@@ -930,7 +1503,12 @@
         "wrot-reset",
         "wrot-reset-one",
         "annotate-clear",
-        "fisheye-toggle"
+        "fisheye-toggle",
+        "share-focused-window",
+        "share-focused-output",
+        "share-nothing",
+        "send-to-virtual-output",
+        "pointer-to-virtual-output"
       ]
     },
     "OpenEffect": {
@@ -951,6 +1529,11 @@
           "default": 60.0,
           "maximum": 1000.0,
           "minimum": 1.0
+        },
+        "panel_off_when_lid_closed": {
+          "description": "Turn the laptop's own panel off while its lid is closed and another output shows the\ndesktop.",
+          "type": "boolean",
+          "default": false
         }
       },
       "additionalProperties": false
@@ -967,27 +1550,73 @@
         "none"
       ]
     },
-    "PointerConfig": {
-      "description": "`[input.pointer]`: the pointing devices' settings; what is not given is what libinput\nsets most devices to by default (set on every pointing device all the same).",
+    "PointerOptions": {
+      "description": "Settings of a pointing device, a touchpad too.",
       "type": "object",
       "properties": {
         "accel_profile": {
-          "$ref": "#/definitions/AccelProfile"
+          "description": "By default adaptive.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/AccelProfile"
+            }
+          ]
         },
         "accel_speed": {
-          "description": "-1 to 1.",
+          "description": "-1 to 1, by default 0.",
           "type": "number",
           "format": "double",
-          "default": 0.0,
           "maximum": 1.0,
           "minimum": -1.0
         },
+        "left_handed": {
+          "description": "Swap the left and the right button. This and the settings below are not a touchpad's,\nand by default as the device has them.",
+          "type": "boolean"
+        },
+        "middle_emulation": {
+          "description": "The left and the right button at once are the middle one.",
+          "type": "boolean"
+        },
         "natural_scroll": {
-          "type": "boolean",
-          "default": false
+          "description": "The content follows the wheel or the fingers. By default it does not.",
+          "type": "boolean"
+        },
+        "rotation": {
+          "description": "Degrees the device is turned clockwise (0 to 359), for a trackball that lies askew.",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 359,
+          "minimum": 0
+        },
+        "scroll_button": {
+          "description": "The button of `scroll_method`, by its number in the kernel (0x110 to 0x117; the middle\none is 0x112).",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 279,
+          "minimum": 272
+        },
+        "scroll_button_lock": {
+          "description": "A click of `scroll_button` holds it until the next one.",
+          "type": "boolean"
+        },
+        "scroll_method": {
+          "description": "Whether moving the device scrolls while `scroll_button` is down.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/PointerScrollMethod"
+            }
+          ]
         }
       },
       "additionalProperties": false
+    },
+    "PointerScrollMethod": {
+      "description": "When the motion of a device that is no touchpad scrolls.",
+      "type": "string",
+      "enum": [
+        "no-scroll",
+        "on-button-down"
+      ]
     },
     "PolicyConfig": {
       "description": "`[policy]` (m3-plan 4.5, H5): which policy the session runs, and how its source is built.",
@@ -1149,6 +1778,53 @@
       },
       "additionalProperties": false
     },
+    "ScreenGestures": {
+      "description": "`[input.touch.gestures]` as written.",
+      "type": "object",
+      "properties": {
+        "bindings": {
+          "description": "Swipes and pinches of three fingers and more on a touch screen, and what they do.",
+          "type": "array",
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/GestureBinding"
+              },
+              {
+                "properties": {
+                  "fingers": {
+                    "maximum": 10,
+                    "minimum": 3
+                  },
+                  "gesture": {
+                    "not": {
+                      "const": "hold"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "distance": {
+          "description": "How far a swipe goes for one step, in logical pixels.",
+          "type": "integer",
+          "format": "uint16",
+          "default": 240,
+          "maximum": 2000,
+          "minimum": 40
+        },
+        "inertia_ms": {
+          "description": "For how many milliseconds the fingers' speed counts on as they lift (0: not at all).",
+          "type": "integer",
+          "format": "uint16",
+          "default": 90,
+          "maximum": 300,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
     "ScrollMethod": {
       "description": "When motion on the touchpad scrolls.",
       "type": "string",
@@ -1268,8 +1944,15 @@
         }
       ]
     },
+    "Sticky": {
+      "description": "The word of [`DragLock::Until`].",
+      "type": "string",
+      "enum": [
+        "sticky"
+      ]
+    },
     "TabletConfig": {
-      "description": "`[input.tablet]`, for every tablet.",
+      "description": "`[input.tablet]`, for every tablet that no `[[input.device]]` sets otherwise.",
       "type": "object",
       "properties": {
         "area": {
@@ -1312,9 +1995,9 @@
           "default": false
         },
         "output": {
-          "description": "What the tablet spans: `layout` (every output), `focused` (the output of the window\nwith the focus), or an output by its connector's name (every output while it is away).",
+          "description": "What the tablet spans: `auto` (a pen display its own monitor where kokeWM is sure\nwhich that is, else every output), `layout` (every output), `focused` (the output of\nthe window with the focus), or an output by its connector's name (every output while it\nis away).",
           "type": "string",
-          "default": "layout"
+          "default": "auto"
         },
         "pressure_range": {
           "description": "The pressures sent as none and as full, as fractions of the tablet's own.",
@@ -1337,13 +2020,61 @@
       },
       "additionalProperties": false
     },
-    "TapButtonMap": {
-      "description": "The buttons generated by one-, two- and three-finger taps in that order.",
-      "type": "string",
-      "enum": [
-        "lrm",
-        "lmr"
-      ]
+    "TabletOptions": {
+      "description": "The settings an `[[input.device]]` gives a tablet, by the keys of `[input.tablet]`.",
+      "type": "object",
+      "properties": {
+        "area": {
+          "description": "The part of the tablet in use: x, y, width and height, as fractions of the tablet.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 4,
+          "minItems": 4
+        },
+        "buttons": {
+          "description": "The pointer buttons a pen's first, second and third button stand for.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PenButton"
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
+        "display": {
+          "description": "The tablet is a display that turns with its output.",
+          "type": "boolean"
+        },
+        "keep_aspect": {
+          "description": "Cut the part in use to the shape of what it spans.",
+          "type": "boolean"
+        },
+        "left_handed": {
+          "description": "The tablet lies the other way round.",
+          "type": "boolean"
+        },
+        "output": {
+          "description": "What the tablet spans.",
+          "type": "string"
+        },
+        "pressure_range": {
+          "description": "The pressures sent as none and as full, as fractions of the tablet's own.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "relative": {
+          "description": "The tool moves the cursor as a mouse does.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
     },
     "TimingSettings": {
       "type": "object",
@@ -1370,8 +2101,43 @@
         "curve"
       ]
     },
-    "TouchpadConfig": {
-      "description": "`[input.touchpad]` inherits acceleration and natural scrolling from `[input.pointer]`.\nOther omitted settings restore each touchpad's libinput defaults.",
+    "Touch": {
+      "description": "`[input.touch]` as written: for every touch screen that no `[[input.device]]` sets\notherwise.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Use the fingers on the screen.",
+          "type": "boolean",
+          "default": true
+        },
+        "gestures": {
+          "$ref": "#/definitions/ScreenGestures"
+        },
+        "output": {
+          "description": "What the screen spans: `auto` (its own monitor where kokeWM is sure which that is, else\nthe built-in panel, else the only monitor that may be, else every output), `layout`\n(every output), `focused` (the output of the window with the focus), or an output by its\nconnector's name. While its monitor is off or not connected, its fingers do nothing.",
+          "type": "string",
+          "default": "auto"
+        }
+      },
+      "additionalProperties": false
+    },
+    "TouchOptions": {
+      "description": "The settings an `[[input.device]]` gives a touch screen, by the keys of `[input.touch]`.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Use the fingers on the screen.",
+          "type": "boolean"
+        },
+        "output": {
+          "description": "What the screen spans.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "TouchpadOptions": {
+      "description": "Settings of a touchpad. It takes acceleration and natural scrolling from the pointing\ndevices' settings where these leave them out; every other omitted one is the touchpad's\nown default.",
       "type": "object",
       "properties": {
         "accel_profile": {
@@ -1396,12 +2162,44 @@
             }
           ]
         },
+        "clickfinger_button_map": {
+          "description": "Buttons for clicks with one, two and three fingers, where `click_method` counts them.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ButtonMap"
+            }
+          ]
+        },
+        "disable_while_trackpointing": {
+          "description": "Suppress accidental input while the trackpoint moves.",
+          "type": "boolean"
+        },
         "disable_while_typing": {
           "description": "Suppress accidental input while typing.",
           "type": "boolean"
         },
         "drag_lock": {
-          "description": "Keep a tap-and-drag active across a brief lift.",
+          "description": "Keep a tap-and-drag active across a brief lift (true), or until the next tap (\"sticky\").",
+          "allOf": [
+            {
+              "$ref": "#/definitions/DragLock"
+            }
+          ]
+        },
+        "finger_drag": {
+          "description": "Drag with three or four fingers. Applications and `[input.gestures]` get no swipes of\nthat many fingers.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FingerDrag"
+            }
+          ]
+        },
+        "left_handed": {
+          "description": "Swap the left and the right button.",
+          "type": "boolean"
+        },
+        "middle_emulation": {
+          "description": "The left and the right button at once are the middle one.",
           "type": "boolean"
         },
         "natural_scroll": {
@@ -1431,7 +2229,7 @@
           "description": "Buttons for one-, two- and three-finger taps (left, right, middle or left, middle, right).",
           "allOf": [
             {
-              "$ref": "#/definitions/TapButtonMap"
+              "$ref": "#/definitions/ButtonMap"
             }
           ]
         },
@@ -1443,27 +2241,24 @@
       "additionalProperties": false
     },
     "UiConfig": {
-      "description": "`[ui]`: the decorations' fonts (m6-plan 3 の 37): the names the generic families map to\n(`font_sans`, `font_serif`, `font_mono`), each 1 to 64 bytes.",
+      "description": "`[ui]`: the decorations' fonts (m6-plan 3 の 37): the names the generic families map to\n(`font_sans`, `font_serif`, `font_mono`), each 1 to 64 bytes. Without one, fontconfig\nchooses.",
       "type": "object",
       "properties": {
         "font_mono": {
-          "description": "`font_mono` (default `\"Noto Sans Mono\"`): `monospace`.",
+          "description": "`font_mono` (default fontconfig's): `monospace`.",
           "type": "string",
-          "default": "Noto Sans Mono",
           "maxLength": 64,
           "minLength": 1
         },
         "font_sans": {
-          "description": "`font_sans` (default `\"Noto Sans\"`): `sans-serif`.",
+          "description": "`font_sans` (default fontconfig's): `sans-serif`.",
           "type": "string",
-          "default": "Noto Sans",
           "maxLength": 64,
           "minLength": 1
         },
         "font_serif": {
-          "description": "`font_serif` (default `\"Noto Serif\"`): `serif`.",
+          "description": "`font_serif` (default fontconfig's): `serif`.",
           "type": "string",
-          "default": "Noto Serif",
           "maxLength": 64,
           "minLength": 1
         }

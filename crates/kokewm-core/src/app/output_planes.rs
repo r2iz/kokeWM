@@ -43,16 +43,18 @@ use smithay::utils::{Physical, Rectangle};
 
 use super::color::scanout_eligibility_for;
 use super::content_rate::looks_like_video;
+use super::cursor::encoded::{CursorEncode, EncodedCursor, PlaneCursor};
 use super::cursor::facts::scene_cursor_facts;
 use super::scanout_holds::{ScanoutHolds, ScanoutPlane};
 use super::stats::{CursorLine, PlaneLine};
 use crate::config::Config;
+use crate::elements::joined::{JoinedCursor, JoinedLayout};
 use crate::elements::scene::{ScanoutTarget, SceneSnapshot};
 use crate::output::capture::CaptureEncode;
 use crate::output::drm::ScanoutDepth;
 use crate::output::planes::{
-    Candidate, Capture, CursorMisfit, CursorPath, CursorReason, CursorWish, Depth, EncodeFacts,
-    OutputFacts, PlaneSettings, decide,
+    Candidate, Capture, CursorFacts, CursorMisfit, CursorPath, CursorReason, CursorWish, Depth,
+    EncodeFacts, OutputFacts, PlaneSettings, can_encode_cursor, can_join_cursors, decide,
 };
 use crate::output::{
     CursorOutcome, ElementOutcome, FrameId, NotTakenAt, PlaneFlags, PlaneOutcome, PrimaryOutcome,
@@ -88,8 +90,9 @@ pub(crate) fn plane_settings(config: &Config) -> PlaneSettings {
 /// most (`None`: it has none), and that rests from offering the cursor to it after it failed
 /// at `cursor_rest` (the render state's `cursor_rest`, m5a-tables 2.1 row 7). Its switches
 /// are the default configuration's: the caller sets the running configuration's
-/// ([`plane_settings`]); and it shows no capture indicator: the caller sets whether the
-/// frame's scene shows it (`SceneSnapshot::indicator`).
+/// ([`plane_settings`]); and it shows no capture indicator, and nothing through a LUT: the
+/// caller sets whether the frame's scene shows it (`SceneSnapshot::indicator`), and the
+/// output's LUT.
 pub(crate) fn output_facts(
     encode: &EncodePlan,
     depth: ScanoutDepth,
@@ -101,6 +104,7 @@ pub(crate) fn output_facts(
 ) -> OutputFacts {
     OutputFacts {
         encode: EncodeFacts::of(encode),
+        lut: None,
         depth: match depth {
             ScanoutDepth::Bits8 => Depth::Bits8,
             ScanoutDepth::Bits10 => Depth::Bits10,
@@ -192,8 +196,11 @@ pub(crate) struct OutputPlanes {
     considered: Vec<Considered>,
     /// The last wish's cursor.
     cursor: Option<CursorWish>,
+    /// Whether the last wish's cursor is one of the policy's, replacing the plain one.
+    replaced: bool,
     fullscreen_block: Option<&'static str>,
-    hdr_cursor: super::cursor::hdr::HdrCursor,
+    encoded_cursor: EncodedCursor,
+    joined_cursor: JoinedCursor,
 }
 
 impl OutputPlanes {
@@ -204,8 +211,10 @@ impl OutputPlanes {
             taken: TakenPath::default(),
             considered: Vec::new(),
             cursor: None,
+            replaced: false,
             fullscreen_block: Some("no_fullscreen"),
-            hdr_cursor: Default::default(),
+            encoded_cursor: EncodedCursor::default(),
+            joined_cursor: JoinedCursor::default(),
         }
     }
 
@@ -225,17 +234,17 @@ impl OutputPlanes {
         now: MonoTime,
     ) -> PlaneFlags {
         use koke_color::{OutputColor, ScanoutTarget as Target};
-        let with_controls;
-        let output = if scene.scanout_panels.is_empty() {
+        let covered;
+        let output = if scene.scanout_panels.is_empty() && scene.scanout_overlays.is_empty() {
             output
         } else {
-            // A client-provided hardware cursor could obscure the consent dialog.
-            with_controls = OutputFacts {
+            covered = OutputFacts {
                 indicator: true,
-                cursor_plane: None,
+                // A cursor on its plane could obscure the consent dialog.
+                cursor_plane: (output.cursor_plane).filter(|_| scene.scanout_panels.is_empty()),
                 ..output.clone()
             };
-            &with_controls
+            &covered
         };
         let target = match (output.depth, *color) {
             (Depth::Bits10, OutputColor::Sdr) if output.encode.code_values_pass_through => {
@@ -254,6 +263,7 @@ impl OutputPlanes {
             _ => Target::Sdr8,
         };
         let cursor = scene_cursor_facts(scene, out.scale());
+        self.replaced = (scene.cursor_decoration.as_ref()).is_some_and(|d| d.replaces);
         let eligible = |states: &smithay::wayland::compositor::SurfaceData, format| {
             if output.depth == Depth::Bits10 && target == Target::Sdr8 {
                 return koke_color::ScanoutEligibility::Ineligible(
@@ -272,17 +282,40 @@ impl OutputPlanes {
                 &eligible,
             )
         };
-        scene.hdr_cursor = None;
-        if crate::output::planes::can_prepare_hdr_cursor(output, &facts.frame)
-            && let Some(image) = &scene.cursor
-            && let Some(memory) = self.hdr_cursor.prepare(image, &color.encode_plan())
-        {
-            use crate::output::planes::CursorFacts;
-            scene.hdr_cursor = Some(memory);
-            match &mut facts.frame.cursor {
-                CursorFacts::Theme { binary_alpha, .. }
-                | CursorFacts::Surface { binary_alpha, .. } => *binary_alpha = true,
-                _ => {}
+        let layout = JoinedLayout::of(scene, out);
+        if let Some(decoration) = &mut facts.frame.cursor_decoration {
+            decoration.joined_size = layout.as_ref().map(JoinedLayout::size);
+        }
+        scene.joined_cursor = match layout.filter(|_| can_join_cursors(output, &facts.frame)) {
+            Some(layout) => self.joined_cursor.join(scene, &layout),
+            None => {
+                self.joined_cursor.forget();
+                None
+            }
+        };
+        scene.encoded_cursor = None;
+        if can_encode_cursor(output, &facts.frame) {
+            let plan = color.encode_plan();
+            let encode = match &output.lut {
+                Some(lut) => CursorEncode::Corrected(lut),
+                None => CursorEncode::Hdr(&plan),
+            };
+            let picture = scene.plane_picture(out);
+            let shown = match (&picture, &scene.cursor) {
+                (Some(picture), _) => Some(PlaneCursor::Picture(picture)),
+                (None, plain) => plain.as_ref().map(PlaneCursor::Plain),
+            };
+            scene.encoded_cursor =
+                shown.and_then(|cursor| self.encoded_cursor.prepare(cursor, encode));
+        }
+        if scene.encoded_cursor.is_some() {
+            facts.frame.cursor_corrected = output.lut.is_some();
+            if let (
+                None,
+                CursorFacts::Theme { binary_alpha, .. } | CursorFacts::Surface { binary_alpha, .. },
+            ) = (&output.lut, &mut facts.frame.cursor)
+            {
+                *binary_alpha = true;
             }
         }
         self.fullscreen_block = match facts.frame.primary_candidate {
@@ -295,6 +328,9 @@ impl OutputPlanes {
             Some(_) => None,
         };
         let wish = decide(output, &facts.frame);
+        if !wish.joined {
+            scene.joined_cursor = None;
+        }
         let primary =
             facts
                 .primary
@@ -399,6 +435,12 @@ impl OutputPlanes {
         }
     }
 
+    /// Whether the output shows a cursor of the policy's in place of the plain one, by the
+    /// last wish.
+    pub(crate) fn shows_replacement(&self) -> bool {
+        self.replaced
+    }
+
     /// Where the last wish's overlay candidate of element `id` shows, if it is one.
     fn place_of(&self, id: &Id) -> Option<Rectangle<i32, Physical>> {
         self.considered
@@ -496,8 +538,8 @@ fn cursor_reason_name(reason: CursorReason) -> &'static str {
         CursorReason::Hidden => "Hidden",
         CursorReason::Disabled => "Disabled",
         CursorReason::EmbeddedCapture => "EmbeddedCapture",
-        CursorReason::Decorated => "Decorated",
         CursorReason::HdrOutput => "HdrOutput",
+        CursorReason::Corrected => "Corrected",
         CursorReason::HdrPlaneUnverified => "HdrPlaneUnverified",
         CursorReason::Transform => "Transform",
         CursorReason::NoPlane => "NoPlane",

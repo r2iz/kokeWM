@@ -112,7 +112,7 @@ mod tests {
             [Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fonts")],
             "ja-JP",
         );
-        let fonts = library.load();
+        let fonts = library.load().system;
         let id = fonts
             .db()
             .faces()

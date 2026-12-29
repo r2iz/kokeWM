@@ -5,7 +5,8 @@
 // tiles and else covered at the copy's edge, its sample (kept half a texel inside the
 // sampled rectangle) times the tint, NaN and ±Inf read as 0. An image fixed to the target
 // (`meta.w`) lies in the target's units: it is read where the shape's map (`data[4..6]`, a
-// row a word) puts the shape's point, so it stays while the map moves the shape.
+// row a word) puts the shape's point, so it stays while the map moves the shape. Over black
+// (`meta.y`) the shape is opaque, whatever the image shows there.
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
@@ -18,7 +19,7 @@ layout(push_constant) uniform Paint {
     vec4 rect;
     vec4 radii;
     vec4 clip;
-    uvec4 meta;     // 2 (an image), 0, the image tiles, it is fixed to the target
+    uvec4 meta;     // 2 (an image), black lies under it, it tiles, it is fixed to the target
     uvec4 data[7];
 } pc;
 
@@ -63,5 +64,9 @@ void main() {
         alpha *= coverage(rounded_rect(v_local, pc.clip, vec4(0.0)), v_local);
     }
     vec2 at = pc.meta.w == 1u ? on_target(v_local) : v_local;
-    o = image(at) * alpha;
+    vec4 color = image(at);
+    if (pc.meta.y == 1u) {
+        color.a = 1.0;
+    }
+    o = color * alpha;
 }

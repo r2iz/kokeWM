@@ -551,6 +551,55 @@ fn cursor_only_frames_respect_cursor_deadlines_but_cannot_release_pending_conten
     }
 }
 
+/// Between the frames of a slow program, another flip (a gamma ramp's) has its own vblank:
+/// the sequence steps by two from frame to frame, and no driver repeated anything.
+#[test]
+fn a_vblank_of_another_flip_is_no_driver_duplication() {
+    let repeats = |tell: bool| {
+        let mut lfc = LfcController::new(LfcConfig {
+            compensation_enabled: true,
+            max_repeats_per_frame: 2,
+            active_window: Duration::from_millis(250),
+            enter_hysteresis_frames: 2,
+            exit_margin_mhz: 2_000,
+            driver_duplication_guard: true,
+        });
+        for (at, seq) in [(100, 10), (135, 12), (170, 14)] {
+            if tell {
+                lfc.skip_vblank(Some(seq - 1));
+            }
+            lfc.record_fresh_scene(ms(at), false, Some(RANGE_48_144), true);
+            lfc.record_flip_completion(ms(at + 1), Some(seq), false, Some(RANGE_48_144), true);
+        }
+        lfc.next_repeat_deadline(ms(172), Some(RANGE_48_144), true, false, false)
+    };
+
+    assert_eq!(repeats(false), None, "taken for the driver's");
+    assert!(repeats(true).is_some());
+}
+
+/// A flip that shows no new frame (a gamma ramp's) may come while the limiter holds one: the
+/// hold's end asks for nothing while that flip is pending, and the vblank draws the frame.
+#[test]
+fn a_limiter_hold_that_ends_under_another_flip_does_not_wake_the_loop() {
+    let mut c = VblankClock::new(Duration::from_millis(7), LIMITS);
+    c.set_variable(Some(vrr_144()));
+    c.set_min_frame_interval(Some(Duration::from_millis(11)));
+    assert!(c.handle(Damage, ms(100)).render.is_some());
+    c.handle(QUEUED, ms(100));
+    c.handle(shown(ms(101)), ms(101));
+    c.handle(FrameDone, ms(101));
+    assert_eq!(c.handle(Damage, ms(103)).timer, Some(ms(111)));
+
+    let pending = c.handle_repeat_presented(PresentOutcome::Queued, ms(110));
+
+    let watch = ms(1110);
+    assert_eq!(pending.timer, Some(watch), "the flip's own watch alone");
+    let after = c.handle(Timer, ms(111));
+    assert_eq!((after.render, after.timer), (None, Some(watch)));
+    assert!(c.complete_flip(ms(115), ms(115)).render.is_some());
+}
+
 #[test]
 fn vblank_clock_limiter_deadline_preserves_callbacks_and_reports_deadline_error() {
     let mut c = VblankClock::new(Duration::from_millis(7), LIMITS);

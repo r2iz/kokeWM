@@ -20,6 +20,7 @@ use tempfile::TempDir;
 
 use super::{Effect, PassKind};
 use crate::app::clock::MonotonicClock;
+use crate::app::clock::pinned::Pin;
 use crate::app::frame_times::SettledWork;
 use crate::app::overview::Mode;
 use crate::app::policy::bridge::{Effect as Apply, policy_window};
@@ -288,11 +289,13 @@ fn a_minimize_squeezes_only_through_its_trial() {
             output,
             Redraw::Submitted(FrameId(opened.since_origin().as_nanos() as u64)),
         );
+        // The clock stands still: the trial's marker may wait for the disk longer than the
+        // squeeze takes.
+        let _pin = Pin::at(opened);
         client.set_minimized(toplevel).expect("minimized");
         fixture.roundtrip(&mut client).expect("a roundtrip");
         // Halfway, within the simulation's longest step (a longer one jumps to the ends).
-        let minimized = MonotonicClock.now().max(opened);
-        let halfway = minimized
+        let halfway = opened
             .checked_add(Duration::from_millis(250))
             .expect("a time");
         let scene = fixture.state_mut().scene_at(output, halfway);

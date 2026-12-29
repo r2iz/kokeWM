@@ -287,8 +287,10 @@ impl State {
         }
         let world = self.policy_world();
         let now = self.policy.now();
-        let outputs = &self.outputs;
-        let kind = bridge::toplevel(window, action, |output| outputs.get(output).is_some());
+        let (outputs, desk) = (&self.outputs, self.windows.desk(window));
+        // A client's word takes no window to a virtual output, nor off one.
+        let there = |output| outputs.get(output).is_some() && outputs.desk_of(output) == desk;
+        let kind = bridge::toplevel(window, action, there);
         let request = self.policy.port.request(kind, &world, now);
         let asked = Asked {
             window,

@@ -62,6 +62,7 @@ use crate::input::{InputEvent, KeySource};
 use crate::protocols::idle_notify::{
     self, IdleKind, IdleNotification, IdleNotificationId, IdleNotifyHandler,
 };
+use crate::wm::Desk;
 use timers::{IdleTimers, Inhibition};
 
 /// A watcher of the seat's idleness.
@@ -155,7 +156,7 @@ impl State {
         let inhibition = Inhibition {
             surfaces: surfaces || !self.idle.programs.is_empty(),
             fullscreen,
-            dark: self.outputs.lit().next().is_none(),
+            dark: !self.outputs.monitors().any(|(_, entry)| entry.lit),
         };
         self.idle.timers.set_inhibition(inhibition, now);
         for watch in self.idle.timers.due(now) {
@@ -274,20 +275,20 @@ impl State {
         self.idle.timers.add(watch, countdown.timeout, obeys, now);
     }
 
-    /// Whether a fullscreen window is shown in front on a lit output.
+    /// Whether a fullscreen window is shown in front on a lit monitor.
     fn fullscreen_shown(&self) -> bool {
         if !self.any_shown_fullscreen() {
             return false;
         }
-        self.outputs.lit().any(|(_, entry)| {
-            let area = entry.frame.logical_rect().to_f64();
-            self.has_front_fullscreen(&area)
-        })
+        self.outputs
+            .monitors()
+            .any(|(id, entry)| entry.lit && self.has_front_fullscreen(id))
     }
 
-    /// Whether an inhibitor on `surface` counts: the surface is visible on a lit output. It
-    /// is mapped (it and each surface up to its root hold a buffer: idle-inhibit-unstable-v1
-    /// honours no inhibitor of an unmapped surface), and its root shows there.
+    /// Whether an inhibitor on `surface` counts: the surface is visible on a lit monitor (who
+    /// watches a virtual output does not sit at this seat). It is mapped (it and each surface
+    /// up to its root hold a buffer: idle-inhibit-unstable-v1 honours no inhibitor of an
+    /// unmapped surface), and its root shows there.
     fn inhibitor_counts(&self, surface: &WlSurface) -> bool {
         let mut part = Some(surface.clone());
         while let Some(current) = part {
@@ -300,9 +301,10 @@ impl State {
         let Some(shown) = self.visible_rect(&root_surface(surface)) else {
             return false;
         };
-        self.outputs
-            .lit()
-            .any(|(_, entry)| entry.frame.logical_rect().to_f64().intersects(&shown))
+        self.surface_desk(surface) == Desk::Monitors
+            && (self.outputs.monitors()).any(|(_, entry)| {
+                entry.lit && entry.frame.logical_rect().to_f64().intersects(&shown)
+            })
     }
 
     /// Where the surface tree of `root` shows on the desktop, if anywhere: a lock surface's
@@ -319,15 +321,13 @@ impl State {
         let id = self
             .window_of(root)
             .or_else(|| self.popup_window_of(root))?;
-        let at = self.windows.shown_at(id)?;
-        let size = self.frame_size(self.windows.get(id)?.window());
-        Rect::new(at, size).ok()
+        self.shown_frame(id)
     }
 }
 
 /// Whether input `event` is the user's activity: a physical or remote key (excluding
 /// input method handback), the pointer's motion (relative too), buttons and scrolls,
-/// touchpad gestures, and a tablet's tool. A nested host's keyboard entering, the pointer
+/// touchpad gestures, a tablet's tool, and fingers. A nested host's keyboard entering, the pointer
 /// leaving or a reset at a pause is not.
 fn is_activity(event: &InputEvent) -> bool {
     match event {
@@ -339,13 +339,15 @@ fn is_activity(event: &InputEvent) -> bool {
         | InputEvent::PointerButton { .. }
         | InputEvent::PointerAxis(_)
         | InputEvent::Tablet(_)
+        | InputEvent::Touch(_)
         | InputEvent::Gesture(_)
         | InputEvent::DeviceGesture(..) => true,
         InputEvent::KeyboardReset { .. }
         | InputEvent::PointerReset
         | InputEvent::PointerLeft
         | InputEvent::DeviceAdded(_)
-        | InputEvent::DeviceRemoved(_) => false,
+        | InputEvent::DeviceRemoved(_)
+        | InputEvent::Switch(_) => false,
     }
 }
 

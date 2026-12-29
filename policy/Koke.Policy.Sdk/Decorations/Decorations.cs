@@ -136,10 +136,10 @@ sealed class DecorationSet
         /// <summary>Whether the declaration was sent again for an image kokeWM did not hold (once).</summary>
         public bool Resent { get; set; }
 
-        /// <summary>The atoms the windows' rebuilds read first, which its declarations hold since.</summary>
-        public List<UiAtom> Learned { get; } = [];
+        /// <summary>What the windows' rebuilds read first, which its declarations hold since.</summary>
+        public Learned Learned { get; } = new();
 
-        /// <summary>Whether a rebuild learned an atom since the slot was declared.</summary>
+        /// <summary>Whether a rebuild learned something since the slot was declared.</summary>
         public bool Relearned { get; set; }
 
         void Changed() => Dirty = true;
@@ -348,13 +348,23 @@ sealed class DecorationSet
         Relearn(changes, slot);
     }
 
-    // The slot declared again with the atoms its windows' rebuilds learned (after the answers
-    // that read them as false): kokeWM switches on them, or tells them as rebuild inputs, since.
+    // The slot declared again with what its windows' rebuilds learned (after the answers that went
+    // without it): kokeWM switches on it, or tells it as rebuild inputs, since. The slot's own tree
+    // is the same with the texts, which are declared though it cannot be made again with the atoms.
     void Relearn(Changes changes, Slot slot)
     {
         if (!slot.Relearned) return;
         slot.Relearned = false;
         _context.Ui.Undoable(() => slot.Relearned = true);
+        var (declared, learned) = (slot.Declared!, slot.Learned);
+        var now = learned.Atoms.All(declared.Knows) ? null : WithLearned(changes, slot);
+        now ??= declared.RebuiltOn(learned.Title, learned.AppId);
+        if (!ReferenceEquals(now, declared)) Send(changes, Declare(slot, now));
+    }
+
+    // The slot's declaration with all that was learned; null when it cannot be declared so.
+    Compiled? WithLearned(Changes changes, Slot slot)
+    {
         Compiled compiled;
         try
         {
@@ -363,14 +373,14 @@ sealed class DecorationSet
         catch (DecorationException e)
         {
             _context.Log.WriteLine($"{slot.Decoration.GetType().Name}: a rebuild read state its declaration does not hold, and it cannot be declared with it: {e.Message}");
-            return;
+            return null;
         }
         if (OverBudget(slot, compiled) is { } over)
         {
             _context.Log.WriteLine($"{slot.Decoration.GetType().Name}: a rebuild read state its declaration does not hold, and declared with it the declarations would hold more than {over} in all their slots");
-            return;
+            return null;
         }
-        Send(changes, Declare(slot, compiled));
+        return compiled;
     }
 
     // The patch of `window`'s tree, for its rebuild inputs `atoms`, against the slot's: an empty
@@ -385,21 +395,21 @@ sealed class DecorationSet
             return null;
         }
         Compiled? tree;
-        IReadOnlyList<UiAtom> unknown;
+        Unheld unheld;
         try
         {
-            (tree, unknown) = Precompute.Window(slot.Decoration, _limits, deadline, declared, atoms, info.Title, info.AppId, Stage5);
+            (tree, unheld) = Precompute.Window(slot.Decoration, _limits, deadline, declared, atoms, info.Title, info.AppId, Stage5);
         }
         catch (DecorationException e)
         {
             return KeepsTheSlots(slot, window, $"cannot be built: {e.Message}");
         }
-        foreach (var atom in unknown.Where(a => !slot.Learned.Contains(a)))
+        if (slot.Learned.Add(unheld)) slot.Relearned = true;
+        if (tree is null)
         {
-            slot.Learned.Add(atom);
-            slot.Relearned = true;
+            bool asked = unheld.Title || unheld.AppId;
+            return KeepsTheSlots(slot, window, asked ? "is to be built with the title or the app id, which it is asked again with" : "is past the precompute's limits");
         }
-        if (tree is null) return KeepsTheSlots(slot, window, "is past the precompute's limits");
         if (TreeDiff.Ops(declared.Decoration.Root, tree.Decoration.Root) is not { } ops)
             return KeepsTheSlots(slot, window, "has a root of another id than the slot's, which no window's patch makes");
         slot.Keep(window, atoms, tree);

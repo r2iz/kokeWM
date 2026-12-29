@@ -233,7 +233,8 @@ pub enum ImageAnchor {
 
 /// An image fill ([`Paint::Image`]): the sampled rectangle of the texture stretched over
 /// `copy` (in the shape's units, or the target's: `anchor`), repeated across the plane if
-/// `tile`, else drawn once (nothing outside it), then multiplied by `tint`.
+/// `tile`, else drawn once (nothing outside it), then multiplied by `tint`, over nothing or
+/// `over_black`.
 /// [`ImageFit::place`] gives `copy` and `tile` from the frame the image is fixed to (a
 /// node's box, the window, the output).
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -246,6 +247,9 @@ pub struct ImagePaint {
     pub anchor: ImageAnchor,
     /// Whether the copies repeat in both directions.
     pub tile: bool,
+    /// Whether opaque black lies under it: the shape is opaque then, whatever the image shows
+    /// there, its edges covered once.
+    pub over_black: bool,
     /// Multiplies the premultiplied samples: `[a; 4]` is an opacity of `a`.
     pub tint: Premultiplied,
     /// The filter.

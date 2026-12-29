@@ -26,8 +26,8 @@ use koke_geom::{
 };
 use koke_render::ops::{
     BackdropEffect as RenderEffect, CornerRadii, CrossfadeDraw, DrawOp, Filter, MeshDraw,
-    PlaneDraw, PlanePlace, Premultiplied, RoundedRect, Sampling, ScanoutOp,
-    SdfShape as RenderShape, TextureColor, TextureDraw,
+    Piece as RenderPiece, PlaneDraw, PlanePlace, Premultiplied, RoundedRect, Sampling, ScanoutOp,
+    SdfShape as RenderShape, SkyDraw, TextureColor, TextureDraw,
 };
 use smithay::backend::allocator::Fourcc as DrmFourcc;
 use smithay::backend::renderer::{Color32F, TextureFilter};
@@ -37,6 +37,8 @@ use super::formats::is_opaque;
 use crate::elements::effect::{
     BackdropEffect, MeshEffect, PlaneEffect, PlaneTexture, RoundedArea, SdfShape, ShapePlace,
 };
+use crate::elements::fold::Piece;
+use crate::elements::sky::SkyLook;
 use crate::geom_bridge::{
     buffer_size_from_smithay, buffer_src_from_smithay, rect_from_smithay, size_from_smithay,
     transform_from_smithay,
@@ -547,6 +549,19 @@ impl<T> PlaneSource<T> {
     )
 )]
 impl FrameSpace {
+    /// `EffectOps::begin_pieces`: `pieces` on the framebuffer.
+    pub(crate) fn pieces(&self, pieces: &[Piece]) -> Option<Vec<RenderPiece>> {
+        let physical = self.physical_map()?;
+        let on_framebuffer = |piece: &Piece| {
+            let [a, b, c, d] = piece.part.map(|p| physical.map(p).ok());
+            Some(RenderPiece {
+                part: [a?, b?, c?, d?],
+                map: framebuffer_homography(&physical, &piece.map)?,
+            })
+        };
+        pieces.iter().map(on_framebuffer).collect()
+    }
+
     /// The map of output-physical points onto the framebuffer.
     pub(crate) fn physical_map(&self) -> Option<Homography<OutputPhysical, Framebuffer>> {
         let size = self.output()?.size();
@@ -838,6 +853,35 @@ impl FrameSpace {
         })
     }
 
+    /// `EffectOps::draw_sky`: `tex` seen over `dst` as `look` says of the output's points,
+    /// limited to `damage` (relative to `dst`).
+    pub(crate) fn sky<T>(
+        &self,
+        tex: T,
+        look: &SkyLook,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+    ) -> Option<DrawOp<T>> {
+        let back = self.physical_map()?.inverse()?.rows();
+        let view = look
+            .view
+            .map(|row| [0, 1, 2].map(|c| (0..3).map(|k| row[k] * back[k][c]).sum()));
+        let damage = self.damage_on_dst(dst, damage);
+        if damage.is_empty() {
+            return None;
+        }
+        Some(DrawOp::Sky {
+            tex,
+            draw: SkyDraw {
+                dst: self.onto_framebuffer(rect_from_smithay(dst).ok()?)?,
+                view,
+                wrap: look.wrap,
+                alpha: look.alpha,
+            },
+            damage,
+        })
+    }
+
     /// `ScanoutOps::draw_on_scanout`: as [`FrameSpace::sdf`], where the shape lies.
     pub(crate) fn shape_on_scanout<T>(
         &self,
@@ -1057,6 +1101,12 @@ pub(crate) fn replay<T: Clone>(
                     dst,
                     damage,
                 } => return [space.sdf(shape, place, *dst, damage), None],
+                RecordedOp::Sky {
+                    texture: recorded,
+                    look,
+                    dst,
+                    damage,
+                } => return [space.sky(texture(recorded), look, *dst, damage), None],
                 RecordedOp::Clear { color, at } => FrameCall::Clear { color: *color, at },
                 RecordedOp::Solid { dst, damage, color } => FrameCall::Solid {
                     dst: *dst,
@@ -1174,6 +1224,80 @@ mod tests {
 
     const RED: Color32F = Color32F::new(0.5, 0.0, 0.0, 0.5);
 
+    /// Under every output transform a piece is drawn on the framebuffer where it is on the
+    /// output, turned, whole: its corners and its middle.
+    #[test]
+    fn pieces_turn_with_the_output() {
+        let piece = Piece {
+            part: [(10.0, 5.0), (70.0, 8.0), (12.0, 55.0), (66.0, 60.0)]
+                .map(|(x, y)| Point::new(x, y)),
+            map: Homography::from_rows([[0.9, 0.1, 4.0], [-0.05, 1.1, 7.0], [1e-3, 2e-4, 1.0]]),
+        };
+        for t in TRANSFORMS {
+            let s = FrameSpace {
+                output_size: (300, 200).into(),
+                render_transform: t,
+            };
+            let physical = s.physical_map().expect("a map");
+            let drawn = s.pieces(&[piece]).expect("pieces");
+            let [on_framebuffer] = &drawn[..] else {
+                panic!("{t:?}: {drawn:?}");
+            };
+            let middle = Point::new(40.0, 32.0);
+            let points = piece.part.into_iter().chain([middle]);
+            let mapped = (on_framebuffer.part.into_iter())
+                .chain([physical.map(middle).expect("on the framebuffer")]);
+            for (p, q) in points.zip(mapped) {
+                let seen = piece.map.map(p).expect("seen");
+                let seen = physical.map(seen).expect("on the framebuffer");
+                let drawn = on_framebuffer.map.map(q).expect("drawn");
+                assert!(
+                    (drawn.x() - seen.x()).hypot(drawn.y() - seen.y()) < 1e-9,
+                    "{t:?}: {drawn:?} for {seen:?}"
+                );
+            }
+        }
+    }
+
+    /// The output shows each direction of the sky at the same point, whichever of the eight
+    /// ways it is turned.
+    #[test]
+    fn a_turned_output_sees_the_same_sky() {
+        let look = SkyLook {
+            view: [[0.02, 0.001, -0.9], [0.0, 0.03, -0.6], [-0.004, 0.002, 1.0]],
+            wrap: koke_render::ops::SkyWrap::Around,
+            alpha: 0.5,
+        };
+        let upright = SkyDraw {
+            dst: fb(0, 0, 60, 60),
+            view: look.view,
+            wrap: look.wrap,
+            alpha: look.alpha,
+        };
+        let image = GeomSize::new(361, 180).unwrap();
+        for t in TRANSFORMS {
+            let s = space(t);
+            let place = phys(0, 0, 60, 60);
+            let Some(DrawOp::Sky { tex, draw, damage }) = s.sky(7u32, &look, place, &[place])
+            else {
+                panic!("{t:?}: a sky");
+            };
+            assert_eq!((tex, draw.wrap, draw.alpha), (7, look.wrap, look.alpha));
+            let whole = s.onto_framebuffer(rect_from_smithay(place).unwrap());
+            assert_eq!(Some(draw.dst), whole, "{t:?}");
+            assert_eq!(damage, s.damage_on_dst(place, &[place]), "{t:?}");
+            let map = s.physical_map().expect("a map");
+            for (x, y) in [(0.5, 0.5), (59.5, 0.5), (12.5, 40.5), (30.0, 30.0)] {
+                let there = map.map(koke_geom::Point::new(x, y)).expect("a point");
+                let seen = draw.texture_point(there, image).expect("a direction");
+                let expected = upright.texture_point(koke_geom::Point::new(x, y), image);
+                let expected = expected.expect("a direction");
+                let off = (seen.x() - expected.x()).hypot(seen.y() - expected.y());
+                assert!(off < 1e-6, "{t:?} at ({x}, {y}): {seen:?} for {expected:?}");
+            }
+        }
+    }
+
     /// A panel's text keeps upright and texel for pixel on an output of each of the eight
     /// transforms: a texel of its corner goes where the output shows that corner.
     #[test]
@@ -1244,6 +1368,7 @@ mod tests {
                 from: rect(10.0, 5.0, 70.0, 40.0),
                 to: rect(48.0, 59.0, 52.0, 60.0),
                 t: 0.5,
+                leads: koke_render::ops::SqueezeLead::Bottom,
             },
         ];
         // Where the shape lies, and placed as a turned window that slides is (CP-M4-4 R1-1).
@@ -1868,6 +1993,7 @@ mod tests {
                 from: koke_geom::Rect::from_edges(0.0, 0.0, 20.0, 10.0).expect("a rect"),
                 to: koke_geom::Rect::from_edges(0.0, 0.0, 20.0, 10.0).expect("a rect"),
                 t: 0.0,
+                leads: koke_render::ops::SqueezeLead::Bottom,
             },
             map: koke_geom::Affine2::identity(),
             part: crate::elements::effect::MeshPart::WHOLE,

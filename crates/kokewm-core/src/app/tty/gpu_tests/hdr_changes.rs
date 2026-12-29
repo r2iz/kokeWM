@@ -14,6 +14,7 @@ use std::path::Path;
 
 use koke_color::OutputColor;
 use koke_geom::Scale120;
+use koke_gpu::testing::GpuSlot;
 use koke_ipc::reply::{self, Outputs};
 use koke_ipc::{ErrorCode, OutputSelector, Request, Response, Value};
 use smithay::backend::allocator::Fourcc;
@@ -603,5 +604,29 @@ fn output_test_after_a_rolled_back_switch_tests_the_head_in_sdr() {
     assert_eq!(s.app.shown, shown);
     assert_eq!(format!("{:?}", s.app.wishes), wishes);
     s.until_no_flip_pending("the frames are flipped");
+    s.end();
+}
+
+/// KMS drives the last head left no more in the mode chosen for its HDR: it is lit in the one
+/// wanted for its SDR, which may be another.
+#[test]
+fn the_last_head_refused_in_hdr_is_lit_in_the_mode_wanted_for_sdr() {
+    let _slot = GpuSlot::acquire();
+    let dir = with_outputs(&FAST_HDR_DESK.replace("position = [600, 0]", "enabled = false"));
+    let mut s = on_fast_desk(dir.path());
+    s.until_no_flip_pending("the first frame is flipped");
+    assert!(s.shows_hdr(DP2).0);
+    let slow = mode_facts(600, 360, 60_000, true);
+    s.app.kms.refuse_chains_in(DP2.0, slow);
+    s.app.kms.set_connected(DP2.0, false);
+    s.udev.connectors_changed();
+    s.until_app("it went", |s| s.heads_on().is_empty());
+    s.app.kms.set_connected(DP2.0, true);
+    s.udev.connectors_changed();
+
+    s.until_app("it is lit", |s| s.heads_on() == [DP2]);
+    let shown = s.app.shown.enabled(DP2).expect("the head");
+    assert_eq!(shown.mode.refresh_mhz, 143_998);
+    assert_eq!(shown.color, DesiredColor::Sdr);
     s.end();
 }

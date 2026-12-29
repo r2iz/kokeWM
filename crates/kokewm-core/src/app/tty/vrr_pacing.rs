@@ -302,6 +302,13 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         }
     }
 
+    /// A gamma ramp's flip completed on `head`: neither a frame nor a repeat to its pacing.
+    pub(super) fn vrr_ramp_flipped(&mut self, head: HeadId, vblank_seq: Option<u32>) {
+        if let Some((pacing, _, _)) = self.heads.pacing_of(head) {
+            pacing.controller_mut().on_other_flip(vblank_seq);
+        }
+    }
+
     /// Records a failed present/flip on `head`, cancelling any pending software repeats.
     pub(super) fn vrr_present_failed(&mut self, head: HeadId) {
         if let Some((pacing, _, _)) = self.heads.pacing_of(head) {

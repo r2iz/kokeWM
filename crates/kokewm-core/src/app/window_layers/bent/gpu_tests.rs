@@ -130,6 +130,7 @@ fn a_rounded_cube_client_keeps_its_popup_outside_the_client_mask() {
             faces: vec![SceneFace {
                 part: 0,
                 map: koke_geom::Homography::identity(),
+                fold: None,
                 brightness: 1.0,
                 fill: Id::new(),
                 windows,

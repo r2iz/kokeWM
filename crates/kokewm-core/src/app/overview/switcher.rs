@@ -153,11 +153,7 @@ impl State {
     /// the mode): it opens on the output under the pointer (else the focused window's) on
     /// the window next to the focused one (before it), unless the output has no window.
     pub(crate) fn switch(&mut self, backward: bool) {
-        let Some(output) = self.pointer_output().or_else(|| {
-            self.windows
-                .focus()
-                .and_then(|id| self.windows.output_of(id))
-        }) else {
+        let Some(output) = self.overview_monitor() else {
             return;
         };
         let order = self.windows.on_output(output);

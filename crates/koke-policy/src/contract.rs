@@ -8,7 +8,7 @@
 //! policy gives (callbacks, groups, snap zones, cursors, UI nodes) are that policy's.
 //!
 //! The contract grows by versions (ADR-022 decision 2): what version 2 (M4), version 3 (M6),
-//! version 4 (M7) and version 5 (M8) added says so, and [`Command::version`], [`RequestKind::version`],
+//! version 4 (M7), version 5 (M8) and the versions after it added says so, and [`Command::version`], [`RequestKind::version`],
 //! [`Event::version`] and [`FromPolicy::version`] tell which version a message needs.
 
 mod animation;
@@ -18,6 +18,7 @@ mod effect;
 mod groups;
 mod image;
 mod limits;
+mod overlay;
 mod overview;
 mod shader;
 mod simulation;
@@ -41,6 +42,7 @@ pub use effect::{
 pub use groups::{ActivateGroupReply, GridCell, GroupDecl, GroupId, GroupSwitchCause};
 pub use image::DeclareImage;
 pub use limits::DeclarationLimits;
+pub use overlay::{Overlay, OverlayAnchor, OverlayId, PolicyMessage, ShowOverlay};
 pub use overview::{
     DeclareOverview, OverviewAction, OverviewBody, OverviewClosing, OverviewCommand,
     OverviewCommandKind, OverviewCustom, OverviewDrag, OverviewEntry, OverviewInput,
@@ -121,6 +123,12 @@ pub struct HeadIdentity {
 }
 
 impl HeadIdentity {
+    /// Whether it is no monitor but an output kokeWM made for a share of the screen, which
+    /// nobody sees but those the screen is shared with: nothing goes there unasked.
+    pub fn is_virtual(&self) -> bool {
+        self.make == "kokeWM" && self.model == "Virtual"
+    }
+
     /// Whether `other` is the same monitor: the same make and model, and the same serial
     /// when either has one (on any connector), else the same connector. Any non-empty serial
     /// counts, a placeholder one too.
@@ -181,15 +189,22 @@ pub struct Home {
 }
 
 impl Home {
-    /// Whether a window keeps this home when a `Place` moves it from `from` to `to` among
-    /// `outputs` (the output a window is on for its home is the one it overlaps more than any
-    /// other: none when two overlap it equally, unlike [`crate::groups::output_of`]'s tie).
+    /// Whether a window on output `now` keeps this home when a `Place` moves it from `from` to
+    /// `to` among `outputs` (the output a window is on for its home is the one it overlaps more
+    /// than any other: none when two overlap it equally, unlike [`crate::groups::output_of`]'s
+    /// tie).
     /// It does not when it lands on its home's monitor, nor when it lands on another output
     /// than the one it was on; it does when it stays on its output, or lands on none, or
     /// comes from none.
-    pub fn kept_by_place(&self, from: &Rect, to: &Rect, outputs: &[OutputInfo]) -> bool {
+    pub fn kept_by_place(
+        &self,
+        now: Option<PolicyOutputId>,
+        from: &Rect,
+        to: &Rect,
+        outputs: &[OutputInfo],
+    ) -> bool {
         let output = |rect: &Rect| {
-            let id = crate::groups::sole_output_of(rect, outputs)?;
+            let id = crate::groups::sole_output_of(rect, now, outputs)?;
             outputs.iter().find(|o| o.id == id)
         };
         let Some(on) = output(to) else {
@@ -412,6 +427,8 @@ pub enum DeclarationKind {
     Overview,
     /// [`FromPolicy::DeclareShader`]. Version 4.
     Shader,
+    /// [`Command::ShowOverlay`]. Version 8.
+    Overlay,
 }
 
 impl DeclarationKind {
@@ -426,6 +443,7 @@ impl DeclarationKind {
             | Self::SimulationRule
             | Self::Overview
             | Self::Shader => 4,
+            Self::Overlay => 8,
         }
     }
 }
@@ -575,6 +593,9 @@ pub enum Event {
     /// window): at most one ring of a client in 500 ms is told. Version 7: a session of a
     /// lower version is not sent it ([`crate::tier::outgoing`]).
     Bell(Option<PolicyWindowId>),
+    /// The user sent the policy a message, within the bounds of [`crate::message`]. Version 8: a
+    /// session of a lower version is not sent it ([`crate::tier::outgoing`]).
+    Message(PolicyMessage),
 }
 
 impl Event {
@@ -597,6 +618,7 @@ impl Event {
             Self::OverviewCustom(_) | Self::ShaderRejected(_) => 4,
             Self::PointerHover { .. } => 5,
             Self::Bell(_) => 7,
+            Self::Message(_) => 8,
         }
     }
 }
@@ -985,6 +1007,9 @@ pub enum Command {
         /// Its edges.
         edges: TiledEdges,
     },
+    /// Shows an overlay for a time, or lets it go now: no declaration, but checked, as one is,
+    /// after the batch ([`crate::overlay`]). Version 8.
+    ShowOverlay(Box<ShowOverlay>),
 }
 
 impl Command {
@@ -1019,6 +1044,7 @@ impl Command {
             Self::Overview(_) => "OverviewCommand",
             Self::WarpCursor(_) => "WarpCursor",
             Self::SetTiled { .. } => "SetTiled",
+            Self::ShowOverlay(_) => "ShowOverlay",
         }
     }
 
@@ -1066,6 +1092,7 @@ impl Command {
             | Self::SetSimulationRules(_)
             | Self::Overview(_) => 4,
             Self::WarpCursor(_) | Self::SetTiled { .. } => 6,
+            Self::ShowOverlay(_) => 8,
         }
     }
 }

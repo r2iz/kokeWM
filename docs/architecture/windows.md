@@ -18,7 +18,7 @@
 
 ## ポリシーへの問い合わせ
 
-C# ホストが `Hello` で対応バージョンの範囲を送り、[`koke-policy::session`](../../crates/koke-policy/src/session.rs) が双方で使える最新バージョンを選ぶ。コンポジタはバージョン 2〜7 に対応する。共通のバージョンがなければ接続を拒否する。
+C# ホストが `Hello` で対応バージョンの範囲を送り、[`koke-policy::session`](../../crates/koke-policy/src/session.rs) が双方で使える最新バージョンを選ぶ。コンポジタはバージョン 2〜8 に対応する。共通のバージョンがなければ接続を拒否する。
 
 接続時にウィンドウや出力の状態をまとめた `World` を送り、その後は要求やイベントに先立って差分を送る。ホストが `Resync` を要求すると全体を再送する。
 
@@ -77,12 +77,25 @@ C# ホストが `Hello` で対応バージョンの範囲を送り、[`koke-poli
 
 上限や条件は [ADR-035](../adr/0035-small-window-protocols-and-tier-7.md) を参照。
 
+## ポリシーのオーバーレイとメッセージ(Tier 8)
+
+- `kokectl policy message` の要求は [`app::ipc::answer`](../../crates/kokewm-core/src/app/ipc/answer.rs) が受け、[`app::policy::messages`](../../crates/kokewm-core/src/app/policy/messages.rs) が上限とホストの状態を確かめて `Event::Message` として送る。
+- `bundle::check` は `ShowOverlay` をほかのコマンドから取り分ける。[`koke_policy::overlay`](../../crates/koke-policy/src/overlay.rs) が 1 つずつ検査し、[`app::osd`](../../crates/kokewm-core/src/app/osd.rs) が寿命と配置を持つ。ウィンドウではないので、`wm::Windows` にも入力の当たり判定にも載らない。
+- レイアウトとモーションは装飾と同じ `koke-ui` と `app::ui::playback` で進める。`app::ui::paint` には、どのウィンドウにもない `WindowId` で載せる。
+- [`app::osd::layer`](../../crates/kokewm-core/src/app/osd/layer.rs) は、内容が変わったときだけ 1 枚のオフスクリーン画像に描く。フレームではその画像を不透明度付きでスキャンアウト専用の列に加える。フェード中は画像を描き直さない。
+
+寿命、重なり順、上限の理由は [ADR-047](../adr/0047-policy-overlays-and-messages.md) を参照。
+
 ## 入力とフォーカス
 
 ポリシーはフォーカスするウィンドウを選ぶ。キーボード入力を受け取るサーフェスは、ロック画面、パネル、ポップアップのグラブも考慮して [`app::focus`](../../crates/kokewm-core/src/app/focus.rs) が決める。
 
 - [`app::input`](../../crates/kokewm-core/src/app/input.rs) は libinput、Nested のホスト、テストからの入力を同じ経路で処理する。キーをショートカットとして消費した場合、キーを離したイベントだけがクライアントに届くことはない。
 - [`app::input::tablet`](../../crates/kokewm-core/src/app/input/tablet.rs) はペンの位置へポインターを移動する。tablet-v2 に対応したクライアントの上ではペンのイベントだけを送り、それ以外の場所ではペンをポインターとして扱う([ADR-043](../adr/0043-drawing-tablets.md))。
+- [`app::input::touch`](../../crates/kokewm-core/src/app/input/touch.rs) は指を、`wl_touch` に対応したクライアントにはそのまま渡し、それ以外の場所ではポインターとして扱う([ADR-050](../adr/0050-touch-screens.md))。
+- [`app::tty::devices`](../../crates/kokewm-core/src/app/tty/devices.rs) は接続中の入力機器に、[`config::device`](../../crates/kokewm-core/src/config/device.rs) が選んだ機器ごとの設定を適用し、結果を `kokectl input-devices` に渡す。液晶タブレットのモニターは [`input::own_screen`](../../crates/kokewm-core/src/input/own_screen.rs) が探す([ADR-049](../adr/0049-input-devices.md))。
+- [`app::tty::lid`](../../crates/kokewm-core/src/app/tty/lid.rs) はノート PC のふたの状態を [`OutputWishes`](../../crates/kokewm-core/src/app/profiles/wishes.rs) に伝える。`OutputWishes` は、ほかにデスクトップを表示する出力があるときだけ内蔵パネルを無効にする。
+- [`app::tty::last_lit`](../../crates/kokewm-core/src/app/tty/last_lit.rs) はモニターごとに最後に映ったモードと色を覚える。望まれた設定で点灯できる出力が 1 台もないとき、この設定か、ほかのモードの SDR で点ける([ADR-019](../adr/0019-outputs-hotplug-and-frame-clock.md))。
 - [`app::global_shortcuts`](../../crates/kokewm-core/src/app/global_shortcuts.rs) は、フォーカスのないアプリにも割り当てたキーの押下と解放を知らせる。物理キーボードのキーだけを使い、設定のキーバインドを優先する([ADR-037](../adr/0037-global-shortcuts-portal.md))。
 - [`app::input::remote`](../../crates/kokewm-core/src/app/input/remote.rs) はポータル経由のリモート操作を受け取り、[`app::input::capture`](../../crates/kokewm-core/src/app/input/capture.rs) はポインターが画面の端を越えた後の入力を、別のマシンに送信するアプリへ渡す。どちらも `Mod+Shift+F12` で終了する([ADR-042](../adr/0042-remote-desktop-and-input-capture.md))。
 - [`app::activation`](../../crates/kokewm-core/src/app/activation.rs) はアクティベーション要求時にトークンの有効期限を確認する。ポリシーの応答を待つ間にも入力やロック状態は変わるため、適用前にもう一度フォーカスを移せるか判定する。

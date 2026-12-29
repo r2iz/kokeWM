@@ -36,7 +36,9 @@ public sealed class Changes
 
     /// <summary>
     /// Gives window <paramref name="id"/> <paramref name="rect"/>, unless it has it and keeps its
-    /// home; it is then on the output it overlaps most. As kokeWM keeps it, the window has no
+    /// home; it is then on the output it overlaps most. The outputs are the monitors: a rectangle over a virtual
+    /// output (<see cref="WorldQueries.IsVirtual"/>) takes no window there (kokeWM puts it on the nearest monitor),
+    /// but one that is on it stays on it while it is over it. As kokeWM keeps it, the window has no
     /// home from there on if the output it overlaps more than any other shows its home monitor (it
     /// is home) or is another output than the one it was on (moved to another screen); a place
     /// that leaves it on the output it is on, or on none (or on two equally), or takes it from
@@ -52,10 +54,10 @@ public sealed class Changes
     public Changes Place(WindowId id, Rect rect, Transition? transition)
     {
         if (Window(id) is not { } window) return this;
-        bool gone = window.Home is { } home && World.SoleOutputOf(rect) is { } on
-            && (Monitor.Of(on.Identity) == Monitor.Of(home.Head) || World.SoleOutputOf(window.Rect) is { } was && was.Id != on.Id);
+        bool gone = window.Home is { } home && World.SoleOutputOf(rect, window.Output) is { } on
+            && (Monitor.Of(on.Identity) == Monitor.Of(home.Head) || World.SoleOutputOf(window.Rect, window.Output) is { } was && was.Id != on.Id);
         if (rect == window.Rect && !gone) return this;
-        Edit(window with { Rect = rect, Output = World.OutputOf(rect)?.Id, Home = gone ? null : window.Home });
+        Edit(window with { Rect = rect, Output = World.OutputOf(rect, window.Output)?.Id, Home = gone ? null : window.Home });
         return Add(new Command.Place(id, rect) { Transition = transition });
     }
 

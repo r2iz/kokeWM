@@ -378,7 +378,7 @@ fn turn_cube(gpu: &mut GpuFixture, at: (f64, f64), dx: f64) {
     fixture.key(KEY_LEFTCTRL, true);
     fixture.button(BTN_LEFT, true);
     move_to(fixture, at.0 + dx, at.1);
-    fixture.inject(InputEvent::PointerLeft);
+    fixture.state_mut().touch_cursor(true);
 }
 
 /// The template of a declared cube's faces: for each group of the row, its panels shown.
@@ -435,6 +435,8 @@ fn a_declared_cube_draws_as_todays_cube_on_the_gpu() {
             u32::from_be_bytes(gpu.fixture().state().config().effects.cube.background.0);
         drop(scene);
         gpu.fixture().state_mut().end_overview(End::VtLeft);
+        gpu.fixture()
+            .button(crate::testkit::input_codes::BTN_LEFT, false);
         gpu.fixture()
             .inject(crate::input::InputEvent::KeyboardReset { held: Vec::new() });
         assert!(gpu.fixture().state().overview_shown().is_none());
@@ -639,7 +641,7 @@ fn the_sample_s_four_modes_open_draw_and_close_on_the_gpu() {
     gpu.fixture().button(BTN_LEFT, true);
     assert_eq!(shown(&mut gpu), Some((Mode::Declared(2), output)));
     // The CPU reference draws no cursor.
-    gpu.fixture().inject(crate::input::InputEvent::PointerLeft);
+    gpu.fixture().state_mut().touch_cursor(true);
     let t = after(MonotonicClock.now(), 1000);
     assert!(gpu.present_at(t), "the row");
     let image = gpu.read_output();

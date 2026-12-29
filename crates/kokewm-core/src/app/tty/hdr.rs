@@ -524,6 +524,12 @@ impl HdrDriver {
         self.states.desired()
     }
 
+    /// Whether the output is driven for `color`, with no switch on its way: asking for it would
+    /// change nothing.
+    pub(crate) fn is_driven_for(&self, color: DesiredColor) -> bool {
+        !self.held() && (self.colors.choice(color)).is_ok_and(|choice| choice == *self.desired())
+    }
+
     /// What the output's screen shows: a frame of the color its frames are drawn for was
     /// shown ([`Self::shown`]).
     pub(crate) fn presented(&self) -> &OutputColorChoice {

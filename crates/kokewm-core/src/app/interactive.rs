@@ -198,6 +198,23 @@ impl InteractiveState {
         })
     }
 
+    /// The pointer was taken from `from` to `to`, not by the user: a move or resize goes on as if
+    /// it had started as far from where it did.
+    pub(super) fn shift(&mut self, from: Point<f64, GlobalLogical>, to: Point<f64, GlobalLogical>) {
+        let by = |p: Point<f64, GlobalLogical>| {
+            Point::new(p.x() + to.x() - from.x(), p.y() + to.y() - from.y())
+        };
+        let Some(dragging) = &mut self.drag else {
+            return;
+        };
+        let (drag, start) = (dragging.drag, dragging.drag.start());
+        if let Ok(start) = Rect::new(by(start.origin()), start.size()) {
+            dragging.drag = drag.rebased(start, by(drag.pointer()));
+        }
+        dragging.pointer = by(dragging.pointer);
+        self.tracked = Some(velocity::Tracked::new(dragging.window));
+    }
+
     /// Window `id` was placed by other means (the policy's command): a resize no longer
     /// places it.
     pub(super) fn unanchor(&mut self, id: WindowId) {
@@ -370,7 +387,7 @@ impl State {
 
     /// The client of `toplevel` asked to move or resize it from the press of `serial`: it
     /// starts if that press is the one the pointer holds now, on one of the client's
-    /// surfaces (as Smithay's examples check).
+    /// surfaces (as Smithay's examples check). A popup's grab lasts on without one.
     pub(super) fn client_interactive(
         &mut self,
         toplevel: &ToplevelSurface,
@@ -378,7 +395,7 @@ impl State {
         interaction: Interaction,
     ) {
         let pointer = self.seat.pointer.clone();
-        if !pointer.has_grab(serial) {
+        if !pointer.has_grab(serial) || self.input.buttons().is_empty() {
             tracing::debug!("a move or resize request names no press the pointer holds");
             return;
         }
@@ -392,8 +409,21 @@ impl State {
             .is_some_and(|(focus, _)| focus.id().same_client_as(&surface.id()));
         if let Some(id) = self.window_of(surface)
             && pressed_on_client
+            && (interaction != Interaction::Move || self.may_go_along(id, self.pointer_desk()))
         {
-            self.begin_interactive(id, interaction, start.button);
+            let away = self.windows.desk(id) != self.pointer_desk();
+            if self.begin_interactive(id, interaction, start.button)
+                && away
+                && interaction == Interaction::Move
+                && let Some(dragging) = self.interactive.drag
+                && let (rect, at) = (dragging.drag.start(), dragging.pointer)
+                && let x = rect.left() + at.x() - start.location.x
+                && let y = rect.top() + at.y() - start.location.y
+                && let Ok(rect) = Rect::new(Point::new(x, y), rect.size())
+            {
+                // The user pushed it off its output before the request came.
+                self.hold_at(dragging, rect);
+            }
         }
     }
 
@@ -609,6 +639,19 @@ impl State {
         }
     }
 
+    /// Window `id` unmapped or went, and is turned no more: a resize of it, held or waiting for
+    /// its client, goes on along the axes its next mapping has.
+    pub(super) fn straighten_unmapped_resize(&mut self, id: WindowId) {
+        if let Some(Dragging { drag, pointer, .. }) =
+            self.interactive.drag.as_mut().filter(|d| d.window == id)
+        {
+            *drag = drag.straightened(*pointer);
+        }
+        if let Some(Anchor { drag, .. }) = self.interactive.anchors.get_mut(&id) {
+            *drag = drag.straightened(drag.pointer());
+        }
+    }
+
     /// Places window `id`, which a resize may still place, as its client took the size of
     /// its latest commit (whose acked configure is `acked`).
     pub(super) fn anchor_resized(&mut self, id: WindowId, acked: Option<Serial>) {
@@ -673,7 +716,8 @@ impl State {
                 }
                 return;
             }
-            Stage::Leaving(_) | Stage::Restoring(_) => return,
+            Stage::Leaving(_) => return,
+            Stage::Restoring(grip) => return self.restored_goes_along(window, grip, at),
         }
         let Some(rect) = drag.rect_at(at) else {
             return;
@@ -681,7 +725,9 @@ impl State {
         match drag.interaction() {
             Interaction::Move => {
                 let output_before = self.windows.output_of(window);
-                if self.windows.apply(WmOp::Place(window, rect)).is_ok() {
+                let desk = self.pointer_desk();
+                if (self.windows.apply(WmOp::PlaceOn(window, rect, desk))).is_ok() {
+                    self.held_places_go_to(window, rect.origin(), desk);
                     // Taken to another output, it leaves the slide of the one it left (as a
                     // place does: CP-M4-3 Q2-3; J-1255).
                     if self.windows.output_of(window) != output_before {
@@ -739,6 +785,9 @@ impl State {
         self.interactive.picked = None;
         self.interaction_ended();
         self.release_following_effect(window, drag);
+        if drag.interaction() == Interaction::Move && snapped.is_none() {
+            self.keep_in_sight(window);
+        }
         // A window dropped (and not snapped) before it went back to its own size goes where
         // that place puts it, once its client took the size: the move ends with that place.
         let restoring = drag.interaction() == Interaction::Move

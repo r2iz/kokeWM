@@ -38,6 +38,7 @@
 |---|---|
 | `koke-time`、`koke-geom`、`koke-color`、`koke-ir`、`koke-ipc` | なし |
 | `koke-resource`、`koke-timing`、`koke-policy`、`koke-dbus`、`koke-pipewire` | `koke-time` |
+| `koke-correction` | `koke-color` |
 | `koke-anim` | `koke-time`、`koke-geom`、`koke-ir` |
 | `koke-gpu` | `koke-resource` |
 | `koke-render` | `koke-gpu`、`koke-color`、`koke-geom`、`koke-resource`、`koke-time` |
@@ -59,6 +60,8 @@
 - `reis` 0.7.1 はリモート操作と入力の持ち出しに使う([ADR-042](0042-remote-desktop-and-input-capture.md))。デフォルトの feature は無効にし、`ei` モジュールだけを使う。
 - `wayland-protocols-plasma` 0.3.12 からは KDE の blur だけを使う([ADR-040](0040-client-background-blur.md))。`blur.xml` は LGPL-2.1-or-later なので、ライセンス本文を[ライセンスのバンドル](../../data/licenses/README.md)に含める。
 - `wayland-scanner` 0.31.11 は、バインディングを提供する crate がないプロトコルの XML からコードを生成する。対象は `xdg-session-management-v1`([ADR-038](0038-session-restore.md))。
+
+2026-12-27 に、`koke-text` の依存に `unicode-segmentation` 1.13.3 を加えた。cosmic-text は、これで分けた文字の先頭でだけ、続きを組むフォントを読む。`koke-text` も同じ区切りでフォントを選ばないと、1 つの文字の途中で変えたフォントが無視される。cosmic-text が以前から使っている crate なので、`Cargo.lock` の版は 1 つのまま変わらない。cosmic-text を更新するときは、区切り方が変わっていないことも確かめる。
 
 ### 6. 公開 API とエラー型を限定する
 

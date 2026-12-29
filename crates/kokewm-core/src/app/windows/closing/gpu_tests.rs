@@ -26,7 +26,6 @@ use wayland_protocols::wp::color_management::v1::client::wp_color_manager_v1::{
     Primaries, TransferFunction,
 };
 
-use crate::app::census_keys::FENCE_WAITS;
 use crate::app::clock::MonotonicClock;
 use crate::app::gpu_tests::assert_matches;
 use crate::app::policy::bridge::Effect;
@@ -39,6 +38,7 @@ use crate::app::ui::paint::decorations::UiShows;
 use crate::app::ui::revision::UiSceneRevision;
 use crate::app::window_layers::bent::testing::{framed_casting, framed_looking};
 use crate::app::windows::closing::decorated::Undressed;
+use crate::app::windows::closing::testing::{close_rule, sdk_samples};
 use crate::app::windows::fx_gpu_tests::Frames;
 use crate::fx::{EffectKind, EffectParams, TransitionDefaults, TransitionSpec, Trigger};
 use crate::testkit::cases::every_case;
@@ -51,15 +51,21 @@ use crate::testkit::log_capture::capture;
 use crate::vk_smithay::cache::DMABUF_CACHE;
 use crate::vk_smithay::renderer::snapshots::NoSeed;
 use crate::vk_smithay::testing;
-use crate::wm::WindowId;
 use crate::wm::ops::WmOp;
+use crate::wm::{Desk, WindowId};
+
+mod bending;
 
 /// The window: white, 64x48.
 const WINDOW: (i32, i32) = (64, 48);
 
 /// The fixture with the heavy effects let through and the renderer's textures read by seeds.
 fn fixture(test: &str) -> GpuFixture {
-    let mut gpu = GpuFixture::new(test);
+    ready(GpuFixture::new(test))
+}
+
+/// `gpu` with the heavy effects let through and the renderer's textures read by seeds.
+fn ready(mut gpu: GpuFixture) -> GpuFixture {
     let context = gpu.renderer().borrow().seed_context();
     let state = gpu.fixture().state_mut();
     state.set_seed_context(context);
@@ -87,21 +93,6 @@ fn map_white(
     let id = state.windows().focus().expect("the new window");
     let rect = state.windows().rect(id).expect("its frame");
     (toplevel, id, rect)
-}
-
-/// The close rule for every window: `effect` over `ms`, naming `declared`.
-fn close_rule(effect: Built, ms: u32, declared: Option<EffectId>) -> AnimationRule {
-    AnimationRule {
-        trigger: AnimationTrigger::Close,
-        window_match: None,
-        spec: AnimationSpec {
-            effect,
-            duration_ms: ms,
-            curve: None,
-            params: None,
-            user_effect: declared,
-        },
-    }
 }
 
 fn after(t: MonoTime, ms: u64) -> MonoTime {
@@ -174,7 +165,7 @@ fn a_close_keeps_what_its_commit_froze_through_a_policy_hot_reload_on_the_gpu() 
     let fx = gpu.fixture().state_mut().fx_mut();
     fx.begin_frame(output, target);
     let alphas: Vec<f64> = fx
-        .ghosts(output, &area, target)
+        .ghosts(output, Desk::Monitors, &area, target, true)
         .iter()
         .map(|g| g.alpha)
         .collect();
@@ -185,28 +176,6 @@ fn a_close_keeps_what_its_commit_froze_through_a_policy_hot_reload_on_the_gpu() 
     drop(client);
     gpu.settle();
     gpu.finish();
-}
-
-/// The SDK's effect samples (zoom 1, fade 2, zap 3, squeezimize 4: the wire fixture
-/// `effects-sdk`).
-fn sdk_samples() -> Vec<koke_policy::contract::DeclareEffect> {
-    use koke_policy::contract::{Command, FromPolicy};
-    let fixture = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../proto/kokewm/policy/v1/testdata/tier4/effects-sdk.frames"
-    );
-    let mut decoder = koke_policy::wire::Decoder::default();
-    decoder.push(&std::fs::read(fixture).expect("the fixture"));
-    let Ok(Some(FromPolicy::Commands(commands))) = decoder.next_message::<FromPolicy>() else {
-        panic!("the fixture's commands");
-    };
-    commands
-        .into_iter()
-        .map(|command| match command {
-            Command::DeclareEffect(declare) => *declare,
-            other => panic!("not a declaration: {other:?}"),
-        })
-        .collect()
 }
 
 /// E4 (J-6195, J-6134): a close whose rule (a fade of 300 ms) names a declared close effect fx
@@ -270,7 +239,7 @@ fn a_declared_close_runs_on_the_ghost_through_a_hot_reload_and_a_give_up_on_the_
     let fx = gpu.fixture().state_mut().fx_mut();
     fx.begin_frame(output, target);
     let drawn: Vec<(Rect<f64, GlobalLogical>, f64)> = fx
-        .ghosts(output, &area, target)
+        .ghosts(output, Desk::Monitors, &area, target, true)
         .iter()
         .map(|g| (g.drawn, g.alpha))
         .collect();
@@ -413,22 +382,38 @@ fn map_decorated(
     decoration: UiSceneRevision,
     at: (f64, f64),
 ) -> (ClientToplevel, WindowId) {
+    map_decorated_of(gpu, client, WINDOW, decoration, at)
+}
+
+/// Window `id` shows `decoration` from now on, until its focus changes: what decorates the
+/// session's windows publishes its own then.
+fn publish(state: &mut crate::app::State, id: WindowId, decoration: UiSceneRevision) {
+    let shows = Some(UiShows::Decoration(decoration));
+    state.ui_paint.published(id, shows);
+}
+
+/// [`map_decorated`], the window's client area being `size`.
+fn map_decorated_of(
+    gpu: &mut GpuFixture,
+    client: &mut TestClient,
+    size: (i32, i32),
+    decoration: UiSceneRevision,
+    at: (f64, f64),
+) -> (ClientToplevel, WindowId) {
     let toplevel = client.create_toplevel_without_commit().expect("a toplevel");
     client
         .decorate(toplevel, Some(DecorationMode::Server))
         .expect("a decoration");
     client.commit(toplevel).expect("the initial commit");
     gpu.fixture().roundtrip(client).expect("a roundtrip");
-    let (width, height) = WINDOW;
+    let (width, height) = size;
     client
         .ack_configure_and_attach_shm(toplevel, ShmContents::White { width, height })
         .expect("mapped");
     gpu.fixture().roundtrip(client).expect("a roundtrip");
     let state = gpu.fixture().state_mut();
     let id = state.windows().focus().expect("the new window");
-    state
-        .ui_paint
-        .published(id, Some(UiShows::Decoration(decoration)));
+    publish(state, id, decoration);
     let size = state.windows().rect(id).expect("its frame").size();
     let frame = Rect::new(Point::new(at.0, at.1), size).expect("a frame");
     state.apply_effect(Effect::Wm(WmOp::Place(id, frame)));
@@ -680,16 +665,20 @@ fn keeps_its_frame_and_shadow_at(scale: Scale120, wire: &str, at_rest: (f64, f64
 /// UB4-7: the ghost of a window whose decoration rounds its client's corners keeps them for
 /// its close. A white window framed in opaque red with corners of 16 (its client's lower ones
 /// 13: the frame's less the insets of 3, about the same centres) closes with the zoom over the
-/// light window. A point inside the frame's arc and outside the client's (5.5 px in from the
+/// light window. A point half way between the frame's arc and the client's (5.75 in from the
 /// frame's lower-left corner on each axis) is the red frame in the last live frame and in the
 /// ghost's first (not the white client square over it); halfway, at that point of the mapped
 /// image, it is the red frame at the ghost's alpha over the light window, and the client's
-/// middle the white client at that alpha (W7C-R3-10: the colours, not a bound).
+/// middle the white client at that alpha (W7C-R3-10: the colours, not a bound). At the scale
+/// 2: the red band between the arcs is 4.5 px wide halfway, so that the pixel the mapped point
+/// falls in lies whole in it (at the scale 1 its 2.25 px leave that pixel on the arc's edge).
 #[test]
 fn a_rounded_windows_ghost_keeps_its_corners_on_the_gpu() {
+    let scale = Scale120::from_wire(240).expect("a scale");
+    let k = scale.as_f64();
     let mut gpu = desk(
         "a_rounded_windows_ghost_keeps_its_corners_on_the_gpu",
-        Scale120::ONE,
+        scale,
     );
     let mut frames = Frames::default();
     let mut client = gpu.fixture().connect().expect("a client");
@@ -703,10 +692,10 @@ fn a_rounded_windows_ghost_keeps_its_corners_on_the_gpu() {
     let rounded = framed_looking((width as u32, height as u32), look, None);
     let (toplevel, id) = map_decorated(&mut gpu, &mut client, rounded, AT);
     let frame = gpu.fixture().state().windows().rect(id).expect("its frame");
-    let corner = (frame.left() + 5.5, frame.bottom() - 5.5);
+    let corner = (frame.left() + 5.75, frame.bottom() - 5.75);
     let red = [255.0, 0.0, 0.0];
     let (live, _) = drawn_at(&mut gpu, &mut frames, MonotonicClock.now());
-    let pixel = at(&live, 1.0, corner.0, corner.1);
+    let pixel = at(&live, k, corner.0, corner.1);
     assert!(
         near(pixel, red, 2.0),
         "the live frame cuts the client's corner: {pixel:?}"
@@ -728,7 +717,7 @@ fn a_rounded_windows_ghost_keeps_its_corners_on_the_gpu() {
         "composed with its decoration: its image whole: {:?}",
         ghosts[0]
     );
-    let pixel = at(&first, 1.0, corner.0, corner.1);
+    let pixel = at(&first, k, corner.0, corner.1);
     assert!(
         near(pixel, red, 2.0),
         "the ghost's first frame keeps the client's corner cut: {pixel:?}"
@@ -744,7 +733,7 @@ fn a_rounded_windows_ghost_keeps_its_corners_on_the_gpu() {
         ghost.drawn.left() + (corner.0 - image.left()) * sx,
         ghost.drawn.top() + (corner.1 - image.top()) * sy,
     );
-    let pixel = at(&half, 1.0, x, y);
+    let pixel = at(&half, k, x, y);
     let red_halfway = over_light(red, ghost.alpha);
     assert!(
         near(pixel, red_halfway, 3.0),
@@ -758,7 +747,7 @@ fn a_rounded_windows_ghost_keeps_its_corners_on_the_gpu() {
         ghost.drawn.left() + (middle.0 - image.left()) * sx,
         ghost.drawn.top() + (middle.1 - image.top()) * sy,
     );
-    let pixel = at(&half, 1.0, x, y);
+    let pixel = at(&half, k, x, y);
     let white = over_light([255.0; 3], ghost.alpha);
     assert!(
         near(pixel, white, 3.0),
@@ -1010,6 +999,7 @@ fn a_refused_rounded_ghosts_surfaces_keep_their_corners_on_the_gpu() {
     renderer
         .borrow_mut()
         .set_offscreen_budget(koke_render::Renderer::OFFSCREEN_BUDGET);
+    drop(renderer);
     let ghost = ghosts.first().expect("its ghost");
     assert_eq!(ghost.glasses, 0, "its surfaces alone: {ghost:?}");
     assert!(
@@ -1313,7 +1303,7 @@ fn painted(
 fn applied(gpu: &mut GpuFixture, client: &mut TestClient) {
     gpu.fixture().roundtrip(client).expect("a roundtrip");
     gpu.fixture()
-        .pump_until(&mut [client], |f, _| f.census().count(FENCE_WAITS) == 0)
+        .await_fences(client)
         .expect("the commit applies");
 }
 

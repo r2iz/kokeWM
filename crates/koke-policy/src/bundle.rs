@@ -23,7 +23,10 @@
 //! ([`crate::effect::check`]), and so are the simulations and their rules
 //! ([`Declared::simulations`], [`crate::simulation`]) and the overview modes
 //! ([`Declared::overviews`], [`crate::overview`]): the app applies them (m7-stage4-freeze 3).
-//! An `OverviewCommand` is no declaration: it is kept with the other commands.
+//! An `OverviewCommand` is no declaration: it is kept with the other commands. A `ShowOverlay`
+//! (version 8) is none either, but names the images a batch declares: the batch's are kept
+//! apart, in their order ([`Bundle::overlays`]), and checked as the app applies them
+//! ([`crate::overlay::check`]).
 
 use crate::check::{Checked, RefusedPart, Rejected};
 use crate::contract::{Command, OutputInfo, Rect, RefusedDeclaration, WindowInfo, World};
@@ -31,6 +34,7 @@ use crate::cursor::CursorChange;
 use crate::declarations::{Declared, Setting};
 use crate::effect::{self, EffectChange};
 use crate::groups::{self, GroupMove};
+use crate::overlay::OverlayChange;
 use crate::overview::{self, OverviewChange};
 use crate::simulation::{self, SimulationChange};
 use crate::ui::UiChange;
@@ -42,6 +46,8 @@ pub struct Bundle {
     pub commands: Vec<Checked<Command>>,
     /// What the batch does to each set of declarations.
     pub declared: Declared,
+    /// The overlays it shows and lets go, in their order.
+    pub overlays: Vec<OverlayChange>,
     /// What kokeWM changes of the groups after the batch (applied after the commands).
     pub moves: Vec<GroupMove>,
     /// The commands refused whole, by their place in the batch.
@@ -55,7 +61,7 @@ impl Bundle {
     /// declarations' items, then the effects of a wrong shape, then the simulations and rules
     /// of a wrong shape, then the overview modes of a wrong shape); empty when it took them
     /// all.
-    /// The UI's and the cursors' refusals come when they are applied.
+    /// The UI's, the cursors' and the overlays' refusals come when they are applied.
     pub fn declarations_refused(&self) -> Vec<RefusedDeclaration> {
         let mut refused = crate::check::declarations_refused(&self.refused_parts);
         refused.extend(self.declared.effects.iter().filter_map(EffectChange::told));
@@ -81,6 +87,7 @@ pub fn check(commands: Vec<Command>, world: &World, version: u32) -> Bundle {
     let mut bundle = Bundle {
         commands: Vec::new(),
         declared: Declared::default(),
+        overlays: Vec::new(),
         moves: Vec::new(),
         refused: Vec::new(),
         refused_parts: Vec::new(),
@@ -177,6 +184,13 @@ pub fn check(commands: Vec<Command>, world: &World, version: u32) -> Bundle {
                     });
                 continue;
             }
+            Command::ShowOverlay(show) => {
+                bundle.overlays.push(OverlayChange {
+                    index,
+                    show: show.clone(),
+                });
+                continue;
+            }
             Command::ResetDeclarations => {
                 declared.ui.push(UiChange::Reset);
                 declared.cursors.push(CursorChange::Reset);
@@ -236,18 +250,18 @@ pub fn check(commands: Vec<Command>, world: &World, version: u32) -> Bundle {
 }
 
 /// Window `window` as a `Place` to `rect` leaves it in a batch's world: at `rect`, on the
-/// output of `outputs` it overlaps most, and keeping its home unless the place drops it
-/// ([`Home::kept_by_place`], kokeWM's rule).
+/// output of `outputs` that puts it on ([`groups::output_of`]), and keeping its home unless the
+/// place drops it ([`Home::kept_by_place`]): both kokeWM's rules.
 ///
 /// [`Home::kept_by_place`]: crate::contract::Home::kept_by_place
 fn placed(window: &mut WindowInfo, rect: Rect, outputs: &[OutputInfo]) {
-    let from = window.rect;
+    let (from, now) = (window.rect, window.output);
     window.home = window
         .home
         .take()
-        .filter(|home| home.kept_by_place(&from, &rect, outputs));
+        .filter(|home| home.kept_by_place(now, &from, &rect, outputs));
     window.rect = rect;
-    window.output = groups::output_of(&rect, outputs);
+    window.output = groups::output_of(&rect, now, outputs);
 }
 
 #[cfg(test)]

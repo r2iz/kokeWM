@@ -13,10 +13,11 @@
 
 use std::num::NonZeroU32;
 use std::path::Path;
+use std::time::Duration;
 
 use calloop::EventLoop;
 use koke_geom::Scale120;
-use koke_gpu::testing::{GpuTestEnv, SecondDevice};
+use koke_gpu::testing::{FdHistogram, GpuTestEnv, SecondDevice};
 use koke_gpu::{DeviceOptions, GpuDevice, PxRect, Validation};
 use koke_render::EncodeDamage;
 use koke_render::reference::{Image8, RefTexture, Tolerance, compare, diff_image, write_ppm};
@@ -34,7 +35,6 @@ use super::entry::LaunchError;
 use super::runtime::{ExitChecks, Runtime};
 use super::selfcheck::ExitStatus;
 use super::stop::{SessionStop, Stop};
-use crate::app::census_keys::FENCE_WAITS;
 use crate::assert_census_eq;
 use crate::drm_modifiers::{I915_4_TILED, I915_4_TILED_DG2_RC_CCS, I915_4_TILED_DG2_RC_CCS_CC};
 use crate::elements::scene::surface_elements;
@@ -527,9 +527,7 @@ fn dmabuf_client_all_modifiers() {
         wait_for(&fence);
         gpu.fixture().roundtrip(&mut client).expect("a roundtrip");
         gpu.fixture()
-            .pump_until(&mut [&mut client], |f, _| {
-                f.census().count(FENCE_WAITS) == 0
-            })
+            .await_fences(&mut client)
             .expect("the commit applies once the client's fence signals");
         assert!(gpu.present(), "{modifier:?}: a frame is committed");
         let actual = gpu.read_output();
@@ -584,12 +582,26 @@ fn map_render_destroy(gpu: &mut GpuFixture, client: &mut TestClient) {
     gpu.settle();
 }
 
+/// Waits until `open` memfds are open, as before a client's window: Smithay closes the pool of
+/// one that went on a thread of its own, in its own time.
+fn await_closed_pools(open: usize) {
+    for _ in 0..10_000 {
+        if FdHistogram::capture().memfd == open {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("not {open} memfds: {:?}", FdHistogram::capture());
+}
+
 #[test]
 fn map_render_destroy_200_back_to_baseline() {
     let mut gpu = GpuFixture::new("map_render_destroy_200_back_to_baseline");
     let mut client = gpu.fixture().connect().expect("a client");
+    let memfds = FdHistogram::capture().memfd;
     map_render_destroy(&mut gpu, &mut client);
     gpu.settle();
+    await_closed_pools(memfds);
     let gpu_baseline = gpu.env().baseline();
     let app_baseline = gpu.fixture().census();
 
@@ -598,6 +610,7 @@ fn map_render_destroy_200_back_to_baseline() {
     }
 
     gpu.settle();
+    await_closed_pools(memfds);
     gpu.env().assert_back_to(&gpu_baseline);
     assert_census_eq!(app_baseline, gpu.fixture().census());
     drop(client);

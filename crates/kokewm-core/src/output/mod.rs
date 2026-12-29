@@ -5,6 +5,7 @@
 pub(crate) mod capture;
 pub(crate) mod color_switch;
 pub(crate) mod configure;
+pub(crate) mod correction;
 pub(crate) mod drm;
 pub(crate) mod headless;
 pub(crate) mod hotplug;

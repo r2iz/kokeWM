@@ -26,9 +26,7 @@ use crate::app::ui::places::Places;
 use crate::app::ui::pointer::{Clicked, CustomClick, Declared};
 use crate::app::ui::rebuild::Notices;
 use crate::app::ui::revision::RevisionAudit;
-use crate::app::ui::test_support::{
-    apply, bar, bar_for, declare, node, patch, rebuilt_bar, window,
-};
+use crate::app::ui::test_support::{bar, bar_for, declare, node, patch, rebuilt_bar, window};
 use crate::app::ui::text_cache::measure::{LayoutMeasure, MeasureEpoch, MeasureFeed};
 use crate::app::ui::ui_clock::UiClock;
 use crate::app::ui::ui_clock::fake::TickingCpu;
@@ -246,6 +244,10 @@ impl Notices for Host {
         self.told.push((slot, window, atoms));
         Some(u32::try_from(self.told.len()).expect("few"))
     }
+
+    fn hides(&self, _: &[std::sync::Arc<crate::capture::Names>]) -> bool {
+        false
+    }
 }
 
 struct App {
@@ -319,9 +321,21 @@ impl App {
 
     /// The policy's batch of UI `changes`.
     fn batch(&mut self, changes: &[koke_policy::ui::UiChange]) {
-        self.declared = apply(&self.declared, changes, &self.windows);
+        let world = crate::app::ui::test_support::world(&self.windows);
+        let applied = (self.declared).apply(changes, &world, &|_: &[u8]| true, &self.ui);
+        assert_eq!(applied.refused, [], "every change is taken");
         let now = self.now();
-        self.ui.declarations(&self.declared, now);
+        if applied.declarations == self.declared {
+            self.ui.made_again(&applied.patched);
+        } else {
+            self.declared = applied.declarations;
+            self.ui.batch(&self.declared, &applied.patched, now);
+        }
+    }
+
+    fn set_title(&mut self, n: u32, title: &str) {
+        let app_id = self.ui.windows[&window(n)].atoms.app_id().to_owned();
+        self.ui.set_names(window(n), &app_id, title);
     }
 
     fn map_as(&mut self, n: u32, app_id: &str, decorated: bool) {
@@ -869,7 +883,7 @@ fn a_new_app_id_takes_another_slot() {
         _ => None,
     };
     assert_eq!(slot(&app), Some(UiSlotId(2)));
-    app.ui.set_app_id(window(1), "org.a");
+    app.ui.set_names(window(1), "org.a", "t");
     assert_eq!(app.run().published, [window(1)]);
     assert_eq!(slot(&app), Some(UiSlotId(1)));
 }
@@ -883,12 +897,12 @@ fn a_rebuild_is_asked_for_its_inputs_once_in_flight() {
     assert_eq!(app.flush(), 1, "it takes the slot");
     assert_eq!(app.host.told, [(UiSlotId(1), window(1), vec![false])]);
     app.ui.focus(window(1), true);
-    app.ui.set_title(window(1), "new title");
+    app.set_title(1, "new title");
     assert_eq!(app.flush(), 0, "one in flight");
     app.ui.rebuild_answered(UiSlotId(1), window(1), 1);
     assert_eq!(app.flush(), 1);
     assert_eq!(app.host.told[1], (UiSlotId(1), window(1), vec![true]));
-    app.ui.set_title(window(1), "newer title");
+    app.set_title(1, "newer title");
     app.ui.rebuild_answered(UiSlotId(1), window(1), 2);
     assert_eq!(app.flush(), 1, "the title is an input too");
     app.ui.rebuild_answered(UiSlotId(1), window(1), 3);
@@ -1000,6 +1014,103 @@ fn a_held_previous_tree_goes_after_a_second() {
     app.clock.advance(Duration::from_millis(1));
     app.run();
     assert_eq!(bar_opacity(&app, 1), None, "a second without an answer");
+}
+
+/// The titles that count for the texts window `n`'s decoration draws.
+fn goes_by(app: &App, n: u32) -> Vec<&str> {
+    let revision = app.ui.revision(window(n)).expect("decorated");
+    revision.names().iter().map(|names| &*names.title).collect()
+}
+
+/// ADR-045: a tree the policy made for the window may hold the title it had then.
+#[test]
+fn a_diff_goes_by_the_titles_from_its_notice_to_its_answer() {
+    let mut app = App::new();
+    app.batch(&[declare(1, 1, Some(rebuilt_bar(20)))]);
+    app.map(1);
+    app.run();
+    app.flush();
+    app.batch(&[patch(1, 1, Some(1), Some(1), vec![opaque_bar()])]);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 1);
+    app.run();
+    assert_eq!(goes_by(&app, 1), ["t"], "made as it is now");
+
+    app.set_title(1, "new title");
+    app.run();
+    assert_eq!(goes_by(&app, 1), ["t", "new title"], "not rebuilt yet");
+    assert_eq!(app.flush(), 1);
+    app.run();
+    assert_eq!(goes_by(&app, 1), ["t", "new title"], "nor answered");
+    app.batch(&[patch(1, 1, Some(1), Some(2), vec![opaque_bar()])]);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 2);
+    app.run();
+    assert_eq!(goes_by(&app, 1), ["new title"], "the same diff, made now");
+}
+
+/// The policy's diffs of a window outlive its mapping, and so do their names.
+#[test]
+fn a_window_that_maps_again_draws_a_diff_of_the_title_it_was_made_under() {
+    let mut app = App::new();
+    app.batch(&[declare(1, 1, Some(rebuilt_bar(20)))]);
+    app.map(1);
+    app.run();
+    app.flush();
+    app.set_title(1, "bank");
+    app.batch(&[patch(1, 1, Some(1), Some(1), vec![opaque_bar()])]);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 1);
+    app.run();
+    assert_eq!(goes_by(&app, 1), ["t", "bank"]);
+    app.ui.unmap(window(1), &app.worker);
+    app.map(1);
+    app.run();
+    assert_eq!(bar_opacity(&app, 1), Some(1.0), "the diff of before");
+    assert_eq!(goes_by(&app, 1), ["bank", "t"]);
+
+    assert_eq!(app.flush(), 1);
+    app.batch(&[patch(1, 1, Some(1), Some(2), vec![opaque_bar()])]);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 2);
+    app.run();
+    assert_eq!(goes_by(&app, 1), ["t"], "made as it is now");
+}
+
+/// The previous tree a window keeps for its answer is a diff of its own too.
+#[test]
+fn a_held_previous_tree_goes_by_the_title_it_was_made_under() {
+    let mut app = App::new();
+    app.batch(&[declare(1, 1, Some(rebuilt_bar(20)))]);
+    app.map(1);
+    app.run();
+    app.flush();
+    app.batch(&[patch(1, 1, Some(1), Some(1), vec![opaque_bar()])]);
+    app.ui.rebuild_answered(UiSlotId(1), window(1), 1);
+    app.run();
+    app.batch(&[declare(1, 2, Some(rebuilt_bar(20)))]);
+    app.set_title(1, "new title");
+    app.run();
+    assert_eq!(bar_opacity(&app, 1), Some(1.0), "held");
+    assert_eq!(goes_by(&app, 1), ["t", "new title"]);
+    app.clock.advance(Duration::from_secs(1));
+    app.run();
+    assert_eq!(bar_opacity(&app, 1), None, "the tree of every window");
+    assert_eq!(goes_by(&app, 1), ["new title"]);
+}
+
+/// A tree laid out on the worker draws the title it was asked with until the next is in.
+#[test]
+fn a_decoration_goes_by_the_title_it_was_laid_out_with() {
+    let mut app = App::new();
+    app.batch(&[declare(1, 1, Some(wide(300, 20)))]);
+    app.map(1);
+    app.run();
+    app.worker.finish();
+    app.run();
+    app.set_title(1, "new title");
+    app.run();
+    assert_eq!(app.worker.requests(), 1, "laid out on the worker");
+    assert_eq!(goes_by(&app, 1), ["t"]);
+    app.worker.finish();
+    app.run();
+    assert_eq!(goes_by(&app, 1), ["new title"]);
 }
 
 // --- The layout worker (m6-plan 4.12, the CP-M6-1 note (3); C3-5). ---
@@ -1519,7 +1630,7 @@ fn with_no_worker_running_the_emergency_frame_s_configure_is_asked_once() {
         assert_eq!(ran.configures, [], "commit {serial}: asked once");
         assert!(matches!(app.ui.shown(window(1)), Some(Shown::Emergency)));
         assert!(!ran.busy);
-        app.ui.set_title(window(1), &format!("t{serial}"));
+        app.set_title(1, &format!("t{serial}"));
         assert_eq!(
             app.run().configures,
             [],
@@ -1864,7 +1975,7 @@ fn past_the_budget_the_emergency_frame_s_insets_are_configured_and_the_tree_come
     assert_eq!(app.run().configures, [], "asked once");
 
     app.ui.unmap(window(1), &app.worker);
-    app.ui.set_title(window(3), "room again");
+    app.set_title(3, "room again");
     let ran = app.run();
     assert_eq!(
         ran.configures,

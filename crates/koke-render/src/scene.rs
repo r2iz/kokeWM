@@ -7,20 +7,26 @@ use koke_gpu::{ForeignImage, Fourcc, Image, ImageFormat};
 
 use crate::cursor::CursorTile;
 use crate::encode::CursorDraw;
+use crate::mask_images::MaskImages;
 use crate::texture::Texture;
 
 /// The persistent FP16 scene of one output (census category SceneBuffer), and the tile its
-/// frames composite the cursor in (CompositorTexture). The scene never holds the cursor.
+/// frames composite the cursor in, with the cursor's cover (CompositorTexture). The scene never
+/// holds the cursor.
 #[derive(Debug)]
 pub struct SceneBuffer {
     image: Image,
     size: Size<i32, Framebuffer>,
     cursor: CursorTile,
+    /// The cursor alone, for a frame that shows it in front of what it draws on its scanout.
+    cover: CursorTile,
     /// The region of the scene whose cursor the tile holds: the cursor of the latest frame
     /// as it shows on the scene as it is (`None`: no cursor, or one the tile may not show).
     held: Option<Rect<i32, Framebuffer>>,
     /// A transparent 1×1 texture, once a user draw needed one (binding 1 of a user's shader).
     blank: Option<Texture>,
+    /// The images its frames draw their glasses' masks in ([`MaskImages`]).
+    masks: MaskImages<Texture>,
     /// The part that does not hold the latest frame ([`SceneBuffer::is_stale`]).
     stale: Region,
 }
@@ -31,8 +37,10 @@ impl SceneBuffer {
             image,
             size,
             cursor: CursorTile::default(),
+            cover: CursorTile::default(),
             held: None,
             blank: None,
+            masks: MaskImages::default(),
             stale: Region::default(),
         }
     }
@@ -69,6 +77,11 @@ impl SceneBuffer {
         self.blank = Some(blank);
     }
 
+    /// The images its frames draw their glasses' masks in.
+    pub(crate) fn mask_images(&mut self) -> &mut MaskImages<Texture> {
+        &mut self.masks
+    }
+
     /// The size in pixels.
     pub fn size(&self) -> Size<i32, Framebuffer> {
         self.size
@@ -95,6 +108,14 @@ impl SceneBuffer {
 
     pub(crate) fn cursor_tile_mut(&mut self) -> &mut CursorTile {
         &mut self.cursor
+    }
+
+    pub(crate) fn cursor_cover(&self) -> &CursorTile {
+        &self.cover
+    }
+
+    pub(crate) fn cursor_cover_mut(&mut self) -> &mut CursorTile {
+        &mut self.cover
     }
 
     /// The cursor the scene's tile holds, as the latest frame drew it over the scene as it
@@ -269,6 +290,11 @@ impl EncodeFormat {
             Fourcc::ABGR2101010 | Fourcc::XBGR2101010 => Some(Self::A2b10g10r10),
             _ => None,
         }
+    }
+
+    /// Its place in [`EncodeFormat::ALL`].
+    pub(crate) fn index(self) -> usize {
+        self as usize
     }
 
     /// The bits of each color component.

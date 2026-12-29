@@ -338,6 +338,20 @@ impl DeclaredEffect {
         }
     }
 
+    /// Whether it draws a ghost with all of its look (its squeeze, its turn, its shader): a
+    /// policy's own effect. The default package's declare every output to go on from an
+    /// interrupted look (J-6170), and only move, scale and fade a ghost, as the built-ins they
+    /// stand for do.
+    pub(crate) fn shapes_ghosts(&self) -> bool {
+        self.stands_for.is_none()
+    }
+
+    /// Whether it bends a ghost on a mesh: it shapes ghosts, and squeezes.
+    pub(crate) fn bends_ghosts(&self) -> bool {
+        let mut cases = self.cases.iter();
+        self.shapes_ghosts() && cases.any(|case| case.outputs.contains(&Output::Squeeze))
+    }
+
     /// Whether `kind` triggers it.
     pub(crate) fn runs_on(&self, kind: Kind) -> bool {
         self.kinds.contains(&kind)

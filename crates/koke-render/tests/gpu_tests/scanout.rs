@@ -15,7 +15,7 @@ use koke_render::{
 };
 
 use super::support::{
-    CLEAR_8BIT, frame_size, full, hdr10, sdr, target_image, target_image10, wait,
+    CLEAR_8BIT, frame_size, full, hdr10, one_to_one, sdr, target_image, target_image10, wait,
 };
 use super::{import_target, rect};
 
@@ -502,5 +502,168 @@ fn a_scanout_raster_turns_and_blends_once_and_no_capture_has_it() {
         }
     }
     drop((tex, image, scanout, scene, backdrops, renderer, second));
+    env.finish();
+}
+
+/// The cursor of the tests below: its place, and its texels (R, G, B, A, premultiplied): from
+/// the left opaque green, a light (alpha 0, which adds to what is under it), and a
+/// half-transparent white half.
+const CURSOR: (i32, i32, i32, i32) = (34, 6, 46, 18);
+
+fn cursor_texel(x: i32) -> [u8; 4] {
+    match x {
+        ..4 => [0, 200, 0, 255],
+        4..6 => [60, 20, 40, 0],
+        _ => [128; 4],
+    }
+}
+
+fn cursor_op(tex: &Texture) -> DrawOp<Texture> {
+    let (l, t, r, b) = CURSOR;
+    DrawOp::Texture {
+        tex: tex.clone(),
+        draw: one_to_one(r - l, b - t, rect(l, t, r, b)),
+        damage: vec![rect(l, t, r, b)],
+        blend: true,
+    }
+}
+
+/// L3, ADR-047: a cursor recorded after a scanout operation shows in front of it, and one
+/// recorded after the cursor in front of the cursor. A translucent texel shows the drawing
+/// under it once, on an SDR and on a PQ target, and a light adds to it on an SDR one (a PQ
+/// one has no code values of a light alone); where no such drawing is, the cursor is what it
+/// is without one; a capture that embeds the cursor is the same with and without them; and
+/// a frame that encodes only a part there leaves the rest as it was.
+#[test]
+fn a_cursor_shows_in_front_of_the_scanout_operations_before_it() {
+    let env = GpuTestEnv::new("a_cursor_shows_in_front_of_the_scanout_operations_before_it");
+    let second = env.second_device();
+    let mut renderer = Renderer::new(env.device()).expect("a renderer");
+    let image = renderer
+        .create_capture_image(frame_size(W, H), Fourcc::XRGB8888)
+        .expect("a capture image");
+    let mut scene = renderer.create_scene(frame_size(W, H)).expect("a scene");
+    let mut backdrops = Backdrops::new();
+    let (l, t, r, b) = CURSOR;
+    let pixels: Vec<u8> = (t..b)
+        .flat_map(|_| (0..r - l).flat_map(cursor_texel))
+        .collect();
+    let cursor = renderer
+        .texture_from_pixels(
+            ShmFormat::Abgr8888,
+            Size::new(r - l, b - t).expect("a size"),
+            (r - l) as u32 * 4,
+            &pixels,
+        )
+        .expect("the cursor");
+    // Its right edge is within the cursor's translucent half.
+    let under_at = rect(8, 2, 43, 14);
+    let under = || {
+        let mut op = fill_op(under_at, Premultiplied([0.35, 0.0, 0.0, 0.7]));
+        if let ScanoutOp::Shape { damage, .. } = &mut op {
+            *damage = vec![under_at];
+        }
+        op
+    };
+    let over_at = rect(36, 8, 42, 10);
+    let over = || fill_op(over_at, Premultiplied([0.0, 0.0, 0.0, 1.0]));
+    let within = |at: Rect<i32, Framebuffer>, x: i32, y: i32| {
+        (at.left()..at.right()).contains(&x) && (at.top()..at.bottom()).contains(&y)
+    };
+
+    for (format, plan) in [(Fourcc::XRGB8888, sdr()), (Fourcc::XRGB2101010, hdr10())] {
+        let buffer = allocate(&env, format);
+        let scanout = import_target(&renderer, &buffer);
+        let max = if format == Fourcc::XRGB8888 {
+            255.0
+        } else {
+            1023.0
+        };
+        // What the frame shows, and what a capture of it with the cursor holds.
+        let mut frame_of = |encode: EncodeDamage, below: bool, cursor_shows: bool, above: bool| {
+            let mut frame = renderer.frame(&mut scene, &mut backdrops, &scanout);
+            for op in scene_ops() {
+                frame.record(op);
+            }
+            if below {
+                frame.draw_on_scanout(under());
+            }
+            if cursor_shows {
+                frame.draw_cursor(rect(l, t, r, b), vec![cursor_op(&cursor)]);
+            }
+            if above {
+                frame.draw_on_scanout(over());
+            }
+            let captures = [EncodeTarget {
+                dest: EncodeDest::Image(&image),
+                damage: EncodeDamage::Full,
+                color: sdr(),
+                cursor: frame.cursor(),
+                readback: Some(full(W, H)),
+            }];
+            let encoded = (frame.finish_with(encode, &plan, &captures)).expect("the frame");
+            wait(&encoded.fence);
+            let readback = encoded.readbacks[0].as_ref().expect("the readback");
+            let captured = readback.bytes().expect("completed").to_vec();
+            let shown: Vec<[i32; 3]> = if format == Fourcc::XRGB8888 {
+                let img = target_image(&second, &buffer);
+                (0..W * H)
+                    .map(|i| bgr(&img, i % W, i / W).map(i32::from))
+                    .map(|[b, g, r]| [r, g, b])
+                    .collect()
+            } else {
+                let img = target_image10(&second, &buffer);
+                (0..W * H)
+                    .map(|i| img.rgba((i % W) as u32, (i / W) as u32).map(i32::from))
+                    .map(|[r, g, b, _]| [r, g, b])
+                    .collect()
+            };
+            (shown, captured)
+        };
+        let (plain, alone) = frame_of(EncodeDamage::Full, false, true, false);
+        let (base, _) = frame_of(EncodeDamage::Full, true, false, false);
+        let (shown, captured) = frame_of(EncodeDamage::Full, true, true, true);
+        assert_eq!(captured, alone, "{format:?}: the capture with the cursor");
+        for y in 0..H {
+            for x in 0..W {
+                let i = (y * W + x) as usize;
+                let expected = if within(over_at, x, y) {
+                    let black = plan.apply([0.0; 3]);
+                    black.map(|v| (v * max).round() as i32)
+                } else if !within(rect(l, t, r, b), x, y) {
+                    base[i]
+                } else if !within(under_at, x, y) {
+                    plain[i]
+                } else {
+                    let [red, green, blue, a] = cursor_texel(x - l).map(|v| f64::from(v) / 255.0);
+                    let drawn = if format == Fourcc::XRGB8888 {
+                        [red, green, blue]
+                    } else if a > 0.0 {
+                        plan.apply([red / a, green / a, blue / a])
+                            .map(|code| code * a)
+                    } else {
+                        [0.0; 3]
+                    };
+                    std::array::from_fn(|c| {
+                        let shown = drawn[c] * max + (1.0 - a) * f64::from(base[i][c]);
+                        shown.min(max).round() as i32
+                    })
+                };
+                let near =
+                    (shown[i].iter().zip(expected)).all(|(got, want)| (got - want).abs() <= 1);
+                assert!(
+                    near,
+                    "{format:?} ({x}, {y}): {:?} for {expected:?}",
+                    shown[i]
+                );
+            }
+        }
+        // A part of both, as when only the drawing under a resting cursor changes.
+        let part = EncodeDamage::Partial(vec![rect(20, 0, 45, 9), rect(30, 5, 45, 12)]);
+        let (again, _) = frame_of(part, true, true, true);
+        assert_eq!(again, shown, "{format:?}: a part encoded again");
+        drop(scanout);
+    }
+    drop((cursor, image, scene, backdrops, renderer, second));
     env.finish();
 }

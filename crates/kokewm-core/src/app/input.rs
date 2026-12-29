@@ -63,30 +63,37 @@
 //! cursor). While a client drags, the pointer is its drag's (`app::dnd`). Gestures go to
 //! Smithay's pointer. A reset (the TTY's pause) lets the buttons down go up, and the
 //! release of a button that is not down is nothing. A drawing tablet's tool goes to the
-//! client under it that takes tools, else it stands in for the pointer (`tablet`).
+//! client under it that takes tools, else it stands in for the pointer (`tablet`); so does
+//! the first finger on a touch screen, and the others go to the clients alone (`touch`).
 //!
 //! The exit binding ends the session only on its second press within 2 s (`input::exit`):
 //! the first is logged, and the loop is asked to exit on the second.
 //!
 //! The policy hears of the window under the pointer when it changes (`hover`).
 
+mod aim;
 pub(super) mod capture;
 mod constraint;
+mod contacts;
 mod control;
 mod gestures;
 mod hover;
+mod mapping;
 mod pointer;
 pub(super) mod remote;
+pub(super) mod report;
 mod shortcuts;
 mod tablet;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
+mod touch;
 mod virtual_pointer;
 // The window under the pointer as the policy hears of it (judgment-log 147).
 #[cfg(all(test, feature = "testkit"))]
 mod hover_tests;
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use koke_time::{Clock, MonoTime};
 use smithay::backend::input::{InputTime, KeyState};
@@ -109,16 +116,28 @@ use crate::input::keys::{KeyRoute, KeyRouter, RouteContext, VirtualRoute};
 use crate::input::repeat::RepeatInfo;
 use crate::input::shortcut_keys::ShortcutKeys;
 use crate::input::table::BindingTable;
-use crate::input::{InputEvent, KeyInput, KeySource};
+use crate::input::{DeviceId, InputEvent, KeyInput, KeySource};
+use crate::wm::{Desk, WindowId};
 
 /// The source of the buttons that a tablet's tools hold, beside the virtual pointers' IDs. The
 /// button holds and the controls' captures both name a press by it, so that no other device's
 /// release is taken for a tool's.
 const TOOLS: Option<u64> = Some(u64::MAX);
 
-/// Whether the buttons of `source` are the user's own: a mouse's, a touchpad's or a tool's.
+/// The source of the button that a finger on a touch screen holds.
+const TOUCH: Option<u64> = Some(u64::MAX - 1);
+
+/// Whether the buttons of `source` are the user's own: a mouse's, a touchpad's, a tool's or a
+/// finger's.
 fn users_own(source: Option<u64>) -> bool {
-    source.is_none() || source == TOOLS
+    source.is_none() || source == TOOLS || source == TOUCH
+}
+
+/// What the user pressed on, and beside what: the windows that were mapped then.
+#[derive(Default)]
+struct Pressed {
+    on: Option<WindowId>,
+    among: Vec<WindowId>,
 }
 
 /// The input path's state: the key router, the input held for the policy's answer, the
@@ -130,20 +149,27 @@ pub(super) struct InputState {
     router: KeyRouter,
     /// Dispatched holds, excluding IME handback. Smithay merges equal keys across sources.
     keys: Vec<(KeyboardSource, Keycode)>,
-    held: HoldQueue,
+    held: HoldQueue<aim::Aims>,
     exit: ExitConfirm,
     /// What the input (or the policy) asked of the backend, for the loop.
     actions: Vec<Action>,
     /// The pointer's buttons that are down, in the order they went down.
     buttons: Vec<u32>,
     /// Button holds by virtual pointer ID (`None` for the backend, [`TOOLS`] for a tablet's
-    /// tools) and button code.
+    /// tools, [`TOUCH`] for the fingers) and button code.
     button_sources: HashSet<(Option<u64>, u32)>,
+    /// The press that was the first of those down now: what a press begins of a mode or a pick
+    /// is of this one.
+    first_press: Option<(Option<u64>, u32)>,
     virtual_pointers: virtual_pointer::Pointers,
     senders: remote::Senders,
     user_down: capture::UserDown,
     /// The pointer is on an output (it moved there and did not leave).
     pointer_inside: bool,
+    /// The desk that the motion the pointer went with last took it to ([`State::pointer_desk`]).
+    pointer_desk: Desk,
+    /// What the user holds since the first button went down.
+    pressed: Pressed,
     /// What is under the pointer may have changed where it could not be looked at then
     /// (`pointer::settle_pointer`).
     pointer_stale: bool,
@@ -163,7 +189,11 @@ pub(super) struct InputState {
     )>,
     /// What the policy was told of the window under the pointer (`hover`).
     hover: hover::Hover,
+    contacts: contacts::Contacts,
     tablets: tablet::Tablets,
+    touches: touch::Touches,
+    /// A tablet or a touch screen may be set otherwise than the configuration says by now.
+    placed_devices_behind: bool,
 }
 
 impl Default for InputState {
@@ -179,16 +209,22 @@ impl Default for InputState {
             actions: Vec::new(),
             buttons: Vec::new(),
             button_sources: Default::default(),
+            first_press: None,
             virtual_pointers: Default::default(),
             senders: Default::default(),
             user_down: Default::default(),
             pointer_inside: false,
+            pointer_desk: Desk::Monitors,
+            pressed: Pressed::default(),
             pointer_stale: false,
             pointer_given: None,
             turned_origin: None,
             decoration_given: None,
             hover: hover::Hover::default(),
+            contacts: contacts::Contacts::default(),
             tablets: tablet::Tablets::default(),
+            touches: touch::Touches::default(),
+            placed_devices_behind: false,
         }
     }
 }
@@ -249,9 +285,18 @@ pub(crate) fn handle(state: &mut State, event: InputEvent) {
     handle_from(state, event, Origin::Backend);
 }
 
-fn handle_from(state: &mut State, event: InputEvent, origin: Origin) {
+fn handle_from(state: &mut State, mut event: InputEvent, origin: Origin) {
+    state.input.contacts.follow(&event);
+    if let InputEvent::Touch(frame) = &event
+        && !touch::uses(state, frame.screen)
+    {
+        return;
+    }
     state.input.user_down.follow(&event, origin);
     state.idle_input(&event);
+    if let InputEvent::Touch(frame) = &mut event {
+        touch::leave_out_unseen(state, frame);
+    }
     state.redraw_input();
     state.end_drag_without_source();
     let crossing = capture::crossed(state, &event, origin);
@@ -272,13 +317,21 @@ fn handle_from(state: &mut State, event: InputEvent, origin: Origin) {
 /// Holds `event` while an answer of the policy is awaited (`State::input_waits`), unless it
 /// presses an emergency combination or is a reset; else hands it on.
 fn hold_or_dispatch(state: &mut State, event: InputEvent, origin: Origin) {
+    let aims = aim::Aims::of(state, &event);
     let moves = match &event {
         InputEvent::PointerMotion { .. } | InputEvent::PointerMotionAbsolute { .. } => true,
         InputEvent::Tablet(event) => event.only_moves(),
+        InputEvent::Touch(frame) => frame.only_moves() && !touch::may_begin(state),
         _ => false,
     };
+    // What fingers that may yet begin something do shows only from their whole way.
+    let whole = matches!(&event, InputEvent::Touch(_)) && touch::may_begin(state);
     let direct = match &event {
         InputEvent::Tablet(event) => tablet::touches_panel(state, event),
+        InputEvent::Touch(frame) => touch::touches_panel(state, frame),
+        // The backend set it by now, and what touches it next is its input: the app knows it, by
+        // the same configuration.
+        InputEvent::DeviceAdded(_) => true,
         _ => false,
     };
     if direct
@@ -287,7 +340,10 @@ fn hold_or_dispatch(state: &mut State, event: InputEvent, origin: Origin) {
     {
         match event {
             InputEvent::Tablet(event) => tablet::handle(state, &event, control::Stage::Arrival),
-            event => dispatch(state, event, origin),
+            InputEvent::Touch(frame) => {
+                touch::handle(state, &frame, aims, control::Stage::Arrival);
+            }
+            event => dispatch(state, event, origin, aims),
         }
         return;
     }
@@ -298,7 +354,7 @@ fn hold_or_dispatch(state: &mut State, event: InputEvent, origin: Origin) {
         InputEvent::KeyboardReset { .. } | InputEvent::PointerReset
     ) {
         let_held_go(state);
-        dispatch(state, event, origin);
+        dispatch(state, event, origin, aims);
         return;
     }
     if let InputEvent::Key {
@@ -321,26 +377,26 @@ fn hold_or_dispatch(state: &mut State, event: InputEvent, origin: Origin) {
         } | InputEvent::PointerButton { pressed: true, .. }
             | InputEvent::VirtualButton { pressed: true, .. }
     ) || matches!(&event, InputEvent::Tablet(event) if event.presses())
+        || matches!(&event, InputEvent::Touch(frame) if frame.presses())
     {
         state.activation_input_went_down();
     }
-    if let Err(event) = state.input.held.push_from(event, origin) {
+    let held = &mut state.input.held;
+    if whole {
+        held.push_apart(event, origin, aims);
+    } else {
+        held.push_from(event, origin, aims);
+    }
+    if held.is_too_long() {
         tracing::warn!("too much input waits for the policy's answer; letting it go");
-        let held: Vec<_> = state.input.held.drain().collect();
-        for (event, origin) in held.into_iter().chain([(event, origin)]) {
-            dispatch(state, event, origin);
-        }
+        let_held_go(state);
     }
 }
 
 /// Lets the held input go on, in order, once no answer of the policy is awaited. [`handle`]
 /// does this first; the loop does it once the policy answered (M2 stage 6, W2).
 pub(crate) fn release_held(state: &mut State) {
-    while !state.input_waits()
-        && let Some((event, origin)) = state.input.held.pop()
-    {
-        dispatch(state, event, origin);
-    }
+    let_go_while(state, |state| !state.input_waits());
 }
 
 /// Lets all the held input go on now, in order, whether an answer of the policy is awaited
@@ -348,8 +404,25 @@ pub(crate) fn release_held(state: &mut State) {
 /// was made, before the change, ahead of the answer it waited for. A binding it sets off
 /// runs then.
 pub(super) fn let_held_go(state: &mut State) {
-    while let Some((event, origin)) = state.input.held.pop() {
-        dispatch(state, event, origin);
+    let_go_while(state, |_| true);
+}
+
+/// Lets the held input go on, in order, while it `may`. A finger or a pen that was put down on
+/// something else than is there by then does nothing (`aim`).
+fn let_go_while(state: &mut State, may: impl Fn(&State) -> bool) {
+    if !may(state) {
+        return;
+    }
+    aim::look(state, None);
+    while may(state)
+        && let Some((event, origin, aims)) = state.input.held.pop()
+    {
+        let touched = match &event {
+            InputEvent::Touch(frame) => Some(frame.screen),
+            _ => None,
+        };
+        dispatch(state, event, origin, aims);
+        aim::look(state, touched);
     }
 }
 
@@ -395,11 +468,15 @@ pub(super) fn release_virtual_keys(state: &mut State, keyboard: u64) {
     state.send_grab_modifiers(&seat_keyboard.modifier_state());
 }
 
-/// Carries out the repeat of the binding held down, if one is due by `now`, and moves an
-/// overview mode on whose opening or closing ended by then with no frame to do it (see
-/// [`State::input_deadline`]).
+/// Carries out the repeat of the binding held down, if one is due by `now`, moves an overview
+/// mode on whose opening or closing ended by then with no frame to do it, and does what a
+/// finger that stayed long enough does (see [`State::input_deadline`]).
 pub(crate) fn repeat(state: &mut State, now: MonoTime) {
     state.overview_due(now);
+    if touch::stays(state, micros(now)) {
+        state.settle_pointer();
+        state.settle_live_cursors();
+    }
     let cx = state.route_context();
     if let Some(action) = state.input.router.repeat_due(now, &cx) {
         run(state, action);
@@ -407,6 +484,41 @@ pub(crate) fn repeat(state: &mut State, now: MonoTime) {
 }
 
 impl State {
+    /// The configuration changed: a touch screen that is to be out of use is at once. All else
+    /// that it says of the tablets and the touch screens waits for
+    /// [`Self::follow_placed_devices`].
+    pub(crate) fn placed_devices_configured(&mut self) {
+        touch::put_out_of_use(self);
+        self.input.placed_devices_behind = true;
+    }
+
+    /// Sets each drawing tablet and touch screen as the configuration says by now, once
+    /// nothing touches it. The loop does this at the end of an iteration, with libinput's
+    /// settings: no touch may begin between the two.
+    pub(crate) fn follow_placed_devices(&mut self) {
+        if self.input.placed_devices_behind {
+            let tablets = tablet::follow_config(self);
+            let touches = touch::follow_config(self);
+            self.input.placed_devices_behind = !(tablets && touches);
+        }
+    }
+
+    /// The connected monitors changed: the devices with a picture under them find their own.
+    pub(crate) fn monitors_changed(&mut self) {
+        tablet::monitors_changed(self);
+        touch::monitors_changed(self);
+    }
+
+    /// What device `id` is as a drawing tablet, if it is one.
+    pub(crate) fn tablet_report(&self, id: DeviceId) -> Option<report::PlaceReport> {
+        tablet::report(self, id)
+    }
+
+    /// What device `id` is as a touch screen, if it is one.
+    pub(crate) fn touch_report(&self, id: DeviceId) -> Option<report::PlaceReport> {
+        touch::report(self, id)
+    }
+
     /// What the input (and the policy's `Spawn`) asked of the backend since the last call,
     /// in order: the loop carries it out after each iteration (`app::actions`).
     pub(crate) fn take_actions(&mut self) -> Vec<Action> {
@@ -434,7 +546,7 @@ impl State {
     }
 
     /// When [`repeat`] has something to do next (a binding's repeat, an overview mode to
-    /// move on), a paste waited long enough for its remote desktop session, which the
+    /// move on, a finger that stays), a paste waited long enough for its remote desktop session, which the
     /// iteration lets go, or an EI connection's client is sent the rest: the loop's input
     /// timer.
     pub(crate) fn input_deadline(&self) -> Option<MonoTime> {
@@ -443,6 +555,8 @@ impl State {
             self.overview_deadline(),
             self.paste_deadline(),
             self.ei_deadline(),
+            touch::stays_until_us(self)
+                .map(|us| MonoTime::from_since_origin(Duration::from_micros(us))),
         ];
         due.into_iter().flatten().min()
     }
@@ -495,13 +609,30 @@ pub(super) fn cancel_gesture(state: &mut State) {
     gestures::cancel(state);
 }
 
-fn dispatch(state: &mut State, event: InputEvent, origin: Origin) {
+/// Takes the fingers on the touch screens back.
+pub(super) fn cancel_touches(state: &mut State) {
+    touch::cancel(state);
+}
+
+/// Takes back what touches the tablets and the touch screens, and what of it still waits for
+/// the policy's answer: it may go up without a word, for the machine sleeps, or did.
+pub(super) fn forget_contacts(state: &mut State) {
+    state.input.contacts.forget();
+    let touches =
+        |event: &InputEvent| matches!(event, InputEvent::Tablet(_) | InputEvent::Touch(_));
+    state.input.held.discard(touches);
+    tablet::forget(state);
+    touch::forget(state);
+}
+
+fn dispatch(state: &mut State, event: InputEvent, origin: Origin, aims: aim::Aims) {
     if control::intercept(state, &event, origin, control::Stage::Dispatch) {
         return;
     }
     if matches!(event, InputEvent::PointerReset | InputEvent::PointerLeft) {
         gestures::cancel(state);
-        tablet::reset(state);
+        tablet::forget(state);
+        touch::forget(state);
     }
     if matches!(
         event,
@@ -515,6 +646,21 @@ fn dispatch(state: &mut State, event: InputEvent, origin: Origin) {
             | InputEvent::DeviceGesture(..)
     ) {
         tablet::mouse_used(state);
+        let presses = matches!(
+            event,
+            InputEvent::PointerButton { pressed: true, .. }
+                | InputEvent::VirtualButton { pressed: true, .. }
+        );
+        touch::mouse_used(state, presses);
+        let moves = matches!(
+            event,
+            InputEvent::PointerMotion { .. }
+                | InputEvent::PointerRelative { .. }
+                | InputEvent::PointerMotionAbsolute { .. }
+        );
+        if moves && state.input.touches.hold_pointer() {
+            return;
+        }
     }
     match event {
         InputEvent::Key {
@@ -595,8 +741,11 @@ fn dispatch(state: &mut State, event: InputEvent, origin: Origin) {
         InputEvent::PointerLeft => pointer::left(state),
         InputEvent::PointerReset => pointer::reset(state),
         InputEvent::Tablet(event) => tablet::handle(state, &event, control::Stage::Dispatch),
+        InputEvent::Touch(frame) => {
+            touch::handle(state, &frame, aims, control::Stage::Dispatch);
+        }
         // The backend sets its devices up; the app only logs them, and tells the clients of
-        // the tablets.
+        // the tablets and of the touch screens.
         InputEvent::DeviceAdded(info) => {
             tracing::info!(
                 id = info.id.0,
@@ -605,9 +754,11 @@ fn dispatch(state: &mut State, event: InputEvent, origin: Origin) {
                 pointer = info.pointer,
                 touchpad = info.touchpad,
                 tablet = info.tablet.is_some(),
+                touch = info.touch,
                 "input device added"
             );
             tablet::plugged(state, &info);
+            touch::plugged(state, &info);
         }
         InputEvent::DeviceRemoved(id) => {
             if state
@@ -619,8 +770,10 @@ fn dispatch(state: &mut State, event: InputEvent, origin: Origin) {
                 gestures::cancel(state);
             }
             tablet::unplugged(state, id);
+            touch::unplugged(state, id);
             tracing::info!(id = id.0, "input device removed");
         }
+        InputEvent::Switch(turned) => tracing::info!(?turned, "a laptop's switch"),
     }
 }
 
@@ -637,20 +790,20 @@ fn key(
 ) {
     let keyboard = state.seat.keyboard.clone();
     let physical = source == KeyboardSource::MAIN;
+    // The modifiers the user holds, for a key they press.
+    let by_hand = (physical && pressed).then(|| {
+        held_mods.unwrap_or_else(|| {
+            let withheld = state.input.control.physical_keys();
+            let down: Vec<_> = state.input.physical_keys().chain(withheld).collect();
+            physical_mods(state, &down).unwrap_or_default()
+        })
+    });
     // Virtual modifiers must neither authorize nor disable physical emergencies.
-    let physical_override = if !physical || !pressed {
-        None
-    } else if held_mods.is_some() {
-        held_mods
-    } else if keyboard.pressed_keys().len() > state.input.physical_keys().count()
-        || state.input.control.withholds_a_key()
-    {
-        let withheld = state.input.control.physical_keys();
-        let down: Vec<_> = state.input.physical_keys().chain(withheld).collect();
-        Some(physical_mods(state, &down).unwrap_or_default())
-    } else {
-        None
-    };
+    let physical_override = by_hand.filter(|_| {
+        held_mods.is_some()
+            || keyboard.pressed_keys().len() > state.input.physical_keys().count()
+            || state.input.control.withholds_a_key()
+    });
     if pressed {
         if state.input.keys.contains(&(source, code)) {
             return;
@@ -746,6 +899,16 @@ fn key(
                 | KeyRoute::Swallow
                 | KeyRoute::Overview
                 | KeyRoute::CancelDrag => FilterResult::Intercept(None),
+                KeyRoute::Action(action)
+                    if action.widens_a_share()
+                        && !by_hand.is_some_and(|held| key.mods.within(held)) =>
+                {
+                    tracing::info!(
+                        ?action,
+                        "not done: it was not pressed on the user's keyboard"
+                    );
+                    FilterResult::Intercept(None)
+                }
                 KeyRoute::Action(action) => FilterResult::Intercept(Some(action)),
             }
         },
@@ -914,6 +1077,8 @@ fn run_opening(state: &mut State, action: Action, key: Option<ModeKey>) {
         Action::Straighten { all } => state.straighten(all),
         Action::ClearAnnotations => state.clear_annotations(),
         Action::ToggleFisheye => state.toggle_fisheye(),
+        Action::Share(shared) => state.share_on_a_binding(shared),
+        Action::Cross(crossing) => state.cross_on_a_binding(crossing),
         Action::Emergency(EmergencyAction::TogglePolicyFallback) => {
             state.toggle_policy_fallback();
         }

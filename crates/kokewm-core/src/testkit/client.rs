@@ -65,6 +65,7 @@ mod decoration;
 #[cfg(test)]
 mod drm_lease;
 mod foreign;
+mod gamma_control;
 mod gestures;
 mod idle;
 mod input_method;
@@ -94,6 +95,7 @@ mod toplevel_drag;
 #[cfg(test)]
 mod toplevel_hints;
 mod toplevel_list;
+mod touch;
 mod virtual_keyboard;
 mod virtual_pointer;
 mod workspace;
@@ -124,6 +126,7 @@ pub use decoration::{DecorationMode, KdeDecorationMode};
 #[cfg(test)]
 pub(crate) use drm_lease::{ClientLease, ClientLeaseConnector, LeaseAnswer, LeaseTold};
 pub use foreign::{ClientExport, ClientImport, ForeignVersion};
+pub use gamma_control::{ClientGammaControl, GammaEvent};
 pub use gestures::ReceivedGesture;
 pub use idle::{ClientIdleInhibitor, ClientIdleNotification, IdleEvent};
 pub use input_method::{ClientInputPopup, GrabEvent, ImEvent, ImRequest};
@@ -149,6 +152,7 @@ pub use timing::{ClientFeedback, FeedbackEvent, PresentedFeedback};
 #[cfg(test)]
 pub(crate) use toplevel_drag::ClientToplevelDrag;
 pub use toplevel_list::ForeignToplevel;
+pub use touch::TouchSaid;
 pub use workspace::{
     CAN_ACTIVATE, ClientWorkspaces, ToldGroup, ToldWorkspace, WORKSPACE_ACTIVE, WorkspaceEvent,
 };
@@ -485,6 +489,8 @@ struct Events {
     gestures: gestures::ClientGestures,
     /// The drawing tablets and what their tools did.
     tablets: tablet::ClientTablets,
+    /// What the fingers did.
+    touch: touch::ClientTouch,
     /// The session lock and its surfaces.
     lock: lock::LockObjects,
     /// The layer shell and the layer surfaces.
@@ -493,6 +499,8 @@ struct Events {
     idle: idle::IdleObjects,
     /// The output power manager and controls (wlr-output-power-management).
     output_powers: output_power::OutputPowers,
+    /// The gamma control manager and controls (wlr-gamma-control).
+    gamma_controls: gamma_control::GammaControls,
     /// The lease devices, their connectors and the leases (drm-lease-v1).
     #[cfg(test)]
     leases: drm_lease::LeaseObjects,
@@ -1629,6 +1637,12 @@ impl TestClient {
         Ok(())
     }
 
+    /// Makes `toplevel` a dialog of no window.
+    pub fn unset_parent(&mut self, toplevel: ClientToplevel) -> Result<(), ClientError> {
+        self.xdg_toplevel(toplevel)?.set_parent(None);
+        Ok(())
+    }
+
     /// Sets `toplevel`'s title (applied on its next commit).
     pub fn set_title(&mut self, toplevel: ClientToplevel, title: &str) -> Result<(), ClientError> {
         self.xdg_toplevel(toplevel)?.set_title(title.into());
@@ -2360,6 +2374,9 @@ impl Dispatch<WlRegistry, ()> for Events {
             }
             "zwlr_output_power_manager_v1" => {
                 events.output_powers.manager = Some(registry.bind(name, 1, qh, ()));
+            }
+            "zwlr_gamma_control_manager_v1" => {
+                events.gamma_controls.manager = Some(registry.bind(name, 1, qh, ()));
             }
             #[cfg(test)]
             "wp_drm_lease_device_v1" => events.leases.bind(registry, name, qh),

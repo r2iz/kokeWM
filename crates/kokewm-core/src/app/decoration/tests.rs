@@ -17,6 +17,7 @@ use crate::assert_census_eq;
 use crate::config::{CONFIG_FILE, ModContext};
 use crate::decor::{DecorationButton, Edge, Mode, Part};
 use crate::elements::scene::SceneCursor;
+use crate::input::OutputId;
 use crate::testkit::client::{
     ClientError, ClientToplevel, CursorShape, DecorationMode, KdeDecorationMode, SeatEvent,
     ShmContents, TestClient,
@@ -1602,7 +1603,7 @@ fn snap_left(fixture: &mut Fixture) {
     state.snap_to(
         id,
         left_half(),
-        rect(0.0, 0.0, 1280.0, 800.0),
+        (OutputId(0), rect(0.0, 0.0, 1280.0, 800.0)),
         restore,
         &mut batch,
     );

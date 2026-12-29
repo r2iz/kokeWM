@@ -721,6 +721,7 @@ mod tests {
         let limit = |hz| {
             rules(&OutputsConfig {
                 hdr_max_refresh_hz: hz,
+                ..OutputsConfig::default()
             })
         };
 

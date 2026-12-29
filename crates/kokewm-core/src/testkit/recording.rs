@@ -33,6 +33,7 @@ use smithay::{
         renderer::{
             Bind, Color32F, ContextId, DebugFlags, Frame, ImportDma, ImportDmaWl, ImportMem,
             ImportMemWl, Renderer, RendererSuper, Texture, TextureFilter,
+            element::memory::MemoryBuffer,
             sync::{Fence, Interrupted, SyncPoint},
         },
     },
@@ -54,7 +55,9 @@ use crate::elements::effect::{
     PlaneEffect, PlaneTexture, RoundedArea, SdfShape, ShapePlace, SharedSceneKey, SnapshotKey,
     ThumbnailKey, UserSecond, UserShade, UserSurface,
 };
+use crate::elements::fold::Piece;
 use crate::elements::scanout::ScanoutOps;
+use crate::elements::sky::SkyLook;
 use crate::output::{OutputViewSource, PresentRenderer};
 
 /// One operation recorded by a [`RecordingRenderer`]: a frame operation, a bind or an
@@ -277,6 +280,21 @@ pub enum RecordedOp {
         /// The damaged parts of `dst`, relative to `dst`.
         damage: Vec<Rectangle<i32, Physical>>,
     },
+    /// `EffectOps::draw_shaded_glass`.
+    DrawShadedGlass {
+        /// The serial of the drawn blur, as recorded by its `Glass`.
+        backdrop: u64,
+        /// The mask, its sampled part and the transform of its contents.
+        mask: (RecordingTexture, Rectangle<f64, Buffer>, Transform),
+        /// The surface the shader draws the mask on.
+        surface: UserSurface,
+        /// The user's shader.
+        shade: UserShade,
+        /// The element's geometry, in output Physical coordinates.
+        dst: Rectangle<i32, Physical>,
+        /// The damaged parts of `dst`, relative to `dst`.
+        damage: Vec<Rectangle<i32, Physical>>,
+    },
     /// `EffectOps::draw_fill`.
     Fill {
         /// The paint.
@@ -285,6 +303,17 @@ pub enum RecordedOp {
         area: RoundedArea,
         /// Where it is drawn.
         place: ShapePlace,
+        /// The element's geometry, in output Physical coordinates.
+        dst: Rectangle<i32, Physical>,
+        /// The damaged parts of `dst`, relative to `dst`.
+        damage: Vec<Rectangle<i32, Physical>>,
+    },
+    /// `EffectOps::draw_sky`.
+    Sky {
+        /// The image.
+        texture: RecordingTexture,
+        /// How it is seen.
+        look: SkyLook,
         /// The element's geometry, in output Physical coordinates.
         dst: Rectangle<i32, Physical>,
         /// The damaged parts of `dst`, relative to `dst`.
@@ -303,6 +332,10 @@ pub enum RecordedOp {
     BeginBlend(BlendMode),
     /// `EffectOps::end_blend`.
     EndBlend,
+    /// `EffectOps::begin_pieces`.
+    BeginPieces(Vec<Piece>),
+    /// `EffectOps::end_pieces`.
+    EndPieces,
     /// `CursorOps::begin_cursor`: the draws up to the next [`RecordedOp::EndCursor`] are
     /// the cursor's, composited in the cursor tile.
     BeginCursor {
@@ -312,6 +345,13 @@ pub enum RecordedOp {
     },
     /// `CursorOps::end_cursor`.
     EndCursor,
+    /// `CursorOps::draw_pixels`: pixels in memory drawn where a cursor plane did not take them.
+    CursorPixels {
+        /// The pixels drawn.
+        pixels: Vec<u8>,
+        /// Where, in output Physical coordinates.
+        dst: Rectangle<i32, Physical>,
+    },
     /// `Bind::bind` of a dmabuf (recorded outside frames).
     Bind {
         /// The dmabuf's size.
@@ -751,7 +791,7 @@ pub enum RecordedFill {
     /// A gradient.
     Gradient(GradientFill),
     /// An image: its texture, sampled rectangle and contents' transform, where one copy
-    /// lies and in what units, whether it repeats, and its tint.
+    /// lies and in what units, whether it repeats and lies over black, and its tint.
     Image {
         texture: RecordingTexture,
         src: Rectangle<f64, Buffer>,
@@ -759,6 +799,7 @@ pub enum RecordedFill {
         copy: koke_geom::Rect<f64, koke_geom::OutputPhysical>,
         anchor: koke_render::ops::ImageAnchor,
         tile: bool,
+        over_black: bool,
         tint: [f32; 4],
     },
 }
@@ -1348,6 +1389,26 @@ impl EffectOps for RecordingEffects<'_, '_> {
         Ok(())
     }
 
+    fn draw_shaded_glass(
+        &mut self,
+        backdrop: &RecordingBackdrop,
+        mask: PlaneTexture<'_, RecordingTexture>,
+        surface: &UserSurface,
+        shade: &UserShade,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+    ) -> Result<(), RecordingError> {
+        self.frame.frame.ops.push(RecordedOp::DrawShadedGlass {
+            backdrop: backdrop.serial,
+            mask: (mask.texture.clone(), mask.src, mask.transform),
+            surface: *surface,
+            shade: *shade,
+            dst,
+            damage: damage.to_vec(),
+        });
+        Ok(())
+    }
+
     fn draw_fill(
         &mut self,
         paint: FillPaint<'_, RecordingTexture>,
@@ -1365,6 +1426,7 @@ impl EffectOps for RecordingEffects<'_, '_> {
                 copy: image.copy,
                 anchor: image.anchor,
                 tile: image.tile,
+                over_black: image.over_black,
                 tint: image.tint,
             },
         };
@@ -1372,6 +1434,22 @@ impl EffectOps for RecordingEffects<'_, '_> {
             paint,
             area: *area,
             place: *place,
+            dst,
+            damage: damage.to_vec(),
+        });
+        Ok(())
+    }
+
+    fn draw_sky(
+        &mut self,
+        texture: &RecordingTexture,
+        look: &SkyLook,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+    ) -> Result<(), RecordingError> {
+        self.frame.frame.ops.push(RecordedOp::Sky {
+            texture: texture.clone(),
+            look: *look,
             dst,
             damage: damage.to_vec(),
         });
@@ -1398,6 +1476,15 @@ impl EffectOps for RecordingEffects<'_, '_> {
 
     fn end_blend(&mut self) {
         self.frame.frame.ops.push(RecordedOp::EndBlend);
+    }
+
+    fn begin_pieces(&mut self, pieces: &[Piece]) {
+        let pieces = pieces.to_vec();
+        self.frame.frame.ops.push(RecordedOp::BeginPieces(pieces));
+    }
+
+    fn end_pieces(&mut self) {
+        self.frame.frame.ops.push(RecordedOp::EndPieces);
     }
 }
 
@@ -1451,6 +1538,19 @@ impl CursorOps for RecordingEffects<'_, '_> {
 
     fn end_cursor(&mut self) -> Result<(), RecordingError> {
         self.frame.frame.ops.push(RecordedOp::EndCursor);
+        Ok(())
+    }
+
+    fn draw_pixels(
+        &mut self,
+        pixels: &MemoryBuffer,
+        at: Point<i32, Physical>,
+    ) -> Result<(), RecordingError> {
+        let size = pixels.size();
+        self.frame.frame.ops.push(RecordedOp::CursorPixels {
+            pixels: pixels.to_vec(),
+            dst: Rectangle::new(at, (size.w, size.h).into()),
+        });
         Ok(())
     }
 }

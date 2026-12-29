@@ -2,6 +2,8 @@
 //! A window layer's revision count follows its revision (judgment-log 146.1: by its `Hash`, no
 //! longer its Debug text).
 
+use std::sync::Arc;
+
 use smithay::backend::renderer::utils::CommitCounter;
 
 use super::revision_count;
@@ -266,15 +268,19 @@ fn a_squeeze_with_a_crossfade_takes_the_shaded_layer() {
 /// waits for its turn, or once it stood down) comes back with the decodes it was drawn with,
 /// not the surfaces' now: a PQ window that dropped its description shows its old PQ pixels
 /// adapted as PQ. The current one comes back with the decodes now; one of another size is not
-/// kept for it (J-10858).
+/// kept for it (J-10858). So it does with the names its contents went by (ADR-045).
 #[test]
 fn a_layer_kept_at_an_earlier_revision_keeps_the_decodes_it_was_drawn_with() {
     use koke_color::{NamedPrimaries, Tf};
 
     use super::{Keeping, Stored, kept_image};
+    use crate::capture::{AllNames, Names};
     use crate::elements::commit::oracle::decode;
     use crate::vk_smithay::layer_store::LayerStore;
 
+    let called =
+        |title: &str| AllNames::from(vec![Arc::new(Names::new("org.example.Browser", title))]);
+    let now = || (Vec::new(), called("News"));
     let pq = decode(Tf::St2084Pq, NamedPrimaries::Bt2020, None);
     let revision = |content| LayerRevision {
         content,
@@ -286,30 +292,33 @@ fn a_layer_kept_at_an_earlier_revision_keeps_the_decodes_it_was_drawn_with() {
     let drawn = Stored {
         image: "pq pixels",
         decodes: vec![pq],
+        names: called("My Bank"),
     };
     store.drawing("w", drawn, revision(1), 7);
     for keeping in [Keeping::Keep, Keeping::Peek] {
-        let (stored, shows) = kept_image(&mut store, &"w", &revision(2), Vec::new(), keeping)
+        let (stored, shows) = kept_image(&mut store, &"w", &revision(2), now(), keeping)
             .expect("an earlier revision of the same size");
         assert_eq!(
             (stored.image, stored.decodes, shows),
             ("pq pixels", vec![pq], revision(1)),
             "{keeping:?}: as it was drawn"
         );
+        assert_eq!(stored.names, called("My Bank"), "{keeping:?}");
     }
     let (stored, shows) =
-        kept_image(&mut store, &"w", &revision(1), Vec::new(), Keeping::Keep).expect("current");
+        kept_image(&mut store, &"w", &revision(1), now(), Keeping::Keep).expect("current");
     assert_eq!(
         (stored.decodes, shows),
         (Vec::new(), revision(1)),
         "the current one with the decodes now"
     );
+    assert_eq!(stored.names, called("News"));
     let resized = LayerRevision {
         geometry: ((64, 49), 120),
         ..revision(2)
     };
     assert!(
-        kept_image(&mut store, &"w", &resized, Vec::new(), Keeping::Keep).is_none(),
+        kept_image(&mut store, &"w", &resized, now(), Keeping::Keep).is_none(),
         "another size"
     );
 }
