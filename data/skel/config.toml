@@ -355,9 +355,10 @@
 ##   "Mod+Shift+O" = "share-focused-output"
 ##   "Mod+Shift+N" = "share-nothing"
 ## virtual_monitor: whether a share can have a monitor made for it ("Virtual Monitor" in the
-## portal's dialog; only the windows you send there show). Off by default: with unusual moves
-## a window you did not send can show too (docs/daily-use.md). The dialog lists it either
-## way; while this is off, a share of it fails. A change is for the shares started after it.
+## portal's dialog), for the windows you send there. Off by default: with unusual moves a
+## window you did not send can show too (docs/daily-use.md). A change is for the shares
+## started after it: once this is off again, that can still happen until you stop the share
+## that runs. The dialog lists it either way; while this is off, a new share of it fails.
 #[capture]
 #indicator = "badge"
 #policy_cursor = "theme"
