@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What a mirror composes, shows and asks for, without a renderer.
 
+use koke_geom::{OutputFrame, Point, Scale120, Size, Transform};
+
 use super::{Around, HidesDesktop, Mirror};
 use crate::app::capture::Badge;
 use crate::output::configure::HeadId;
@@ -74,7 +76,7 @@ fn a_change_around_the_image_is_a_frame_to_draw() {
     let mut mirror = mirror();
     let plain = Around::default();
     assert!(mirror.is_behind(plain), "its first frame");
-    mirror.drew(plain);
+    mirror.drew(plain, None);
     assert!(!mirror.is_behind(plain));
 
     let badge = Around {
@@ -86,7 +88,7 @@ fn a_change_around_the_image_is_a_frame_to_draw() {
         ..plain
     };
     assert!(mirror.is_behind(badge) && mirror.is_behind(locked));
-    mirror.drew(badge);
+    mirror.drew(badge, None);
     assert!(!mirror.is_behind(badge));
     let controlled = Around {
         indicator: Some(Badge::Controlled),
@@ -117,7 +119,7 @@ fn a_mirror_lit_again_asks_for_a_new_scene() {
     let mut mirror = mirror();
     mirror.hand_over(Shown(1, false));
     compose(&mut mirror, false);
-    mirror.drew(Around::default());
+    mirror.drew(Around::default(), None);
     mirror.hand_over(Shown(2, false));
 
     mirror.went_dark();
@@ -239,4 +241,63 @@ fn another_source_starts_anew() {
     assert_eq!(mirror.image(false), None);
     mirror.follow(None);
     assert_eq!(ask(&mut mirror), None);
+}
+
+/// Its power, or an image that is composed, is nothing on the screen yet.
+#[test]
+fn an_image_is_on_the_screen_once_its_frame_flipped() {
+    let around = Around::default();
+    let mut mirror = mirror();
+    let [before, lies] = [0, 640].map(|x| {
+        let size = Size::new(640, 480).expect("a size");
+        OutputFrame::new(Point::new(x, 0), size, Scale120::ONE, Transform::Normal).expect("a frame")
+    });
+    let frame = |mirror: &mut Mirror<Shown, Shown>, pictured| {
+        mirror.drew(around, bool::then_some(pictured, lies));
+        mirror.queued(false);
+        mirror.flipped();
+        mirror.pictured() == Some(lies)
+    };
+    assert!(mirror.pictured().is_none());
+    assert!(!frame(&mut mirror, false), "black");
+    mirror.drew(around, Some(lies));
+    assert!(mirror.pictured().is_none(), "drawn");
+    mirror.queued(false);
+    assert!(mirror.pictured().is_none(), "queued");
+    mirror.flipped();
+    assert_eq!(mirror.pictured(), Some(lies));
+
+    // A frame drawn before its source was laid out anew says how that lay.
+    mirror.drew(around, Some(before));
+    mirror.queued(false);
+    mirror.drew(around, Some(lies));
+    mirror.flipped();
+    assert_eq!(mirror.pictured(), Some(before));
+
+    // The flip of a frame from before it went dark, or of another source's image, is late.
+    let ends: [fn(&mut Mirror<Shown, Shown>); 4] = [
+        Mirror::went_dark,
+        Mirror::forget,
+        Mirror::laid_out_anew,
+        |mirror| mirror.follow(Some(HeadId(8))),
+    ];
+    for end in ends {
+        mirror.drew(around, Some(lies));
+        mirror.queued(false);
+        end(&mut mirror);
+        assert!(mirror.pictured().is_none());
+        mirror.flipped();
+        assert!(mirror.pictured().is_none());
+        // A frame that changes nothing is what is there.
+        mirror.drew(around, Some(lies));
+        mirror.unchanged(false);
+        assert_eq!(mirror.pictured(), Some(lies));
+        assert!(!frame(&mut mirror, false), "black again");
+        assert!(frame(&mut mirror, true));
+        // Its color is switched over black, without a scene of its own.
+        mirror.queued(true);
+        mirror.flipped();
+        assert!(mirror.pictured().is_none());
+        assert!(frame(&mut mirror, true));
+    }
 }

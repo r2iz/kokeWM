@@ -17,6 +17,7 @@ FLAGs:
   --interactive=MODE    InteractiveScreenshot: notsupported (the plan's answer until M6,
                         the default), cancel (returns false), ok (a file)
   --monitor=CONNECTOR   the one monitor's connector (default X5-1)
+  --switchable          the list of windows ends with the item of a switchable share (ADR-051)
 
 The one monitor is 1280x720 at 60 Hz, and the one window an ordinary one. A ScreenCast
 stream is a videotestsrc node created in the sandbox's PipeWire when the session starts.
@@ -41,6 +42,7 @@ ADDRESS, LOG = sys.argv[1], sys.argv[2]
 FLAGS = sys.argv[3:]
 NO_SERVICE_CHANNEL = "--no-service-channel" in FLAGS
 NO_SHELL = "--no-shell" in FLAGS
+SWITCHABLE = "--switchable" in FLAGS
 INTERACTIVE = next((f.split("=", 1)[1] for f in FLAGS if f.startswith("--interactive=")),
                    "notsupported")
 CONNECTOR = next((f.split("=", 1)[1] for f in FLAGS if f.startswith("--monitor=")), "X5-1")
@@ -216,7 +218,8 @@ class Session(Face):
                          sender_keyword="sender")
     def RecordVirtual(self, properties, sender=None):
         record(SC + ".Session", "RecordVirtual", [properties], sender, path=self.path)
-        raise NotSupported("RecordVirtual comes later (m3-plan 4.4)")
+        # As mutter's: nothing is known of the monitor before the consumer's format.
+        return self.add({})
 
 
 class ScreenCast(Face):
@@ -353,7 +356,13 @@ class Introspect(Face):
             "app-id": "org.kokewm.X5Window", "title": "X5 window", "client-type": dbus.UInt32(0),
             "is-hidden": False, "has-focus": True, "width": dbus.UInt32(640),
             "height": dbus.UInt32(480), "sandboxed-app-id": ""}, signature="sv")
-        return dbus.Dictionary({dbus.UInt64(1): window}, signature="ta{sv}")
+        windows = {dbus.UInt64(1): window}
+        if SWITCHABLE:
+            windows[dbus.UInt64(2**64 - 1)] = dbus.Dictionary({
+                "app-id": "kokewm", "title": "切り替えられる対象", "client-type": dbus.UInt32(0),
+                "is-hidden": False, "has-focus": False, "width": dbus.UInt32(1280),
+                "height": dbus.UInt32(720), "sandboxed-app-id": ""}, signature="sv")
+        return dbus.Dictionary(windows, signature="ta{sv}")
 
     @dbus.service.signal(INTRO, signature="")
     def RunningApplicationsChanged(self):

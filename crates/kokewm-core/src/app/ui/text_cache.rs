@@ -48,6 +48,12 @@
 //! worker's result or a raster taken back from the LRU that does not fit is not kept, and its
 //! holder waits for room (asking nothing) until a release makes some; then it asks once more.
 //!
+//! The earlier text a holder draws until its own is up goes by the names it was asked under
+//! ([`TextDraw::former`]; ADR-045: a share does not show a title a rule hides). It is let go of
+//! once nothing more comes in its place (the worker stopped or made no raster of the new one, no
+//! room on either level, a failed upload): an earlier title would stay for good, and a window
+//! hidden for it.
+//!
 //! After a device loss ([`UiTextureStore::holds`] says no to a raster's textures), the raster
 //! goes up again from its CPU copy at the next upload; the worker's results and the CPU
 //! rasters are not of a GPU generation and stay (m6-plan 4.9).
@@ -67,6 +73,7 @@ use koke_text::{
 };
 use koke_ui::NodeId;
 
+use crate::capture::SharedNames;
 use crate::input::OutputId;
 use crate::wm::WindowId;
 
@@ -201,6 +208,11 @@ pub(crate) trait TextAsk {
 
     /// The want it makes.
     fn want(&self) -> TextWant;
+
+    /// The names that count for its text, if it is of a window's decoration.
+    fn under(&self) -> Option<&SharedNames> {
+        None
+    }
 }
 
 impl TextAsk for TextWant {
@@ -225,6 +237,8 @@ pub(crate) struct TextDraw<T> {
     pub(crate) pad: u32,
     /// Each band's texture, first row and rows.
     pub(crate) bands: Vec<(T, u32, u32)>,
+    /// The names it was asked under, if it is of an earlier text than the holder's want.
+    pub(crate) former: Option<SharedNames>,
 }
 
 /// The bounds of a [`TextCache`] (m6-plan 4.11; values inferred).
@@ -329,11 +343,15 @@ pub(crate) struct Uploaded {
     /// Bands are left that the next loop's budget takes (a raster held back by the
     /// referenced GPU rasters' bound, or by a failed upload, is not counted).
     pub(crate) left: bool,
+    /// A holder no longer draws the earlier text it drew: the outputs are to draw again.
+    pub(crate) unshown: bool,
 }
 
 #[derive(Debug)]
 struct Holding {
     want: TextWant,
+    /// The names that count for the want's text.
+    under: Option<SharedNames>,
     /// Those of `want` under the cache's font epoch.
     keys: ShapeKeys,
     slot: SlotKey,
@@ -343,11 +361,35 @@ struct Holding {
     waits_for_room: bool,
     /// The raster drawn (referenced on both levels).
     shown: Option<RasterKey>,
+    /// What the raster drawn is of, while that is another text than the want's.
+    former: Option<Former>,
     /// The raster of the want, going up (referenced on both levels).
     pending: Option<RasterKey>,
 }
 
+/// An earlier text a holder still draws.
+#[derive(Debug)]
+struct Former {
+    text: String,
+    /// The names it was last asked under.
+    under: Option<SharedNames>,
+}
+
 impl Holding {
+    /// The want is `want` from now on, which goes by the names `under`; the one before.
+    fn wants(&mut self, want: TextWant, under: Option<&SharedNames>) -> TextWant {
+        let was = std::mem::replace(&mut self.want, want);
+        let was_under = std::mem::replace(&mut self.under, under.cloned());
+        if self.shown.is_some() && self.former.is_none() && was.text != self.want.text {
+            self.former = Some(Former {
+                text: was.text.clone(),
+                under: was_under,
+            });
+        }
+        self.former.take_if(|former| former.text == self.want.text);
+        was
+    }
+
     /// The holder asks for its want at its next draw.
     fn ask_again(&mut self) {
         self.asked = false;
@@ -459,6 +501,7 @@ pub(crate) struct TextCache<T> {
     masks: HashMap<MaskOf, RasterKey>,
     gpu_in_use: Usage,
     gpu_lru: Usage,
+    /// The rasters not all up yet that a holder references, once each, in the order they came.
     uploads: VecDeque<RasterKey>,
     holders: HashMap<TextHolder, Holding>,
     slots: HashMap<SlotKey, TextHolder>,
@@ -546,7 +589,7 @@ impl<T: Clone> TextCache<T> {
     {
         self.hold(holder, want);
         let shown = self.settle(holder, store)?;
-        self.drawable(&shown, store)
+        self.drawable(holder, &shown, store)
     }
 
     /// Follows what `holder` wants: takes up its raster or asks the worker for it, and shows
@@ -583,7 +626,10 @@ impl<T: Clone> TextCache<T> {
                 }
                 Ok(None) if !asked => self.ask(holder, room),
                 Ok(None) => {}
-                Err(_) => self.wait_for_room(holder),
+                Err(_) => {
+                    self.wait_for_room(holder);
+                    self.let_go_former(holder);
+                }
             },
             None if !asked => self.ask(holder, room),
             None => {}
@@ -594,6 +640,7 @@ impl<T: Clone> TextCache<T> {
             let holding = self.holders.get_mut(&holder).expect("held");
             let old = holding.shown.replace(key);
             holding.pending = None;
+            holding.former = None;
             if let Some(old) = old {
                 self.release(old);
             }
@@ -627,7 +674,7 @@ impl<T: Clone> TextCache<T> {
         };
         self.hold_mask(layer, text, spec);
         let mask = self.settle(layer, store)?;
-        let drawn = self.drawable(&mask, store)?;
+        let drawn = self.drawable(text, &mask, store)?;
         (self.coverage(&mask) == self.coverage(&shown?)).then_some(drawn)
     }
 
@@ -693,6 +740,9 @@ impl<T: Clone> TextCache<T> {
         for slot in polled.dropped {
             if let Some(holding) = self.slots.get(&slot).and_then(|h| self.holders.get_mut(h)) {
                 holding.ask_again();
+                // It asks again as it is next drawn: with nothing else to draw it for, the
+                // earlier text would stay.
+                unshown |= holding.former.is_some();
             }
         }
         for result in polled.results {
@@ -708,6 +758,7 @@ impl<T: Clone> TextCache<T> {
                 unshown |= self.let_go_past_bounds(result.slot, &result.key, fits);
             }
             let Some((key, raster)) = result.raster else {
+                unshown |= self.let_go_unmade(result.slot, &result.key, fits);
                 continue;
             };
             let holder = self.slots.get(&result.slot).copied().filter(|holder| {
@@ -723,7 +774,10 @@ impl<T: Clone> TextCache<T> {
                     self.gpu_acquire(key, pixels, coverage_of(&result.key, fits));
                 }
                 // Past the referenced rasters' bound: not kept; asked again once there is room.
-                (Some(holder), Err(_)) => self.wait_for_room(holder),
+                (Some(holder), Err(_)) => {
+                    self.wait_for_room(holder);
+                    unshown |= self.let_go_former(holder);
+                }
                 // Already held, or no longer wanted: the LRU keeps it for whoever wants it.
                 (None, Ok(_)) => self.rasters.release(&key),
                 (None, Err(_)) => {}
@@ -738,6 +792,48 @@ impl<T: Clone> TextCache<T> {
     fn is_of(&self, holding: &Holding, key: &ShapeKey, fits: bool) -> bool {
         let (wanted, _) = (holding.keys).set_within(holding.want.room, &self.shapes);
         *holding.keys.within == *key || **wanted == *key || (fits && **wanted == key.unbounded())
+    }
+
+    /// Lets go of the earlier text `holder` draws, if it does: nothing comes in its place.
+    fn let_go_former(&mut self, holder: TextHolder) -> bool {
+        let Some(holding) = self.holders.get_mut(&holder) else {
+            return false;
+        };
+        if holding.former.take().is_none() {
+            return false;
+        }
+        if let Some(shown) = holding.shown.take() {
+            self.release(shown);
+        }
+        true
+    }
+
+    /// No worker answers any more: every holder lets go of the earlier text it draws. Whether
+    /// one did.
+    pub(crate) fn unanswered(&mut self) -> bool {
+        self.let_go_formers(|_, _| true)
+    }
+
+    /// The holders `of` says of this cache let go of the earlier text they draw; whether one did.
+    fn let_go_formers(&mut self, of: impl Fn(&Self, &Holding) -> bool) -> bool {
+        let gone: Vec<TextHolder> = (self.holders.iter())
+            .filter(|(_, holding)| holding.former.is_some() && of(self, holding))
+            .map(|(holder, _)| *holder)
+            .collect();
+        for holder in &gone {
+            self.let_go_former(*holder);
+        }
+        !gone.is_empty()
+    }
+
+    /// The worker made no raster for `slot`'s request of the shape `key`: its holder, if that is
+    /// what it wants, lets go of the earlier text it draws. Whether it drew one.
+    fn let_go_unmade(&mut self, slot: SlotKey, key: &ShapeKey, fits: bool) -> bool {
+        let Some(holder) = self.slots.get(&slot).copied() else {
+            return false;
+        };
+        let holding = &self.holders[&holder];
+        holding.asked && self.is_of(holding, key, fits) && self.let_go_former(holder)
     }
 
     /// The worker made no mask past one raster's bounds for `slot`'s request of the shape
@@ -760,6 +856,7 @@ impl<T: Clone> TextCache<T> {
         }
         let holding = self.holders.get_mut(&holder).expect("held");
         let (shown, pending) = (holding.shown.take(), holding.pending.take());
+        holding.former = None;
         for gone in [shown, pending].into_iter().flatten() {
             self.release(gone);
         }
@@ -797,6 +894,7 @@ impl<T: Clone> TextCache<T> {
             .filter(|e| e.refs > 0 && !e.bands.is_empty())
             .map(|e| e.bytes)
             .sum();
+        let mut held_back = false;
         while let Some(&key) = self.uploads.front() {
             let Some(entry) = self.gpu.get_mut(&key) else {
                 self.uploads.pop_front();
@@ -813,6 +911,7 @@ impl<T: Clone> TextCache<T> {
                 // Past the referenced textures' bound: nothing new goes up (its text is drawn
                 // without it) until others are released; one alone always does.
                 done.left = false;
+                held_back = true;
                 break;
             }
             let (width, height) = pixels.size_px();
@@ -858,6 +957,7 @@ impl<T: Clone> TextCache<T> {
                 }
                 Err(e) => {
                     done.left = false;
+                    held_back = true;
                     // Told once until one goes up again (a lost device fails every loop
                     // until the rebuild).
                     if std::mem::replace(&mut self.failing, true) {
@@ -870,6 +970,14 @@ impl<T: Clone> TextCache<T> {
             }
         }
         self.tell_renewal();
+        if held_back {
+            done.unshown = self.let_go_formers(|cache, holding| {
+                let pending = holding.pending.and_then(|key| cache.gpu.get(&key));
+                pending.is_some_and(|raster| !raster.is_whole())
+            });
+            // What they let go of may be the room the rest waited for.
+            done.left = done.unshown;
+        }
         done
     }
 
@@ -956,14 +1064,15 @@ impl<T: Clone> TextCache<T> {
     /// the raster shown too (it would draw at the wrong size), as does a shot's holder on any
     /// change (a shot draws no earlier text: SHOT-A#3).
     fn hold(&mut self, holder: TextHolder, ask: &impl TextAsk) {
-        let held = self.holders.get_mut(&holder);
-        if held.as_ref().is_some_and(|holding| ask.is(&holding.want)) {
+        let mut held = self.holders.get_mut(&holder);
+        if let Some(holding) = held.as_mut().filter(|holding| ask.is(&holding.want)) {
+            holding.under = ask.under().cloned();
             return;
         }
         let want = ask.want();
         let keys = ShapeKeys::new(&want, self.epoch);
         if let Some(holding) = held {
-            let was = std::mem::replace(&mut holding.want, want);
+            let was = holding.wants(want, ask.under());
             let were = std::mem::replace(&mut holding.keys, keys);
             let want = &holding.want;
             if was.spec == want.spec
@@ -976,7 +1085,12 @@ impl<T: Clone> TextCache<T> {
             let rescaled = was.spec.scale != want.spec.scale;
             holding.ask_again();
             let stale = rescaled || matches!(holder.viewer, TextViewer::Shot(_));
-            let dropped = if stale { holding.shown.take() } else { None };
+            let dropped = if stale {
+                holding.former = None;
+                holding.shown.take()
+            } else {
+                None
+            };
             self.set_pending(holder, None);
             if let Some(old) = dropped {
                 self.release(old);
@@ -993,11 +1107,13 @@ impl<T: Clone> TextCache<T> {
             holder,
             Holding {
                 want,
+                under: ask.under().cloned(),
                 keys,
                 slot,
                 asked: false,
                 waits_for_room: false,
                 shown: None,
+                former: None,
                 pending: None,
             },
         );
@@ -1005,6 +1121,9 @@ impl<T: Clone> TextCache<T> {
 
     /// Asks the worker for what `holder` wants, set within `room`.
     fn ask(&mut self, holder: TextHolder, room: f32) {
+        if !self.rasters.has_room() {
+            self.let_go_former(holder);
+        }
         if !self.rasters.has_room() {
             return;
         }
@@ -1158,9 +1277,15 @@ impl<T: Clone> TextCache<T> {
         }
     }
 
-    /// Drops `key`'s GPU raster, and its place among the masks by what they are of.
+    /// Drops `key`'s GPU raster, and its place among the uploads and among the masks by what
+    /// they are of.
     fn drop_gpu(&mut self, key: &RasterKey) -> Option<GpuRaster<T>> {
         let gone = self.gpu.remove(key)?;
+        if gone.pixels.is_some()
+            && let Some(at) = self.uploads.iter().position(|queued| queued == key)
+        {
+            self.uploads.remove(at);
+        }
         let mask = MaskOf {
             coverage: Arc::clone(&gone.coverage),
             spec: key.spec,
@@ -1181,8 +1306,8 @@ impl<T: Clone> TextCache<T> {
         })
     }
 
-    /// `key`'s raster if all of it is up in `store`'s generation.
-    fn drawable<S>(&self, key: &RasterKey, store: &S) -> Option<TextDraw<T>>
+    /// `key`'s raster if all of it is up in `store`'s generation, of the text `holder` draws.
+    fn drawable<S>(&self, holder: TextHolder, key: &RasterKey, store: &S) -> Option<TextDraw<T>>
     where
         S: UiTextureStore<Texture = T>,
     {
@@ -1196,6 +1321,7 @@ impl<T: Clone> TextCache<T> {
                 .iter()
                 .map(|b| (b.texture.clone(), b.y, b.rows))
                 .collect(),
+            former: (self.holders[&holder].former.as_ref()).and_then(|f| f.under.clone()),
         })
     }
 

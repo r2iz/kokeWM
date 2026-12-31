@@ -1180,14 +1180,14 @@ fn a_crossfading_windows_glass_follows_its_rect_through_the_app() {
     s.finish();
 }
 
-/// Judgment-log 136 (J-10230; S3's G4): a window wrot turns by 45° about its middle keeps its
-/// glass's tint alone (its glass is not mapped with it): the frame matches its CPU reference;
-/// under the turned window, at its decoration's middle, the red and blue edge stays sharp
-/// under the tint (its step above a third of the bare background's: the tint of an alpha of
-/// ½ halves it, a blur would spread it), the tint drawn there, and no glass blurred mapped.
+/// Judgment-log 136 (J-10230, taken up on 2026-12-27; S3's G4): a window wrot turns by 45°
+/// about its middle keeps its glass, mapped with it: the frame matches its CPU reference; under
+/// the turned window, at its decoration's middle, the red and blue edge is blurred (its step
+/// below a third of the bare background's: the tint of an alpha of ½ alone halves it), the tint
+/// drawn there, and one glass blurred mapped.
 #[test]
-fn a_turned_windows_glass_stays_its_tint_through_the_app() {
-    let name = "a_turned_windows_glass_stays_its_tint_through_the_app";
+fn a_turned_windows_glass_blurs_through_the_app() {
+    let name = "a_turned_windows_glass_blurs_through_the_app";
     let mut s = GlassScene::new(name, transparent_front());
     s.frame();
     let window = s.front.1;
@@ -1214,12 +1214,12 @@ fn a_turned_windows_glass_stays_its_tint_through_the_app() {
     let middle = (rest.top() + rest.bottom()) / 2.0;
     let under = step(&actual, middle);
     assert!(
-        under > SHARP / 3,
-        "the edge stays sharp under the turned window: {under}"
+        under < SHARP / 3,
+        "the edge is blurred under the turned window: {under}"
     );
     let [r, ..] = actual.rgba(EDGE - 1, middle as u32);
     assert!(r < 0xE0 - 0x20, "its tint over the red: {r}");
-    assert_eq!(mapped, 0, "no glass blurred mapped");
+    assert_eq!(mapped, 1, "its glass blurred mapped");
     s.finish();
 }
 

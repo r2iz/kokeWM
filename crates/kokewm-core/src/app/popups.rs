@@ -437,9 +437,19 @@ impl State {
                 && self.seat.keyboard.has_grab(serial)
                 && self.popups_have_pointer(serial)
         });
-        if holds {
-            return;
+        if !holds {
+            self.end_popup_grab();
         }
+    }
+
+    /// Closes the menu that has the popup grab, as a press beside it does.
+    pub(super) fn close_popup_grab(&mut self) {
+        self.end_popup_grab();
+        self.follow_focus();
+    }
+
+    /// Dismisses the popups of the grab, and lets the keyboard and the pointer go of them.
+    fn end_popup_grab(&mut self) {
         let Some(HeldGrab { mut grab, .. }) = self.popups.grab.take() else {
             return;
         };
@@ -522,7 +532,9 @@ impl State {
             // is.
             Some(id) => (
                 self.geometry_corner(self.windows.get(id)?.window(), self.windows.position(id)?),
-                self.outputs.iter().map(|(_, entry)| entry.usable).collect(),
+                (self.outputs.on_desk(self.windows.desk(id)))
+                    .map(|(_, entry)| entry.usable)
+                    .collect(),
             ),
             None => {
                 let (output, at) = self.layer_place(&find_popup_root_surface(&kind).ok()?)?;

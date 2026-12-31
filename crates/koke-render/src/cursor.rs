@@ -2,7 +2,8 @@
 //! The cursor tile of an output (ADR-010 decision 7): an FP16 image that a frame copies the
 //! cursor's region of the scene into and composites the cursor over in the blend space,
 //! and that the encode reads in that region instead of the scene. The scene never holds the
-//! cursor.
+//! cursor. The cursor's cover, the cursor alone over transparent, which the scanout pass draws
+//! where the cursor lies in front of what the frame draws there (ADR-047), is such an image too.
 
 use koke_geom::{Framebuffer, Size};
 use koke_gpu::{GpuError, Image};

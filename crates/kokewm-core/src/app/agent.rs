@@ -208,8 +208,14 @@ impl State {
         self.agent.outputs == self.outputs.generation() && self.agent.visible(id)
     }
 
+    /// Whether the user sees the current controls: they are on every monitor, and there is one.
+    fn agent_on_every_monitor(&self) -> bool {
+        self.outputs.first().is_some()
+            && (self.outputs.monitors()).all(|(id, _)| self.agent.visible(id))
+    }
+
     pub(super) fn agent_submitted(&mut self, id: OutputId, frame: FrameId) {
-        if !self.agent_controls() {
+        if !self.agent_controls() || !self.is_monitor(id) {
             return;
         }
         if self.agent.outputs != self.outputs.generation() {
@@ -255,7 +261,7 @@ impl State {
     }
 
     pub(super) fn agent_shown(&mut self, id: OutputId, frame: FrameId) {
-        if !self.agent_controls() {
+        if !self.agent_controls() || !self.is_monitor(id) {
             return;
         }
         let badge = |state: &Self| state.agent_badge_at(state.pointer_location());
@@ -268,7 +274,7 @@ impl State {
         if confirms
             && self.agent.visible.insert(id)
             && self.agent.pending.is_some()
-            && self.outputs.iter().all(|(id, _)| self.agent.visible(id))
+            && self.agent_on_every_monitor()
         {
             self.agent.arm(self.clock.now());
         }
@@ -464,9 +470,10 @@ impl State {
             (Access::Input(_), Scope::Window(window)) => self.agent_devices_ready(id, window),
             _ => true,
         };
-        let shown = self.outputs.iter().all(|(id, _)| self.agent.visible(id));
+        let shown = self.agent_on_every_monitor();
         let ending = if has_devices && shown {
-            self.agent.activate(self.outputs.iter().map(|(id, _)| id));
+            self.agent
+                .activate(self.outputs.monitors().map(|(id, _)| id));
             return;
         } else if !has_devices && lease.grant.may_fall_back() && now >= lease.seat_until {
             let fallen = (self.agent_can_fall_back(scope, |other| other == id))
@@ -509,10 +516,7 @@ impl State {
                 let Some((grant, _)) = self.agent.pending.clone() else {
                     return;
                 };
-                if self.agent_input_busy()
-                    || self.agent.visible.is_empty()
-                    || !self.outputs.iter().all(|(id, _)| self.agent.visible(id))
-                {
+                if self.agent_input_busy() || !self.agent_on_every_monitor() {
                     return;
                 }
                 self.agent_approve(grant);
@@ -597,7 +601,7 @@ impl State {
     fn agent_displayable(&self) -> bool {
         !self.session_locked()
             && self.outputs.first().is_some()
-            && self.outputs.iter().all(|(_, o)| o.lit)
+            && self.outputs.monitors().all(|(_, o)| o.lit)
     }
 
     fn agent_scope_available(&self, scope: Scope) -> bool {

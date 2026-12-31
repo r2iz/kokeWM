@@ -888,3 +888,110 @@ fn a_large_card_waiting_on_its_old_layer_adapts_it_as_it_was_drawn() {
     gpu.settle();
     gpu.finish();
 }
+
+/// ADR-045 decision 5: a card that waits to be drawn anew goes by the names its old picture was
+/// drawn under, not by its window's: as T-K4.8, the first of two large cards goes back to a
+/// thumbnail that the pool refuses, and shows its layer as it is. Its window has drawn anew
+/// under another name since; the output's captures are not shown the window once a rule for the
+/// old name is saved, and are again once the card shows what the window draws now.
+#[test]
+fn a_large_card_waiting_on_its_old_layer_goes_by_the_names_it_was_drawn_under() {
+    use crate::config::ModContext;
+
+    let mut gpu = desk(
+        "a_large_card_waiting_on_its_old_layer_goes_by_the_names_it_was_drawn_under",
+        Scale120::ONE,
+    );
+    let dir = tempfile::tempdir().expect("a directory");
+    let configure = |gpu: &mut GpuFixture, rules: &str| {
+        std::fs::write(dir.path().join("config.toml"), rules).expect("a file");
+        let state = gpu.fixture().state_mut();
+        state.start_config(Some(dir.path().to_owned()), ModContext::Tty);
+        assert!(state.config_load().refused.is_none());
+    };
+    configure(&mut gpu, "");
+    let mut client = gpu.fixture().connect().expect("a client");
+    let (first, renamed) = checker(&mut gpu, &mut client);
+    client.set_title(renamed, "My Bank").expect("a title");
+    let (width, height) = WINDOW;
+    let contents = ShmContents::Checker { width, height };
+    client.attach_shm(renamed, contents).expect("drawn");
+    let (second, grows) = checker(&mut gpu, &mut client);
+    let state = gpu.fixture().state_mut();
+    let size = state.windows().rect(second).expect("its frame").size();
+    let away = Rect::new(koke_geom::Point::new(150.0, 90.0), size).expect("a frame");
+    state.apply_effect(Effect::Wm(WmOp::Place(second, away)));
+    gpu.fixture().roundtrip(&mut client).expect("a roundtrip");
+    grouped(&mut gpu, 1, 1, &[(first, 1), (second, 1)]);
+    assert!(gpu.present(), "the desktop");
+    gpu.release_host_buffers();
+    let places: Vec<_> = [first, second]
+        .into_iter()
+        .map(|id| {
+            let (frame, _) = frame_of(&mut gpu, id);
+            unit_onto(item_rect(&gpu, frame))
+        })
+        .collect();
+    open(
+        &mut gpu,
+        mode(
+            Source::OutputWindows,
+            vec![template(View::Window, true, 0)],
+            &[Look::each(places)],
+        ),
+    );
+    let t = MonotonicClock.now();
+    gpu.present_prepared_at(after(t, 20));
+    gpu.release_host_buffers();
+
+    let renderer = gpu.renderer();
+    renderer.borrow_mut().set_offscreen_budget(0);
+    let (width, height) = (160, 120);
+    client
+        .attach_shm(grows, ShmContents::Checker { width, height })
+        .expect("grown");
+    gpu.fixture().roundtrip(&mut client).expect("a roundtrip");
+    gpu.present_prepared_at(after(t, 40));
+    gpu.release_host_buffers();
+
+    client.set_title(renamed, "News").expect("a title");
+    client.attach_shm(renamed, contents).expect("drawn");
+    gpu.fixture().roundtrip(&mut client).expect("a roundtrip");
+    configure(&mut gpu, "[[capture.hide]]\ntitle = \"*Bank*\"\n");
+    let mut grim = gpu.fixture().connect().expect("a client");
+    let mut ask = |gpu: &mut GpuFixture| {
+        let capture = grim.capture_output("fixture-1", false).expect("a session");
+        gpu.fixture().settle(&mut [&mut grim]).expect("settled");
+        let (width, height) = DESK;
+        grim.capture_frame(capture, width, height).expect("a frame");
+        gpu.fixture().settle(&mut [&mut grim]).expect("settled");
+    };
+    ask(&mut gpu);
+    let withheld = |scene: &SceneSnapshot| {
+        let redacted = scene.redacted.first();
+        redacted.map(|redacted| redacted.withheld.is_empty())
+    };
+    let waiting = gpu.prepared_scene_at(after(t, 60));
+    assert_eq!(withheld(&waiting), Some(false), "its card shows My Bank");
+    gpu.present_scene(&waiting);
+    gpu.release_host_buffers();
+    drop(waiting);
+
+    renderer
+        .borrow_mut()
+        .set_offscreen_budget(koke_render::Renderer::OFFSCREEN_BUDGET);
+    drop(renderer);
+    ask(&mut gpu);
+    let mut shown = gpu.prepared_scene_at(after(t, 80));
+    assert_eq!(withheld(&shown), None, "its card shows News");
+    assert!(!shown.captures.is_empty(), "the frame carries captures");
+    shown.captures.clear();
+    gpu.present_scene(&shown);
+    drop(shown);
+    close(&mut gpu);
+    assert!(gpu.present_at(after(t, 100)), "a frame");
+    drop((client, grim));
+    gpu.fixture().settle(&mut []).expect("settled");
+    gpu.settle();
+    gpu.finish();
+}

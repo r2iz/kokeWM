@@ -46,8 +46,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
-use koke_policy::ui::RebuildAnswer;
+use koke_policy::ui::{PatchedWindow, RebuildAnswer, ToldNotices, UiDeclarations};
 use koke_time::{Clock, MonoTime};
 use koke_ui::{Edges, Tree, UiPoint, WindowSize};
 use smithay::desktop::Window;
@@ -78,6 +79,7 @@ use crate::app::client::ClientCaps;
 use crate::app::line_budget::{Held, LineBudget};
 use crate::app::policy::images::ImagePins;
 use crate::app::policy::{HOST_LINES, HOST_LINES_PERIOD};
+use crate::capture::Names;
 use crate::decor::{Insets, Part};
 use crate::wm::WindowId;
 use crate::wm::interactive::{Interaction, ResizeEdges};
@@ -301,6 +303,11 @@ impl crate::app::ui::paint::frames::UiMotions for MotionsAt<'_> {
 }
 
 impl UiDrive {
+    /// The rebuild notices the host was told of.
+    pub(crate) fn notices(&self) -> &impl ToldNotices {
+        &self.windows
+    }
+
     /// How many revisions released on the loop's thread wait for a loop to let go of them.
     #[cfg(test)]
     pub(crate) fn released_kept(&self) -> usize {
@@ -398,13 +405,17 @@ impl State {
         }
     }
 
+    /// The window manager knows what window `id`'s client calls it now: so does its decoration.
+    pub(crate) fn decoration_follows_names(&mut self, id: WindowId) {
+        if let Some(facts) = self.windows.facts(id) {
+            (self.ui.windows).set_names(id, &facts.app_id, &facts.title);
+        }
+    }
+
     /// Window `id` committed, and the window manager knows what its client says about it: its
     /// title and app id, the configure it took, its size.
     pub(crate) fn decoration_follows_commit(&mut self, id: WindowId, toplevel: &ToplevelSurface) {
-        if let Some(facts) = self.windows.facts(id) {
-            self.ui.windows.set_title(id, &facts.title);
-            self.ui.windows.set_app_id(id, &facts.app_id);
-        }
+        self.decoration_follows_names(id);
         self.follow_sent_configure(id, toplevel);
         let acked = toplevel.with_cached_state(|s| s.last_acked.as_ref().map(|c| c.serial));
         if let Some(acked) = acked {
@@ -578,14 +589,33 @@ impl State {
         self.ui.windows.set_own(tree);
     }
 
-    /// The policy's UI changed (a batch, a welcome, a handover, GiveUp): logged when the
-    /// windows take something new of it.
+    /// The policy's UI changed but for a batch (a welcome, a handover, GiveUp, kokeWM's copy
+    /// read): logged when the windows take something new of it.
     pub(crate) fn decorations_declared(&mut self) {
         let now = self.clock.now();
         let declared = self.policy_ui().clone();
-        if !self.ui.windows.declarations(&declared, now) {
-            return;
+        if self.ui.windows.declarations(&declared, now) {
+            self.log_declared(&declared);
         }
+    }
+
+    /// [`Self::decorations_declared`] of a batch that applied the windows' patches `patched`, in
+    /// this order.
+    pub(crate) fn decorations_batch(&mut self, patched: &[PatchedWindow]) {
+        let now = self.clock.now();
+        let declared = self.policy_ui().clone();
+        if self.ui.windows.batch(&declared, patched, now) {
+            self.log_declared(&declared);
+        }
+    }
+
+    /// A batch applied the windows' patches `patched`, in this order, and the policy's UI is as
+    /// it was.
+    pub(crate) fn decorations_made_again(&mut self, patched: &[PatchedWindow]) {
+        self.ui.windows.made_again(patched);
+    }
+
+    fn log_declared(&self, declared: &UiDeclarations) {
         let slots: Vec<String> = declared
             .slots()
             .map(|(slot, revision, _)| format!("{}@{revision}", slot.0))
@@ -699,9 +729,7 @@ impl State {
         for answer in answers {
             if let Some(window) = self.window_of_policy(answer.window) {
                 let taken =
-                    self.ui
-                        .windows
-                        .rebuild_answered(answer.slot, window, answer.rebuild_id);
+                    (self.ui.windows).rebuild_answered(answer.slot, window, answer.rebuild_id);
                 let line = self.ui.answer_lines.0.line(window, taken, now);
                 if let Some(held) = &line.held {
                     tell_answers_held(window, held);
@@ -726,6 +754,22 @@ impl State {
         for (window, held) in self.ui.answer_lines.0.forget_all() {
             tell_answers_held(window, &held);
         }
+    }
+
+    /// A policy host was welcomed: the trees it makes are of what it reads from now on.
+    pub(crate) fn decorations_host_welcomed(&mut self) {
+        self.ui.windows.host_welcomed();
+    }
+
+    /// The policy host was sent the whole world after it may have lost changes: the trees it made
+    /// meanwhile may be of what it held before.
+    pub(crate) fn decorations_host_resynced(&mut self) {
+        self.ui.windows.host_resynced();
+    }
+
+    /// What the rules hide from the captures changed ([`UiWindows::hide_rules_changed`]).
+    pub(crate) fn decorations_follow_hide_rules(&mut self) {
+        self.ui.windows.hide_rules_changed();
     }
 
     /// A policy host declared its UI, the same as kokeWM held: after a host's going, the
@@ -780,6 +824,7 @@ impl State {
         self.decorations_ran(ran, laid, now, &mut ui);
         self.ui.cpu.rates = ui.rates();
         self.decorations_spent(ui.finish());
+        self.run_overlays();
         self.let_go_of_released();
     }
 
@@ -798,6 +843,7 @@ impl State {
                 self.ui.windows.remeasure(id);
             }
             self.ui.emergency.remeasure();
+            self.remeasure_overlays();
         }
     }
 
@@ -832,6 +878,7 @@ impl State {
         self.decorations_ran(ran, laid, now, &mut ui);
         self.ui.cpu.rates = ui.rates();
         self.decorations_spent(ui.finish());
+        self.run_overlays();
         self.let_go_of_released();
     }
 
@@ -1015,6 +1062,7 @@ impl State {
                 let maximized = toplevel.with_committed_state(|s| {
                     s.is_some_and(|s| s.states.contains(xdg_toplevel::State::Maximized))
                 });
+                let said = self.client_facts(toplevel);
                 Some((
                     id,
                     FrameFacts {
@@ -1024,7 +1072,8 @@ impl State {
                         },
                         focused: focus == Some(id),
                         maximized,
-                        title: self.client_facts(toplevel).title,
+                        title: said.title,
+                        app_id: said.app_id,
                     },
                 ))
             })
@@ -1582,6 +1631,10 @@ impl super::rebuild::Notices for HostNotices<'_> {
             );
         }
         told
+    }
+
+    fn hides(&self, names: &[Arc<Names>]) -> bool {
+        self.0.config().capture.hides_contents(names).is_some()
     }
 }
 

@@ -1329,6 +1329,13 @@ mod tier5_activation;
 mod tier6_tiled;
 // What clients say of their toplevels, and the bell, from the seventh stage alone.
 mod tier7;
+// The user's messages and the overlays, from the eighth stage alone.
+mod tier8;
+// What is refused of one batch, however much, reaches the host.
+mod refused;
+mod virtual_outputs;
 mod workspace;
 // The homes end to end with the C# default host (m7 dog2, J-8150).
 mod homes_csharp;
+// A restart the user asks for end to end with the C# launcher, under a window a rule hides.
+mod restarted_csharp;

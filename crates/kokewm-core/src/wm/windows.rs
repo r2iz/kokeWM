@@ -20,7 +20,12 @@
 //! user took it elsewhere), or goes: moves, snaps, size modes, groups and kokeWM's own moves
 //! on the output it is on keep it ([`Self::apply`]).
 //!
-//! What always holds (`verify_invariants`): the focus is a mapped, shown window or none,
+//! Which outputs a window can be on is its [`Desk`], not its place: a place, a size or a
+//! virtual output that comes takes no window onto another desk; only [`WmOp::PlaceOn`] does,
+//! and the end of its virtual output ([`Self::rehome`]).
+//!
+//! What always holds (`verify_invariants`): no window is on the desk of a virtual output that
+//! is gone; the focus is a mapped, shown window or none,
 //! or the focused window its own new size hid ([`Self::resize`]: it took a size that put it
 //! on an output whose group hides it; a change of its frame's size, the client's or its
 //! decoration's insets) until the focus is next settled or set, nothing else hiding it
@@ -40,7 +45,7 @@ use super::groups::{GroupId, GroupSpec, Groups, OutputSlot};
 use super::home::Home;
 use super::ops::{TiledEdges, WindowMode, WmOp};
 use super::stack::Stack;
-use super::{WindowId, WindowRegistry};
+use super::{Desk, WindowId, WindowRegistry};
 use crate::input::OutputId;
 
 /// What a client says about its window.
@@ -86,7 +91,7 @@ pub(crate) struct WindowView {
     pub(crate) toplevel_tag: ToplevelTag,
     /// Its group, if any.
     pub(crate) group: Option<GroupId>,
-    /// The output it overlaps most, if any.
+    /// The output it is on ([`Windows::output_of`]), if any.
     pub(crate) output: Option<OutputId>,
 }
 
@@ -139,7 +144,12 @@ struct HiddenByOwnSize {
 #[derive(Debug)]
 struct Managed {
     facts: ClientFacts,
+    /// The last window it was a dialog of since it first showed: it is on a virtual output for that
+    /// one, unless the user took it to one itself since.
+    came_with: Option<WindowId>,
     position: Option<Point<f64, GlobalLogical>>,
+    /// The outputs it can be on, whatever its position.
+    desk: Desk,
     /// The size its client last took.
     size: Size<f64, GlobalLogical>,
     mapped: bool,
@@ -167,6 +177,15 @@ struct Managed {
     snapped: Option<TiledEdges>,
     /// The edges the policy says it is tiled at (its `SetTiled`).
     tiled: TiledEdges,
+}
+
+impl Managed {
+    /// Its parent may be another one from now on, or none.
+    fn remember_parent(&mut self) {
+        if !self.size.is_empty() {
+            self.came_with = self.facts.parent.or(self.came_with);
+        }
+    }
 }
 
 struct Entry<P> {
@@ -243,7 +262,9 @@ impl<P> Windows<P> {
             payload,
             managed: Managed {
                 facts: ClientFacts::default(),
+                came_with: None,
                 position: None,
+                desk: Desk::default(),
                 size: Size::new(0.0, 0.0).expect("a zero size is valid"),
                 mapped: false,
                 mode: WindowMode::Normal,
@@ -264,11 +285,18 @@ impl<P> Windows<P> {
 
     /// Removes window `id` (unmapping it first) and returns its payload, or `None` if `id`
     /// is gone. Its dialogs become dialogs of its parent if it was mapped, else of none (see
-    /// [`Self::hand_dialogs_up`]).
+    /// [`Self::hand_dialogs_up`]). Those that came with it came with the one it came with.
     pub(crate) fn remove(&mut self, id: WindowId) -> Option<P> {
         let managed = self.managed(id).ok()?;
         let to = managed.facts.parent.filter(|_| managed.mapped);
         self.hand_dialogs_up(id, to);
+        if let Some(up) = self.company(id) {
+            let came =
+                |(w, entry): (_, &Entry<P>)| (entry.managed.came_with == Some(id)).then_some(w);
+            for w in self.registry.iter().filter_map(came).collect::<Vec<_>>() {
+                self.managed_mut(w).expect("a live window").came_with = Some(up);
+            }
+        }
         self.unmap(id).ok()?;
         let entry = self.registry.remove(id)?;
         self.bump();
@@ -287,8 +315,10 @@ impl<P> Windows<P> {
             .map(|(w, _)| w)
             .collect();
         for &w in &dialogs {
+            let managed = self.managed_mut(w).expect("a live window");
+            managed.remember_parent();
             // No window is its own dialog (a loop of parents, which no client can make).
-            self.managed_mut(w).expect("a live window").facts.parent = to.filter(|&to| to != w);
+            managed.facts.parent = to.filter(|&to| to != w);
         }
         if !dialogs.is_empty() {
             self.stack.regroup(parent_in(&self.registry));
@@ -356,6 +386,7 @@ impl<P> Windows<P> {
         };
         let changed = managed.facts != facts;
         let new_parent = managed.facts.parent != facts.parent;
+        managed.remember_parent();
         managed.facts = facts;
         if new_parent {
             self.stack.regroup(parent_in(&self.registry));
@@ -431,7 +462,8 @@ impl<P> Windows<P> {
         Ok(changed)
     }
 
-    /// Applies `op`. A `Place` moves the window (its size is the client's to take), and
+    /// Applies `op`. A `Place` moves the window (its size is the client's to take), onto
+    /// another desk where it says so (the monitors' if that virtual output is gone), and
     /// drops its home where it puts the window on its home's monitor, or on another output
     /// than the one it was on (each the output the window overlaps more than any other: none
     /// while two overlap it equally; the user's answers U1 and Q2): a window put back on its
@@ -447,24 +479,8 @@ impl<P> Windows<P> {
     /// ([`Self::after_fullscreen`]).
     pub(crate) fn apply(&mut self, op: WmOp) -> Result<(), WmError> {
         match op {
-            WmOp::Place(id, rect) => {
-                let from = match self.landing {
-                    Some((landed, on)) if landed == id => {
-                        self.landing = None;
-                        Some(on)
-                    }
-                    _ => self.home_output_of(id),
-                };
-                let managed = self.managed_mut(id)?;
-                managed.position = Some(rect.origin());
-                if (managed.going_back).is_some_and(|back| back == rect || back.size().is_empty()) {
-                    managed.going_back = None;
-                }
-                if self.dragged != Some(id) {
-                    let on = self.groups.sole_output_of(rect);
-                    self.settle_home(id, from, on);
-                }
-            }
+            WmOp::Place(id, rect) => self.place(id, rect, self.desk(id))?,
+            WmOp::PlaceOn(id, rect, desk) => self.place(id, rect, desk)?,
             WmOp::Focus(None) => {
                 self.focus.set(None);
                 #[cfg(test)]
@@ -544,6 +560,40 @@ impl<P> Windows<P> {
             }
         }
         self.bump();
+        Ok(())
+    }
+
+    /// Puts window `id` at `rect` on `desk` ([`Self::apply`]).
+    fn place(
+        &mut self,
+        id: WindowId,
+        rect: Rect<f64, GlobalLogical>,
+        desk: Desk,
+    ) -> Result<(), WmError> {
+        let from = match self.landing {
+            Some((landed, on)) if landed == id => {
+                self.landing = None;
+                Some(on)
+            }
+            _ => self.home_output_of(id),
+        };
+        let desk = match desk {
+            Desk::Virtual(output) if self.groups.slot(output).is_none() => Desk::Monitors,
+            desk => desk,
+        };
+        if self.dragged == Some(id) && self.desk(id) != desk {
+            self.forget_company(id);
+        }
+        let managed = self.managed_mut(id)?;
+        managed.position = Some(rect.origin());
+        managed.desk = desk;
+        if (managed.going_back).is_some_and(|back| back == rect || back.size().is_empty()) {
+            managed.going_back = None;
+        }
+        if self.dragged != Some(id) {
+            let on = self.groups.sole_output_of(desk, rect);
+            self.settle_home(id, from, on);
+        }
         Ok(())
     }
 
@@ -699,9 +749,9 @@ impl<P> Windows<P> {
         }
     }
 
-    /// The output window `id` is on for its home: the one it overlaps more than any other.
+    /// The output window `id` is on for its home ([`Groups::sole_output_of`]).
     fn home_output_of(&self, id: WindowId) -> Option<OutputId> {
-        self.groups.sole_output_of(self.rect(id)?)
+        self.groups.sole_output_of(self.desk(id), self.rect(id)?)
     }
 
     /// Window `id` was put on output `on` (none: on no output, or on two equally), off
@@ -788,14 +838,21 @@ impl<P> Windows<P> {
         self.groups.may_show(output, group)
     }
 
-    /// The output window `id` overlaps most (the one its group is shown on), if any.
-    pub(crate) fn output_of(&self, id: WindowId) -> Option<OutputId> {
-        self.groups.output_of(self.rect(id)?)
+    /// The desk of window `id`: the outputs it can be on.
+    pub(crate) fn desk(&self, id: WindowId) -> Desk {
+        self.managed(id).map(|m| m.desk).unwrap_or_default()
     }
 
-    /// The output a window at `rect` would be on (as [`Self::output_of`] judges a window's).
-    pub(crate) fn output_at(&self, rect: Rect<f64, GlobalLogical>) -> Option<OutputId> {
-        self.groups.output_of(rect)
+    /// The output window `id` is on (the one its group is shown on), if any: its own virtual
+    /// output, or the monitor it overlaps most.
+    pub(crate) fn output_of(&self, id: WindowId) -> Option<OutputId> {
+        self.output_at(self.desk(id), self.rect(id)?)
+    }
+
+    /// The output a window of `desk` at `rect` would be on (as [`Self::output_of`] judges a
+    /// window's).
+    pub(crate) fn output_at(&self, desk: Desk, rect: Rect<f64, GlobalLogical>) -> Option<OutputId> {
+        self.groups.output_of(desk, rect)
     }
 
     /// The groups output `output` may show that have a cell on the grid of groups, with
@@ -816,7 +873,7 @@ impl<P> Windows<P> {
 
     /// The windows output `output` would show were it to show `group` (an overview's tile
     /// of the group: m4-plan E9), front to back: mapped, neither minimized nor hidden by the
-    /// policy, on the output (the one they overlap most), and not hidden by their group
+    /// policy, on the output ([`Self::output_of`]), and not hidden by their group
     /// then, with their positions.
     pub(crate) fn shown_with(
         &self,
@@ -829,7 +886,7 @@ impl<P> Windows<P> {
             .collect()
     }
 
-    /// The mapped windows on output `output` (the one each overlaps most), front to back,
+    /// The mapped windows on output `output` ([`Self::output_of`]), front to back,
     /// shown or not (minimized, hidden by the policy or by their group): the windows a
     /// switcher goes through (m4-plan E13).
     pub(crate) fn on_output(&self, output: OutputId) -> Vec<WindowId> {
@@ -880,15 +937,16 @@ impl<P> Windows<P> {
         self.managed(id).ok().map(|managed| &managed.toplevel_tag)
     }
 
-    /// Moves window `id` to `at`, off a monitor that went away, and remembers `home` (where
-    /// it was) unless it keeps one from a monitor that went before. What it goes back to from
-    /// its mode moves as far, kept inside `within` (the output it goes to) if given.
+    /// Moves window `id` to `at` on the monitors' desk, off an output that went away, and
+    /// remembers `home` (where it was, if on a monitor) unless it keeps one from a monitor that went before. What it goes
+    /// back to from its mode moves as far, kept inside `within` (the output it goes to) if
+    /// given.
     pub(crate) fn rehome(
         &mut self,
         id: WindowId,
         at: Point<f64, GlobalLogical>,
         within: Option<Rect<f64, GlobalLogical>>,
-        home: Home,
+        home: Option<Home>,
     ) -> Result<(), WmError> {
         let managed = self.managed_mut(id)?;
         let (dx, dy) = managed
@@ -900,7 +958,8 @@ impl<P> Windows<P> {
             within.map_or(moved, |within| moved.kept_inside(&within))
         });
         managed.position = Some(at);
-        managed.home.get_or_insert(home);
+        managed.desk = Desk::Monitors;
+        managed.home = managed.home.take().or(home);
         self.bump();
         Ok(())
     }
@@ -994,6 +1053,11 @@ impl<P> Windows<P> {
         self.mapped(id).is_ok()
     }
 
+    /// Whether window `id` is mapped, or was before its client unmapped it: it has a size.
+    pub(crate) fn was_mapped(&self, id: WindowId) -> bool {
+        self.managed(id).is_ok_and(|m| !m.size.is_empty())
+    }
+
     /// Where window `id` is placed, if it is.
     pub(crate) fn position(&self, id: WindowId) -> Option<Point<f64, GlobalLogical>> {
         self.managed(id).ok()?.position
@@ -1061,6 +1125,18 @@ impl<P> Windows<P> {
     /// the one it was handed to when that one unmapped or went ([`Self::hand_dialogs_up`]).
     pub(crate) fn parent(&self, id: WindowId) -> Option<WindowId> {
         self.managed(id).ok()?.facts.parent
+    }
+
+    /// The window that window `id` is on a virtual output for, if it is there for one: its parent,
+    /// or, without one, the last it had since it first showed.
+    pub(crate) fn company(&self, id: WindowId) -> Option<WindowId> {
+        let managed = self.managed(id).ok()?;
+        managed.facts.parent.or(managed.came_with)
+    }
+
+    /// The user takes window `id` to another desk itself: it is there for no parent it had before.
+    pub(crate) fn forget_company(&mut self, id: WindowId) {
+        let _known = self.managed_mut(id).map(|managed| managed.came_with = None);
     }
 
     /// Whether window `id` is a dialog of window `of`: its client named `of` its parent, or
@@ -1191,13 +1267,12 @@ impl<P> Windows<P> {
             .filter_map(|&id| {
                 let entry = self.registry.get(id)?;
                 let m = &entry.managed;
-                let rect = Rect::new(m.position?, m.size).ok()?;
+                let on = self.output_of(id).filter(|&on| on == output)?;
                 let shows = m.mapped
                     && !m.minimized
                     && !m.hidden
-                    && self.groups.output_of(rect) == Some(output)
-                    && !self.groups.hides_while(m.group, rect, (output, group));
-                shows.then_some((id, &entry.payload, rect.origin()))
+                    && !(self.groups).hides_while(m.group, Some(on), (output, group));
+                shows.then_some((id, &entry.payload, m.position?))
             })
             .collect()
     }
@@ -1232,7 +1307,7 @@ impl<P> Windows<P> {
                     tag: m.tag.clone(),
                     toplevel_tag: m.toplevel_tag.clone(),
                     group: m.group,
-                    output: self.groups.output_of(rect),
+                    output: self.groups.output_of(m.desk, rect),
                 })
             })
             .collect();
@@ -1293,6 +1368,13 @@ impl<P> Windows<P> {
                 && self.registry.get(parent).is_none()
             {
                 return broken(format!("{id:?} names its gone parent {parent:?}"));
+            }
+        }
+        for (id, entry) in self.registry.iter() {
+            if let Desk::Virtual(output) = entry.managed.desk
+                && self.groups.slot(output).is_none()
+            {
+                return broken(format!("{id:?} is on {output:?}, which is gone"));
             }
         }
         if !self.stack.is_grouped(parent_in(&self.registry)) {
@@ -1421,19 +1503,17 @@ fn group_hides(
     let Some(rect) = m.position.and_then(|at| Rect::new(at, m.size).ok()) else {
         return false;
     };
+    let on = groups.output_of(m.desk, rect);
     let arriving = arrivals.showing(id).is_some_and(|arrival| match arrival {
         Arrival::On { output, group } => {
-            group == m.group
-                && groups.shown_on(output) == group
-                && groups.output_of(rect) != Some(output)
+            group == m.group && groups.shown_on(output) == group && on != Some(output)
         }
         Arrival::Sent { output, from, .. } => {
-            from.is_some_and(|from| groups.shown_on(from) == m.group)
-                && groups.output_of(rect) != Some(output)
+            from.is_some_and(|from| groups.shown_on(from) == m.group) && on != Some(output)
         }
         Arrival::Landing { .. } | Arrival::Placed { .. } => false,
     });
-    dragged != Some(id) && !arriving && groups.hides(m.group, rect)
+    dragged != Some(id) && !arriving && groups.hides(m.group, on)
 }
 
 /// The window each window's client named its parent.

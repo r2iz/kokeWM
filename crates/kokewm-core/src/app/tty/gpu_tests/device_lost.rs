@@ -1103,9 +1103,11 @@ fn a_rebuild_while_the_magnifier_is_read_back_cancels_the_color_pick() {
 /// the output) reads the ripple's fill around the hotspot after the rebuild; and the release
 /// is drawn by a frame newer than the last one before it, flipped. W8-R3#13: that frame draws
 /// the release's picture: once the press's motion ended (a quarter: 4 px of radius about the
-/// hotspot) a capture reads no fill 12 px right of the hotspot, and after the release (the rest
-/// picture at once: L1 `a_press_shows_its_picture_from_the_next_frame_then_asks_for_none`)
-/// one reads it there and 12 px below.
+/// hotspot) a capture reads no fill 12 px right of the hotspot, and after the release (whose
+/// track jumps back to the whole: a track that ended keeps its end value, `koke_ui::animate`)
+/// one reads it there and 12 px below. The ripple lies behind the arrow, whose tip is at the
+/// hotspot (`CursorForm::Decorate`), so the fill is read where the arrow leaves it bare: left
+/// of the hotspot, above it and beyond its slant.
 #[test]
 fn a_live_cursor_in_motion_goes_on_across_a_loss() {
     use koke_policy::contract::ui::{
@@ -1119,6 +1121,16 @@ fn a_live_cursor_in_motion_goes_on_across_a_loss() {
     use crate::app::cursor::declared::CursorDeclaration;
     use crate::testkit::input_codes::BTN_LEFT;
 
+    let scale_track = |trigger, scale, duration_ms| UiTrack {
+        trigger,
+        segments: vec![UiSegment {
+            delay_ms: 0,
+            duration_ms,
+            value: UiMotionValue::Scale(UiVec2 { x: scale, y: scale }),
+            curve: None,
+        }],
+        repeat: None,
+    };
     let _slot = GpuSlot::acquire();
     let mut s = lossy(&STILL_SCENE, MANY_LOSSES);
     s.app
@@ -1133,17 +1145,12 @@ fn a_live_cursor_in_motion_goes_on_across_a_loss() {
             corner_radius: Some(16.0),
             ..UiStyle::default()
         }),
+        // A rebuild takes a fraction of the press's time: the new device draws the rest of it.
         motion: Some(UiMotion {
-            tracks: vec![UiTrack {
-                trigger: UiTrigger::Press,
-                segments: vec![UiSegment {
-                    delay_ms: 0,
-                    duration_ms: 2000,
-                    value: UiMotionValue::Scale(UiVec2 { x: 0.25, y: 0.25 }),
-                    curve: None,
-                }],
-                repeat: None,
-            }],
+            tracks: vec![
+                scale_track(UiTrigger::Press, 0.25, 5000),
+                scale_track(UiTrigger::Release, 1.0, 0),
+            ],
         }),
         ..UiNode::new(UiNodeId(1))
     };
@@ -1172,9 +1179,22 @@ fn a_live_cursor_in_motion_goes_on_across_a_loss() {
         at: Point::new(100.0, 80.0),
         time_us: 1_000,
     });
-    s.until_app("a frame with the cursor is on the screen", |s| {
-        s.queued() > queued && !s.flip_pending()
+    s.until_app("a frame with the cursor's picture is on the screen", |s| {
+        s.queued() > queued && !s.flip_pending() && !s.app.runtime.state().output_animating(output)
     });
+    let (width, _) = super::MODE;
+    let width = usize::try_from(width).expect("a width");
+    let fill_at = |shown: &[u8], (x, y): (usize, usize)| {
+        let i = (y * width + x) * 4;
+        let rgb = [shown[i + 2], shown[i + 1], shown[i]];
+        let filled = rgb
+            .iter()
+            .zip([0x00_u8, 0xC0, 0xFF])
+            .all(|(&shown, want)| shown.abs_diff(want) <= 2);
+        (filled, rgb)
+    };
+    let (filled, tip) = fill_at(&cursor_capture(&mut s), (100, 80));
+    assert!(!filled, "the arrow's tip over the ripple: {tip:02x?}");
     let images = s.compositor_images();
     s.app.on_input(InputEvent::PointerButton {
         button: BTN_LEFT,
@@ -1193,30 +1213,24 @@ fn a_live_cursor_in_motion_goes_on_across_a_loss() {
     });
     assert_eq!(s.devices(), 1);
     let shown = cursor_capture(&mut s);
-    let (width, _) = super::MODE;
-    let width = usize::try_from(width).expect("a width");
-    let fill_at = |shown: &[u8], (x, y): (usize, usize)| {
-        let i = (y * width + x) * 4;
-        let rgb = [shown[i + 2], shown[i + 1], shown[i]];
-        let filled = rgb
-            .iter()
-            .zip([0x00_u8, 0xC0, 0xFF])
-            .all(|(&shown, want)| shown.abs_diff(want) <= 2);
-        (filled, rgb)
-    };
-    for at in [(99, 79), (100, 80), (101, 81), (99, 81), (101, 79)] {
+    for at in [(99, 79), (99, 81), (101, 79), (98, 80), (100, 78)] {
         let (filled, rgb) = fill_at(&shown, at);
         assert!(
             filled,
             "the ripple's fill at {at:?} on the new device's frame: {rgb:02x?}"
         );
     }
+    let (_, rgb) = fill_at(&shown, (100, 80));
+    assert!(
+        rgb.iter().zip(tip).all(|(a, b)| a.abs_diff(b) <= 2),
+        "the arrow's tip over the ripple as on the lost device: {rgb:02x?}, {tip:02x?} there"
+    );
     s.until_app("the press's motion ends, the ripple at a quarter", |s| {
         !s.app.runtime.state().output_animating(output)
     });
     let pressed = cursor_capture(&mut s);
-    let (filled, rgb) = fill_at(&pressed, (100, 80));
-    assert!(filled, "the quarter ripple at the hotspot: {rgb:02x?}");
+    let (filled, rgb) = fill_at(&pressed, (99, 79));
+    assert!(filled, "the quarter ripple about the hotspot: {rgb:02x?}");
     let (filled, rgb) = fill_at(&pressed, (112, 80));
     assert!(!filled, "no fill 12 px right of the hotspot: {rgb:02x?}");
     let before = s
@@ -1232,8 +1246,9 @@ fn a_live_cursor_in_motion_goes_on_across_a_loss() {
         pressed: false,
         time_us: 3_000,
     });
-    s.until_app("a frame after the release flips", |s| {
+    s.until_app("a frame of the release flips", |s| {
         !s.flip_pending()
+            && !s.app.runtime.state().output_animating(output)
             && s.head()
                 .output
                 .presenter_mut()
@@ -1241,7 +1256,7 @@ fn a_live_cursor_in_motion_goes_on_across_a_loss() {
                 .is_some_and(|last| last.frame.id > before)
     });
     let released = cursor_capture(&mut s);
-    for at in [(100, 80), (112, 80), (100, 92)] {
+    for at in [(99, 79), (112, 80), (99, 92)] {
         let (filled, rgb) = fill_at(&released, at);
         assert!(
             filled,
@@ -1253,6 +1268,132 @@ fn a_live_cursor_in_motion_goes_on_across_a_loss() {
         images,
         "the new device's cursor images and tile, none of the old one's"
     );
+    s.end();
+}
+
+/// ADR-028 decision 8: a cursor of the policy's on the cursor plane needs nothing of the
+/// device: the first frame of the new one composites it as it does everything (decision 2),
+/// the next one shows it on the plane again and leaves nothing of it below, and its next
+/// picture is there with no work for the GPU.
+#[test]
+fn a_replacing_cursor_on_the_plane_stays_across_a_loss() {
+    use koke_policy::contract::ui::{UiFill, UiLength, UiNode, UiNodeId, UiStyle};
+    use koke_policy::contract::{
+        CursorDecl, CursorForm, CursorId, CursorLive, CursorLook, CursorScope, Point as At,
+    };
+
+    use crate::app::cursor::declared::CursorDeclaration;
+    use crate::testkit::fake_scanout::FakePlanes;
+    use crate::testkit::input_codes::BTN_LEFT;
+
+    let env = GpuTestEnv::new("a_replacing_cursor_on_the_plane_stays_across_a_loss");
+    let second = env.second_device();
+    let mut s = lossy(&STILL_SCENE, MANY_LOSSES);
+    s.app
+        .runtime
+        .state_mut()
+        .use_cursor_images(Box::new(FakeCursorTheme::with(&[])), 24);
+    s.chain().set_planes(FakePlanes {
+        cursor: true,
+        ..FakePlanes::default()
+    });
+    s.chain().copy_cursor_like_smithay((64, 64).into());
+    // What the primary plane shows at a place.
+    let below = |s: &mut Session, x: u32| {
+        let buffer = s.chain().on_screen().expect("a frame on the screen");
+        let [r, g, b, _] = crate::vk_smithay::testing::read_image(&second, &buffer).rgba(x, 80);
+        [r, g, b]
+    };
+    let square = UiNode {
+        style: Some(UiStyle {
+            fill: Some(UiFill::Solid(0x00C0_FFFF)),
+            width: Some(UiLength::Px(32.0)),
+            height: Some(UiLength::Px(32.0)),
+            ..UiStyle::default()
+        }),
+        pressed: Some(UiStyle {
+            fill: Some(UiFill::Solid(0xFFC0_00FF)),
+            ..UiStyle::default()
+        }),
+        ..UiNode::new(UiNodeId(1))
+    };
+    let (root, _) = koke_policy::ui::check::cursor_tree(square, true).expect("taken");
+    let cursor = CursorDeclaration::of(
+        CursorId(1),
+        &CursorDecl {
+            look: CursorLook::Tree(Box::new(root)),
+            hotspot: At { x: 16.0, y: 16.0 },
+            scope: CursorScope::Everywhere,
+            form: CursorForm::Replace,
+            brightness: 1.0,
+            live: Some(CursorLive { buttons: 0 }),
+        },
+    )
+    .expect("a look");
+    s.app
+        .runtime
+        .state_mut()
+        .declare_policy_cursor(cursor)
+        .expect("declared");
+    let output = s.head().id;
+    let shown_at = |x: i32| {
+        Some(smithay::utils::Rectangle::new(
+            (x - 16, 64).into(),
+            (32, 32).into(),
+        ))
+    };
+    let mut time_us = 0;
+    let mut show_at = |s: &mut Session, x: i32, what: &str| {
+        time_us += 1_000;
+        s.app.on_input(InputEvent::PointerMotionAbsolute {
+            output,
+            at: Point::new(f64::from(x), 80.0),
+            time_us,
+        });
+        s.until_app(what, |s| {
+            !s.flip_pending() && s.chain().on_screen_cursor() == shown_at(x)
+        });
+    };
+    show_at(&mut s, 100, "the plane shows the picture");
+    assert_eq!(s.compositor_images(), 0, "no texture, no tile");
+    let bare = below(&mut s, 100);
+    assert_ne!(bare, [0x00, 0xC0, 0xFF], "the scene's own");
+
+    s.lose_at_next_submission();
+    s.redraw_in_full();
+    s.until_rebuilt(1);
+    s.until_new_frames_flipped();
+    assert_eq!(s.chain().on_screen_cursor(), None, "the first composites");
+    assert_eq!(below(&mut s, 100), [0x00, 0xC0, 0xFF], "it is in the frame");
+    show_at(&mut s, 104, "the plane shows it on");
+    assert_eq!(below(&mut s, 100), bare, "and nothing of it is below");
+    assert_eq!(s.devices(), 1);
+
+    let at = |shown: &[u8], (x, y): (usize, usize)| {
+        let width = usize::try_from(super::MODE.0).expect("a width");
+        let i = (y * width + x) * 4;
+        [shown[i + 2], shown[i + 1], shown[i]]
+    };
+    let composited = cursor_capture(&mut s);
+    assert_eq!(at(&composited, (104, 80)), [0x00, 0xC0, 0xFF], "composited");
+    show_at(&mut s, 100, "the plane shows it after the capture");
+    let queued = s.queued();
+    s.app.on_input(InputEvent::PointerButton {
+        button: BTN_LEFT,
+        pressed: true,
+        time_us: 10_000,
+    });
+    s.until_app("the pressed picture flips", |s| {
+        s.queued() > queued && !s.flip_pending() && !s.app.runtime.state().output_animating(output)
+    });
+    assert_eq!(s.chain().on_screen_cursor(), shown_at(100));
+    let last = (s.head().output.presenter_mut().last_queued()).expect("a frame");
+    assert_eq!(last.frame.gpu_work, None, "nothing for the GPU");
+    let on_plane = s.chain().on_screen_cursor_pixels().expect("copied");
+    let middle = &on_plane[(16 * 32 + 16) * 4..][..4];
+    assert_eq!(middle, [0x00, 0xC0, 0xFF, 0xFF], "the pressed picture");
+    let composited = cursor_capture(&mut s);
+    assert_eq!(at(&composited, (100, 80)), [0xFF, 0xC0, 0x00], "pressed");
     s.end();
 }
 

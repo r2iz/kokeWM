@@ -23,6 +23,7 @@ use smithay::wayland::image_copy_capture::{CaptureFailureReason, Frame, FrameRef
 
 use super::dest_wait::{DestWaitHandle, DestWaitId};
 use super::tone::CaptureColor;
+use super::withheld::ShownFrame;
 use crate::capture::{
     CapturedFrame, CursorMode, FrameSink, ScenePoint, SinkError, SinkId, SinkRequest,
 };
@@ -100,20 +101,19 @@ struct Waiting {
     transform: Transform,
     /// Its source showed content that may go beyond SDR white when it rode.
     beyond_white: bool,
+    /// The frame it rode as, if it shows the window of a share.
+    shown: Option<ShownFrame>,
     _tracked: Tracked,
 }
 
 /// A frame drawn, completing.
 #[derive(Debug)]
 struct Drawn {
-    frame: Frame,
+    /// The frame as it waited, to wait again if it is withdrawn.
+    waited: Waiting,
     drawn: CaptureDrawn,
-    size: Size<i32, Framebuffer>,
     /// When its frame was drawn (its presentation time).
     at: MonoTime,
-    /// The transform of the source when it was drawn.
-    transform: Transform,
-    _tracked: Tracked,
 }
 
 /// What [`CopySink::follow`] found.
@@ -127,6 +127,9 @@ pub(super) struct Followed {
     /// the source (a resize, a reload of what a window's share shows), the session's next
     /// frame, of the new size, is drawn at once (`follow_sink`).
     pub(super) refused: Option<Size<i32, Framebuffer>>,
+    /// The client has this frame of a share's window: it was delivered, or shows nothing the
+    /// client's last one does not.
+    pub(super) shown: Option<ShownFrame>,
 }
 
 impl CopySink {
@@ -208,6 +211,7 @@ impl CopySink {
             receipt: None,
             transform: self.transform,
             beyond_white: false,
+            shown: None,
             _tracked: tracked,
         });
     }
@@ -248,12 +252,13 @@ impl CopySink {
 
     /// The waiting frame rides an output's frame, `force`d or drawn only on a change,
     /// encoded with `color`: its encode, whose ticket the renderer answers. `None` without a
-    /// frame that waits to ride.
+    /// frame that waits to ride. A frame that shows the window of a share is `shown`.
     pub(super) fn ride(
         &mut self,
         now: MonoTime,
         force: bool,
         color: CaptureColor,
+        shown: Option<ShownFrame>,
     ) -> Option<CaptureEncode> {
         let request = self.wants(now)?;
         let waiting = self.waiting.as_mut()?;
@@ -261,6 +266,7 @@ impl CopySink {
         waiting.receipt = Some(receipt);
         waiting.transform = self.transform;
         waiting.beyond_white = color.beyond_white;
+        waiting.shown = shown;
         // The buffer holds the last frame in its tone: one of another tone is drawn whole.
         let retoned = self.last_tone.is_some_and(|tone| tone != color.tone);
         Some(CaptureEncode {
@@ -287,7 +293,10 @@ impl CopySink {
                     waiting.receipt = None;
                     followed.again = true;
                 }
-                Receipt::Answered(CaptureOutcome::Unchanged) => waiting.receipt = None,
+                Receipt::Answered(CaptureOutcome::Unchanged) => {
+                    waiting.receipt = None;
+                    followed.shown = waiting.shown;
+                }
                 Receipt::Answered(CaptureOutcome::Refused) => {
                     let waiting = self.waiting.take().expect("a waiting frame");
                     waiting.frame.fail(CaptureFailureReason::BufferConstraints);
@@ -309,14 +318,11 @@ impl CopySink {
                         Some(CaptureTone::ToneMapped) => self.hdr_tonemapped += 1,
                         Some(CaptureTone::Clip | CaptureTone::GamutMapped) | None => {}
                     }
-                    let waiting = self.waiting.take().expect("a waiting frame");
+                    let waited = self.waiting.take().expect("a waiting frame");
                     self.drawn = Some(Drawn {
-                        frame: waiting.frame,
+                        waited,
                         drawn,
-                        size: waiting.size,
                         at: now,
-                        transform: waiting.transform,
-                        _tracked: waiting._tracked,
                     });
                     followed.drawn = Some(now);
                 }
@@ -329,17 +335,19 @@ impl CopySink {
             Poll::Pending => {}
             Poll::Ready(Ok(())) => {
                 let captured = CapturedFrame {
-                    damage: damage_rects(&drawn.drawn.damage, drawn.size),
+                    damage: damage_rects(&drawn.drawn.damage, drawn.waited.size),
                     presented: drawn.at,
                 };
-                if let Err(e) = self.deliver(captured) {
-                    tracing::debug!(%e, "a captured frame was not delivered");
+                let shown = drawn.waited.shown;
+                match self.deliver(captured) {
+                    Ok(()) => followed.shown = shown,
+                    Err(e) => tracing::debug!(%e, "a captured frame was not delivered"),
                 }
             }
             Poll::Ready(Err(e)) => {
                 tracing::debug!(%e, "a captured frame failed");
                 let drawn = self.drawn.take().expect("a drawn frame");
-                drawn.frame.fail(CaptureFailureReason::Unknown);
+                drawn.waited.frame.fail(CaptureFailureReason::Unknown);
             }
         }
         followed
@@ -359,11 +367,21 @@ impl CopySink {
         }
         match self.drawn.take() {
             Some(drawn) => {
-                drawn.frame.fail(CaptureFailureReason::Unknown);
+                drawn.waited.frame.fail(CaptureFailureReason::Unknown);
                 true
             }
             None => false,
         }
+    }
+
+    /// What its source showed until now is not to be seen any more: a frame that rides or is
+    /// drawn is not delivered (an shm buffer never gets its pixels; a dmabuf the GPU writes is
+    /// not told ready) but waits to be drawn again. Returns whether one does.
+    pub(super) fn withdraw(&mut self) -> bool {
+        if let Some(drawn) = self.drawn.take() {
+            self.waiting = Some(drawn.waited);
+        }
+        (self.waiting.as_mut()).is_some_and(|waiting| waiting.receipt.take().is_some())
     }
 
     /// The client destroyed `frame`: it is forgotten (its GPU work, if any, goes on).
@@ -371,7 +389,7 @@ impl CopySink {
         if self.waiting.as_ref().is_some_and(|w| w.frame == *frame) {
             self.waiting = None;
         }
-        if self.drawn.as_ref().is_some_and(|d| d.frame == *frame) {
+        if (self.drawn.as_ref()).is_some_and(|d| d.waited.frame == *frame) {
             self.drawn = None;
         }
     }
@@ -408,9 +426,12 @@ impl FrameSink for CopySink {
                 )
             })
             .collect::<Vec<_>>();
-        drawn
-            .frame
-            .success(drawn.transform, damage, frame.presented.since_origin());
+        let Waiting {
+            frame: asked,
+            transform,
+            ..
+        } = drawn.waited;
+        asked.success(transform, damage, frame.presented.since_origin());
         Ok(())
     }
 }

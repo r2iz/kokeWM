@@ -339,7 +339,7 @@ fn a_windows_captures_follow_what_the_window_shows() {
     settle(&mut fixture, &mut [&mut app, &mut lister]);
     let _frame = lister.capture_frame(capture, 64, 48).unwrap();
     settle(&mut fixture, &mut [&mut app, &mut lister]);
-    let jobs = fixture.state_mut().offscreen_captures();
+    let jobs = fixture.state_mut().offscreen_captures(&mut |_, _, _| false);
     assert_eq!(jobs.len(), 1);
     assert_eq!(
         tones(&jobs[0].captures),
@@ -350,7 +350,7 @@ fn a_windows_captures_follow_what_the_window_shows() {
 
     describe(&mut fixture, &mut app, toplevel, &pq());
     settle(&mut fixture, &mut [&mut app, &mut lister]);
-    let jobs = fixture.state_mut().offscreen_captures();
+    let jobs = fixture.state_mut().offscreen_captures(&mut |_, _, _| false);
     assert_eq!(jobs.len(), 1, "it rides again");
     assert_eq!(tones(&jobs[0].captures), [CaptureTone::ToneMapped]);
 }
@@ -366,13 +366,13 @@ fn a_wide_gamut_windows_captures_are_gamut_mapped() {
     settle(&mut fixture, &mut [&mut app, &mut lister]);
     let _frame = lister.capture_frame(capture, 64, 48).unwrap();
     settle(&mut fixture, &mut [&mut app, &mut lister]);
-    let jobs = fixture.state_mut().offscreen_captures();
+    let jobs = fixture.state_mut().offscreen_captures(&mut |_, _, _| false);
     assert_eq!(tones(&jobs[0].captures), [CaptureTone::Clip], "untagged");
     drop(jobs);
 
     describe(&mut fixture, &mut app, toplevel, &wide_sdr());
     settle(&mut fixture, &mut [&mut app, &mut lister]);
-    let jobs = fixture.state_mut().offscreen_captures();
+    let jobs = fixture.state_mut().offscreen_captures(&mut |_, _, _| false);
     assert_eq!(jobs.len(), 1, "it rides again");
     assert_eq!(tones(&jobs[0].captures), [CaptureTone::GamutMapped]);
 }

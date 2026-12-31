@@ -4,7 +4,9 @@
 //! engine draws them (on a fake drawer: the scene changes, the GPU completes and the device
 //! is lost when a test says): an output's on its frames, a toplevel's and the cursor's on
 //! offscreens of their own; what paces a captured window that no output shows; the INFO
-//! lines of their starts and ends; a shared window's Captured look (`shared`).
+//! lines of their starts and ends; a shared window's Captured look (`shared`); what a
+//! locked session keeps from them (`locked`), and the rules that hide windows and panels
+//! (`hidden`).
 
 use std::time::Duration;
 
@@ -33,6 +35,9 @@ use crate::testkit::log_capture::capture;
 use crate::wm::WindowId;
 use crate::wm::ops::WmOp;
 
+mod hidden;
+mod locked;
+mod names_cost;
 mod screencopy;
 mod shared;
 mod tone;
@@ -375,7 +380,7 @@ fn an_offscreen_pass_looks_at_each_sink_once() {
     assert_eq!(fixture.state_mut().capture_sessions().len(), 100);
 
     fixture.state().take_capture_sink_visits();
-    let jobs = fixture.state_mut().offscreen_captures();
+    let jobs = fixture.state_mut().offscreen_captures(&mut |_, _, _| false);
 
     assert!(jobs.is_empty(), "no session asked for a frame");
     assert_eq!(fixture.state().take_capture_sink_visits(), 100);
@@ -1131,7 +1136,7 @@ fn draw_offscreens(
     drawer: &mut FakeCaptureDrawer,
     changed: bool,
 ) -> Vec<(Size<i32, Framebuffer>, Scale120, &'static str)> {
-    let jobs = fixture.state_mut().offscreen_captures();
+    let jobs = fixture.state_mut().offscreen_captures(&mut |_, _, _| false);
     jobs.into_iter()
         .map(|job| {
             if changed {
@@ -1140,6 +1145,7 @@ fn draw_offscreens(
             drawer.draw(job.captures);
             let content = match job.content {
                 CaptureContent::Window(_) => "window",
+                CaptureContent::Withheld => "withheld",
                 CaptureContent::Cursor(SceneCursor::Image(_)) => "cursor image",
                 CaptureContent::Cursor(SceneCursor::Surface(_)) => "cursor surface",
                 CaptureContent::PolicyCursor { .. } => "policy cursor",
@@ -1845,7 +1851,7 @@ fn a_frame_after_one_the_renderer_refused_is_drawn_at_once() {
     config.capture.window_decoration = WindowDecorationCapture::Frame;
     fixture.state_mut().use_config(config);
     settle(&mut fixture, &mut [&mut app, &mut lister]);
-    let jobs = fixture.state_mut().offscreen_captures();
+    let jobs = fixture.state_mut().offscreen_captures(&mut |_, _, _| false);
     let [job] = &jobs[..] else {
         panic!("the waiting frame's job: {jobs:?}");
     };
@@ -1894,7 +1900,7 @@ fn a_frame_refused_at_the_sources_size_leaves_the_next_waiting_for_a_change() {
     let second = lister.capture_frame(capture, 64, 48).unwrap();
     app.rewrite(toplevel, [0, 0, 8, 8]).unwrap();
     settle(&mut fixture, &mut [&mut app, &mut lister]);
-    let jobs = fixture.state_mut().offscreen_captures();
+    let jobs = fixture.state_mut().offscreen_captures(&mut |_, _, _| false);
     let [job] = &jobs[..] else {
         panic!("the changed window's job: {jobs:?}");
     };
@@ -1934,7 +1940,7 @@ fn a_frame_sessions_job_asks_for_the_frame() {
     lister.capture_frame(capture, 106, 119).unwrap();
     settle(&mut fixture, &mut [&mut app, &mut lister]);
     let window = only_window(&fixture);
-    let jobs = fixture.state_mut().offscreen_captures();
+    let jobs = fixture.state_mut().offscreen_captures(&mut |_, _, _| false);
     let [job] = &jobs[..] else {
         panic!("one job: {jobs:?}");
     };
@@ -1958,7 +1964,7 @@ fn a_client_side_windows_job_asks_for_no_frame() {
     settle(&mut fixture, &mut [&mut app, &mut lister]);
     lister.capture_frame(capture, 96, 72).unwrap();
     settle(&mut fixture, &mut [&mut app, &mut lister]);
-    let jobs = fixture.state_mut().offscreen_captures();
+    let jobs = fixture.state_mut().offscreen_captures(&mut |_, _, _| false);
     let [job] = &jobs[..] else {
         panic!("one job: {jobs:?}");
     };

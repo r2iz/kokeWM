@@ -12,7 +12,7 @@ mod tests;
 mod wishes;
 
 pub(crate) use mirror::{MirrorFallback, MirrorProblem, MirrorWish, Mirroring};
-pub(crate) use wishes::{OutputPacingSettings, OutputWishes};
+pub(crate) use wishes::{KeptOff, OutputPacingSettings, OutputWishes, Resort, Sight};
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,6 +24,7 @@ use koke_geom::{
 use koke_timing::FlickerPolicyMode;
 use tracing::warn;
 
+use crate::app::corrections::CorrectionFiles;
 use crate::output::configure::{
     ColorOverrides, DesiredColor, DesiredOutput, DesiredOutputs, Head, HeadId, HeadIdentity, Mode,
     Power,
@@ -151,6 +152,15 @@ pub(crate) struct ModeSpec {
 const REFRESH_TOLERANCE_MHZ: u32 = 500;
 
 impl ModeSpec {
+    /// `mode` by its size and refresh.
+    pub(crate) fn of(mode: Mode) -> Self {
+        Self {
+            width: mode.size.w(),
+            height: mode.size.h(),
+            refresh_mhz: Some(mode.refresh_mhz),
+        }
+    }
+
     /// The mode of `modes` it names: of its size, the one with the nearest refresh if that is
     /// within half a hertz, or the fastest if it names no refresh.
     fn pick(&self, modes: &[Mode]) -> Option<Mode> {
@@ -242,6 +252,7 @@ impl OutputSettings {
 pub(crate) struct Profile {
     pub(crate) matcher: HeadMatch,
     pub(crate) settings: OutputSettings,
+    pub(crate) correction: CorrectionFiles,
     pub(crate) mirror: Mirroring,
 }
 
@@ -303,6 +314,8 @@ impl Profiles {
                 let profile = Profile {
                     matcher: HeadMatch::alone(identity, connected, over.map(|p| &p.matcher)),
                     settings: over.map_or(settings, |p| settings.over(p.settings)),
+                    correction: over
+                        .map_or_else(CorrectionFiles::default, |p| p.correction.clone()),
                     mirror: over
                         .map_or_else(Mirroring::default, |p| p.mirror.of_one(identity, connected)),
                 };
@@ -327,6 +340,13 @@ impl Profiles {
             .unwrap_or_default()
     }
 
+    /// The files that correct the colors of the monitor of `identity` ([`Self::matching`]), if
+    /// it has any.
+    fn correction(&self, identity: &HeadIdentity) -> Option<&CorrectionFiles> {
+        let files = &self.outputs[self.matching(identity)?].correction;
+        (!files.is_empty()).then_some(files)
+    }
+
     /// Whether the profile of the monitor of `identity` ([`Self::matching`]) can be for no other.
     fn is_for_one(&self, identity: &HeadIdentity) -> bool {
         self.matching(identity)
@@ -347,6 +367,8 @@ pub(crate) struct Overrides {
     mirrors: BTreeMap<HeadIdentity, MirrorWish>,
     /// The heads that could not be lit, which nothing mirrors.
     unlit: BTreeSet<HeadId>,
+    /// The heads under a closed lid, off whatever else is wanted of them.
+    covered: BTreeSet<HeadId>,
 }
 
 impl Overrides {
@@ -478,7 +500,7 @@ pub(crate) fn resolve(heads: &[Head], saved: &Profiles, runtime: &Overrides) -> 
             DesiredColor::Sdr
         };
         let output = DesiredOutput {
-            enabled: settings.enabled.unwrap_or(true),
+            enabled: settings.enabled.unwrap_or(true) && !runtime.covered.contains(&head.id),
             mode,
             position: settings.position.unwrap_or(Point::new(0, 0)),
             scale: settings.scale.unwrap_or(Scale120::ONE),
@@ -533,7 +555,9 @@ fn mirror_candidates<'a>(
             mirror::Candidate {
                 head: head.id,
                 identity,
-                enabled: settings.enabled.unwrap_or(true) && !runtime.unlit.contains(&head.id),
+                enabled: settings.enabled.unwrap_or(true)
+                    && !runtime.unlit.contains(&head.id)
+                    && !runtime.covered.contains(&head.id),
                 mirror: runtime.mirror(identity).cloned().or(profile.wish),
                 alone: runtime.mirror(identity).is_some() || saved.is_for_one(identity),
                 fallback: profile.fallback.unwrap_or_default(),

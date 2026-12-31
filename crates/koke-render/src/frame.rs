@@ -11,11 +11,13 @@ use koke_gpu::{
 };
 
 use crate::backdrop::{BackdropKey, Backdrops};
+use crate::correction::ScanoutLut;
 use crate::encode::{CursorDraw, EncodeDest, EncodeTarget, Encoded};
 use crate::offscreen::Phase;
 use crate::ops::{BackdropEffect, ColorPaths, DrawOp, Glass, ScanoutOp, UserSecond};
 use crate::pass_times::{Pass, timed_runs};
 use crate::plan::{self, DisplayList, DrawPass, EncodeSpec, PipelineKind, Source, TileRead};
+use crate::pool::OffscreenKind;
 use crate::post::Warp;
 use crate::renderer::{RenderError, Renderer, drawn_color_paths};
 use crate::scene::{EncodeFormat, RenderTarget, SceneBuffer};
@@ -133,6 +135,20 @@ impl FrameRecorder<'_> {
     /// Dither RGB at final scanout quantization. Captures retain their own encode.
     pub fn dither_scanout(&mut self, enabled: bool) {
         self.list.blue_noise = enabled;
+    }
+
+    /// Shows the frame's own target through `lut` (ADR-048): the code values of its encode, of
+    /// what [`FrameRecorder::draw_on_scanout`] draws on it and of its cursor, before the
+    /// dither. An HDR target shows its colors as they are, and so does every capture. The
+    /// frame encodes what its damage says: a caller whose LUT changed encodes the whole
+    /// target. `lut` is of the frame's renderer. An error if the pipelines, made for the first
+    /// corrected target of its format, cannot be: the frame is then not corrected.
+    pub fn correct_scanout(&mut self, lut: &ScanoutLut) -> Result<(), RenderError> {
+        if let Some(target) = self.target {
+            self.renderer.prepare_correction(target.encode_format())?;
+            self.list.correction = Some(lut.correction());
+        }
+        Ok(())
     }
 
     /// Lets the frame go to its target in a single pass where that writes the same bytes: its
@@ -265,6 +281,10 @@ impl FrameRecorder<'_> {
     /// `region`; a backdrop operation draws nothing. A frame draws one cursor tile: a later
     /// call shares it (back to front: its operations over the earlier ones, its region the
     /// hull of theirs), as a cursor of the policy's under the pointer's (m6-plan 4.8).
+    ///
+    /// On the frame's own target it lies in front of the scanout operations recorded before
+    /// it ([`FrameRecorder::draw_on_scanout`]) and under the later ones: where it meets an
+    /// earlier one, its colors blend with the target's code values, as those of the operation.
     pub fn draw_cursor(&mut self, region: Rect<i32, Framebuffer>, ops: Vec<DrawOp<Texture>>) {
         self.list.draw_cursor(self.scene.size(), region, ops);
     }
@@ -291,8 +311,9 @@ impl FrameRecorder<'_> {
     /// texture's alpha blend with the target's code values). An operation drawn only where
     /// the encode wrote is never blended over itself: a caller that keeps showing it draws it
     /// again in each frame, and one that stops encodes its place again (its damage). A
-    /// texture whose upload is pending shows its new pixels. The pass is timed with the
-    /// target's encode.
+    /// texture whose upload is pending shows its new pixels. The frame's cursor lies in front
+    /// of the operations recorded before it ([`FrameRecorder::draw_cursor`]). The pass is timed
+    /// with the target's encode.
     pub fn draw_on_scanout(&mut self, op: ScanoutOp<Texture>) {
         let undrawable = matches!(&op, ScanoutOp::Texture { tex, .. } if tex.is_ycbcr());
         debug_assert!(!undrawable, "a scanout texture is RGB");
@@ -306,6 +327,18 @@ impl FrameRecorder<'_> {
     /// [`FrameRecorder::MAX_DELAY_ITERATIONS`], which leaves the delay unchanged.
     pub fn delay(&mut self, iterations: u32) -> Result<(), RenderError> {
         self.list.add_delay(iterations)
+    }
+
+    /// Creates a texture from the compositor's own pixels for what the frame draws next
+    /// ([`Renderer::compositor_texture`]).
+    pub fn compositor_texture(
+        &mut self,
+        f: ShmFormat,
+        size: Size<i32, Buffer>,
+        stride: u32,
+        bytes: &[u8],
+    ) -> Result<Texture, RenderError> {
+        self.renderer.compositor_texture(f, size, stride, bytes)
     }
 
     /// Makes the frame's submission wait for `f`.
@@ -413,6 +446,18 @@ impl FrameRecorder<'_> {
             fill.verdict = crate::user_fill::verdict(&fill.draw, filled, &mut budget, &ready);
         }
         let drawn_effects = plan::resolve_user_draws(&mut list.ops, area, &mut budget, ready);
+        // After every window's own draw: a glass's mask takes only what they leave.
+        let of_scene = scene.size();
+        let images = scene.mask_images();
+        list.masks =
+            plan::resolve_shaded_masks(&mut list.ops, of_scene, &mut budget, ready, |size| {
+                images.next(size, |size| mask_image(renderer, size))
+            })?;
+        images.end_frame();
+        let drawn_masks = list.masks.iter().filter_map(|mask| match &mask.op {
+            DrawOp::User { draw, .. } => Some(draw.pipeline),
+            _ => None,
+        });
         // J-7397: what the budget let draw, for the trials and the watch of the app.
         let mut user_drawn: Vec<crate::UserDrawKey> = Vec::new();
         let drawn_fills = renderer
@@ -422,7 +467,11 @@ impl FrameRecorder<'_> {
             .chain(list.fills.iter().map(|fill| (&fill.draw, fill.verdict)))
             .filter(|(_, verdict)| *verdict == crate::user_fill::FillVerdict::Draw)
             .map(|(draw, _)| draw.pipeline);
-        for key in drawn_fills.chain(drawn_layers).chain(drawn_effects) {
+        for key in drawn_fills
+            .chain(drawn_layers)
+            .chain(drawn_effects)
+            .chain(drawn_masks)
+        {
             if !user_drawn.contains(&key) {
                 user_drawn.push(key);
             }
@@ -673,8 +722,8 @@ fn capture_pass(color: &EncodePlan) -> Pass {
 /// before the submission's uploads for a snapshot (ADR-014's M4 addendum, 4). With a frame's
 /// lookup in `users` its user draws draw their shaders (the frame's budget resolved them),
 /// binding 1 the transparent image where it reads nothing else, each run of them timed apart
-/// ([`Pass::User`], the layer's draws before it [`Pass::Layer`]; J-7313); without one, their
-/// fallbacks.
+/// if the lookup's frame asks for that ([`Pass::User`], the layer's draws before it
+/// [`Pass::Layer`]; J-7313); without one, their fallbacks.
 pub(crate) fn record_offscreen<'p>(
     s: &mut Submission<'_>,
     target: &Texture,
@@ -719,14 +768,16 @@ pub(crate) fn record_offscreen<'p>(
             Some((index.expect("every sampled texture is an input"), filter))
         }
     };
+    let timed_apart = users.is_some_and(|users| users.timed_apart);
     for run in timed_runs(pass) {
         let area = px_rect(run.area);
+        let apart = timed_apart && run.timed == Pass::User;
         let render = match phase {
             Phase::Snapshot => {
                 s.render_before_uploads(Target::Image(image), run.load, area, &inputs)?
             }
             Phase::Layer | Phase::Thumbnail => {
-                if run.timed == Pass::User {
+                if apart {
                     s.mark_time(Pass::Layer.tag());
                     s.begin_exact_section();
                 }
@@ -734,7 +785,7 @@ pub(crate) fn record_offscreen<'p>(
             }
         };
         record_draws(render, run.draws, &inputs, pipeline, texture)?;
-        if run.timed == Pass::User {
+        if apart {
             s.end_exact_section(Pass::User.tag());
         }
     }
@@ -814,14 +865,13 @@ fn submit(
             backdrops.prepare_chain(scene.size(), levels, |size| renderer.create_backdrop(size))?;
         }
     }
-    let cursor_tile = plan.passes.iter().find_map(|pass| match pass {
-        plan::Pass::Cursor(cursor) => Some(cursor.tile),
-        _ => None,
-    });
-    if let Some(size) = cursor_tile {
-        scene
-            .cursor_tile_mut()
-            .prepare(size, |size| renderer.create_cursor_tile(size))?;
+    for pass in &plan.passes {
+        let (image, size) = match pass {
+            plan::Pass::Cursor(cursor) => (scene.cursor_tile_mut(), cursor.tile),
+            plan::Pass::Cover(cover) => (scene.cursor_cover_mut(), cover.tile),
+            _ => continue,
+        };
+        image.prepare(size, |size| renderer.create_cursor_tile(size))?;
     }
     // The tile is an input only of a submission that draws the cursor in it or reads it.
     let reads_tile = plan.passes.iter().any(|pass| match pass {
@@ -836,6 +886,7 @@ fn submit(
     let of_frame = backdrops.is_some();
     let blank = if list.ops.iter().any(|op| matches!(op, DrawOp::User { .. }))
         || !list.fills.is_empty()
+        || !list.masks.is_empty()
         || of_frame
             && (renderer.fills.recorded().next().is_some() || renderer.layers_have_user_draws())
     {
@@ -858,6 +909,7 @@ fn submit(
     let frame_users = of_frame.then_some(crate::renderer::FrameUsers {
         users,
         blank: blank.as_ref(),
+        timed_apart: true,
     });
     let paths = renderer.record_prologue(&mut s, frame_users)?
         | drawn_color_paths(&list.ops)
@@ -868,6 +920,26 @@ fn submit(
     let pipelines: &Renderer = renderer;
     let pipeline = |kind, format| pipelines.pipeline(kind, format);
     let scene_format = None;
+    // The glasses' masks, timed with the scene passes, as the glasses that read them are.
+    let mask_users = crate::renderer::FrameUsers {
+        users,
+        blank: blank.as_ref(),
+        timed_apart: false,
+    };
+    for mask in &list.masks {
+        let ops = std::slice::from_ref(&mask.op);
+        record_offscreen(
+            &mut s,
+            &mask.image,
+            ops,
+            Phase::Layer,
+            Some(&mask_users),
+            |kind| pipeline(kind, scene_format),
+        )?;
+    }
+    if !list.masks.is_empty() {
+        s.mark_time(Pass::Scene.tag());
+    }
     let scene_input = |source| match source {
         Source::Scene => Some((0, Filter::Nearest)),
         Source::WarpedScene { filter } => Some((0, filter)),
@@ -878,8 +950,11 @@ fn submit(
         | Source::Backdrop { .. }
         | Source::BlurredBackdrop { .. }
         | Source::BlurLevel { .. }
+        | Source::CursorCover
+        | Source::Correction
         | Source::Blank => None,
     };
+    let lut = list.correction.as_ref().map(|correction| &correction.tex);
     let mut cursor_drawn = None;
     let mut refused = vec![false; encodes.len()];
     for pass in &plan.passes {
@@ -950,6 +1025,19 @@ fn submit(
                 cursor_drawn = frame_cursor.region;
                 s.mark_time(Pass::Scene.tag());
             }
+            plan::Pass::Cover(cover) => {
+                let image = scene.cursor_cover().image();
+                let frame_cursor = list.cursor.as_ref().expect("a cover is of a cursor");
+                record_cursor_pass(
+                    &mut s,
+                    scene,
+                    image.expect("the cover's image was prepared"),
+                    &frame_cursor.ops,
+                    &cover.pass,
+                    |kind| pipeline(kind, scene_format),
+                )?;
+                s.mark_time(Pass::Scene.tag());
+            }
             plan::Pass::Fill { fill, second } => {
                 let fill = &list.fills[*fill];
                 let image = match second {
@@ -995,17 +1083,23 @@ fn submit(
                     refused[*target] = true;
                     continue;
                 }
+                let lut = lut.filter(|_| reads_correction(pass));
                 let inputs: Vec<Input<'_>> = std::iter::once(scene.image())
                     .chain(tile)
                     .map(Input::Image)
+                    .chain(lut.map(|lut| lut.input(None)))
                     .collect();
+                let last = inputs.len() - 1;
                 record_pass(
                     &mut s,
                     dest.target(),
                     pass,
                     &inputs,
                     |kind| pipeline(kind, Some(dest.encode_format())),
-                    scene_input,
+                    |source| match source {
+                        Source::Correction => Some((last, Filter::Nearest)),
+                        source => scene_input(source),
+                    },
                 )?;
                 s.mark_time(encode.pass.tag());
             }
@@ -1032,7 +1126,15 @@ fn submit(
                 let encode = &encodes[*target];
                 let dest = encode.target.dest;
                 let textures = scanout_textures(&list.scanout, pass);
-                let inputs: Vec<Input<'_>> = textures.iter().map(|t| t.input(None)).collect();
+                let mut inputs: Vec<Input<'_>> = textures.iter().map(|t| t.input(None)).collect();
+                let cover = inputs.len();
+                if (pass.draws.iter()).any(|d| d.source == Some(Source::CursorCover)) {
+                    let image = scene.cursor_cover().image();
+                    inputs.push(Input::Image(image.expect("the cover pass drew it")));
+                }
+                let correction = inputs.len();
+                let lut = lut.filter(|_| reads_correction(pass));
+                inputs.extend(lut.map(|lut| lut.input(None)));
                 record_pass(
                     &mut s,
                     dest.target(),
@@ -1040,6 +1142,11 @@ fn submit(
                     &inputs,
                     |kind| pipeline(kind, Some(dest.encode_format())),
                     |source| {
+                        match source {
+                            Source::CursorCover => return Some((cover, Filter::Nearest)),
+                            Source::Correction => return Some((correction, Filter::Nearest)),
+                            _ => {}
+                        }
                         let (tex, filter) = scanout_source(&list.scanout, source)?;
                         let index = textures.iter().position(|t| t.same(tex));
                         Some((index.expect("every sampled texture is an input"), filter))
@@ -1091,6 +1198,13 @@ fn submit(
         refused,
         user_drawn: Vec::new(),
     })
+}
+
+/// Whether a draw of `pass` reads the image of the target's 3D LUT.
+fn reads_correction(pass: &DrawPass) -> bool {
+    pass.draws
+        .iter()
+        .any(|d| d.second == Some(Source::Correction))
 }
 
 /// The size of `tex` if its texels are 8-bit codes, which a target of 8 bits can hold as they
@@ -1366,6 +1480,30 @@ fn users_bound<'p>(
     Cow::Owned(bound)
 }
 
+/// An image of `renderer`'s pool to draw a glass's mask of `size` in; `None` if the pool or the
+/// device has no room for it (warned of once: the glass then draws nothing). A lost device is
+/// an error.
+fn mask_image(
+    renderer: &mut Renderer,
+    size: Size<i32, Buffer>,
+) -> Result<Option<Texture>, RenderError> {
+    match renderer.lease_offscreen(OffscreenKind::Layer, size) {
+        Ok(image) => Ok(Some(image)),
+        Err(e @ RenderError::Gpu(GpuError::DeviceLost)) => Err(e),
+        Err(e) => {
+            static TOLD: std::sync::Once = std::sync::Once::new();
+            TOLD.call_once(|| {
+                tracing::warn!(
+                    %e,
+                    "no image for the mask a user's shader draws of a glass: the glass shows no \
+                     blur (told once)"
+                );
+            });
+            Ok(None)
+        }
+    }
+}
+
 /// The scene's transparent 1×1 texture (binding 1 of a user's shader that reads nothing
 /// there), made once a scene (a rebuilt device's scene makes its own).
 fn blank_texture(renderer: &mut Renderer, scene: &mut SceneBuffer) -> Result<Texture, RenderError> {
@@ -1379,7 +1517,7 @@ fn blank_texture(renderer: &mut Renderer, scene: &mut SceneBuffer) -> Result<Tex
 }
 
 /// Records the cursor pass `pass` of the cursor's operations `ops` on the cursor tile
-/// `tile`, sampling the scene (the copy) and the operations' textures.
+/// `tile` (or its cover), sampling the scene (the copy) and the operations' textures.
 fn record_cursor_pass<'p>(
     s: &mut Submission<'_>,
     scene: &SceneBuffer,
@@ -1612,10 +1750,15 @@ fn scanout_textures<'o>(ops: &'o [ScanoutOp<Texture>], pass: &DrawPass) -> Vec<&
 
 /// The key of the backdrop operation at `op`, which the plan samples.
 fn backdrop_key(ops: &[DrawOp<Texture>], op: usize) -> &BackdropKey {
-    match &ops[op] {
+    backdrop_key_of(&ops[op])
+}
+
+fn backdrop_key_of(op: &DrawOp<Texture>) -> &BackdropKey {
+    match op {
         DrawOp::Backdrop { key, .. }
         | DrawOp::Glass { key, .. }
         | DrawOp::MeshGlass { key, .. } => key,
+        DrawOp::Pieces { op, .. } => backdrop_key_of(op),
         DrawOp::User {
             second: UserSecond::Backdrop(key),
             ..
@@ -1691,6 +1834,8 @@ fn op_source(ops: &[DrawOp<Texture>], source: Source) -> Option<(PassTexture<'_>
         | Source::Scene
         | Source::WarpedScene { .. }
         | Source::CursorTile
+        | Source::CursorCover
+        | Source::Correction
         | Source::Blank => return None,
     };
     let tex = ops[op]

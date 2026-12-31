@@ -501,7 +501,7 @@ fn a_window_metadata_cast_does_not_embed() {
     let mut drawer = FakeCaptureDrawer::new();
     for x in [10.0, 20.0] {
         fixture.pointer_at(x, 20.0);
-        let jobs = fixture.state_mut().offscreen_captures();
+        let jobs = fixture.state_mut().offscreen_captures(&mut |_, _, _| false);
         let mut window_captures = Vec::new();
         for job in jobs {
             drawer.frame(EncodeDamage::Full);

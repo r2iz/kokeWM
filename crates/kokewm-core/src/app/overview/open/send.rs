@@ -300,7 +300,8 @@ impl State {
         };
         // A place stays on the mode's output at the window's size, and at the size of the place
         // the batches hold for it (the size it is about to take).
-        let on_its_output = |rect| self.windows.output_at(rect) == Some(output);
+        let desk = self.outputs.desk_of(output);
+        let on_its_output = |rect| self.windows.output_at(desk, rect) == Some(output);
         let stays = |w: WindowId, next: Rect<f64, GlobalLogical>| {
             on_its_output(next)
                 && (self.held_place(w)).is_none_or(|held| {
@@ -351,13 +352,14 @@ impl State {
         for g in goes.iter().filter(|g| g.group) {
             self.fx.detach_slide(g.id, now);
         }
+        let desk = self.outputs.desk_of(output);
         let mut ops = Vec::new();
         for g in goes {
             if g.group {
                 ops.push(WmOp::SetGroup(g.id, Some(to)));
             }
             if let Some(rect) = g.place {
-                ops.push(WmOp::Place(g.id, rect));
+                ops.push(WmOp::PlaceOn(g.id, rect, desk));
             }
         }
         ops.extend(goes.iter().rev().map(|g| WmOp::Raise(g.id)));

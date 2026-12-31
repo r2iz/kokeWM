@@ -7,6 +7,7 @@
 //! opaque region, damaged when it comes, changes or goes, so that the scene under it is drawn
 //! and encoded again there, and the shape is then drawn over what the encode wrote.
 
+use std::any::Any;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -137,6 +138,9 @@ enum Draw {
     Shape(SdfShape),
     Group(Rc<[SdfShape]>),
     Mixed(Rc<[ScanoutItem]>),
+    /// A texture of the renderer that draws it, whole, its top-left texel at the reach's, with
+    /// this opacity.
+    Picture(Rc<dyn Any>, f32),
 }
 
 impl ScanoutShapeElement {
@@ -182,6 +186,26 @@ impl ScanoutShapeElement {
         })
     }
 
+    /// The part of `texture` (of the renderer that draws the element: premultiplied
+    /// blend-space samples) that lies over `at`, one texel a pixel from its top-left texel on,
+    /// with `opacity`: a picture of the policy's. One of another renderer's textures draws
+    /// nothing.
+    pub(crate) fn picture<T: 'static>(
+        id: Id,
+        commit: CommitCounter,
+        texture: T,
+        at: Rectangle<i32, Physical>,
+        opacity: f32,
+    ) -> Self {
+        Self {
+            id,
+            commit,
+            reach: at,
+            draw: Draw::Picture(Rc::new(texture), opacity),
+            dispensable: true,
+        }
+    }
+
     /// It may be missing from a frame: if a texture of its own cannot be uploaded, the scene's
     /// other panels are still shown.
     pub(crate) fn dispensable(self) -> Self {
@@ -199,7 +223,7 @@ impl ScanoutShapeElement {
     pub(super) fn textures(&self) -> impl Iterator<Item = &ScanoutTexture> {
         let items: &[ScanoutItem] = match &self.draw {
             Draw::Mixed(items) => items,
-            Draw::Shape(_) | Draw::Group(_) => &[],
+            Draw::Shape(_) | Draw::Group(_) | Draw::Picture(..) => &[],
         };
         items.iter().filter_map(|item| match item {
             ScanoutItem::Texture { texture, .. } => Some(texture),
@@ -236,7 +260,7 @@ impl Element for ScanoutShapeElement {
 #[derive(Debug)]
 pub(crate) struct ScanoutElement<T> {
     element: ScanoutShapeElement,
-    /// Of its texture items, in order.
+    /// Of its texture items, in order; a picture's own.
     textures: Vec<T>,
 }
 
@@ -245,17 +269,30 @@ impl<T> ScanoutElement<T> {
     pub(super) fn new<E>(
         element: ScanoutShapeElement,
         import: impl FnMut(&ScanoutTexture) -> Result<T, E>,
-    ) -> Result<Self, E> {
+    ) -> Result<Self, E>
+    where
+        T: Clone + 'static,
+    {
+        if let Draw::Picture(..) = element.draw {
+            return Ok(Self::ready(element));
+        }
         let textures = element.textures().map(import).collect::<Result<_, E>>()?;
         Ok(Self { element, textures })
     }
 
-    /// `element`, which has no textures.
-    pub(super) fn shapes(element: ScanoutShapeElement) -> Self {
+    /// `element`, which has no texture to look up: shapes, or a picture, which brings its own.
+    pub(super) fn ready(element: ScanoutShapeElement) -> Self
+    where
+        T: Clone + 'static,
+    {
         debug_assert!(element.textures().next().is_none());
+        let own = match &element.draw {
+            Draw::Picture(texture, _) => texture.downcast_ref::<T>().cloned(),
+            _ => None,
+        };
         Self {
             element,
-            textures: Vec::new(),
+            textures: own.into_iter().collect(),
         }
     }
 }
@@ -298,6 +335,13 @@ impl<R: EffectRenderer> RenderElement<R> for ScanoutElement<R::TextureId> {
             Draw::Group(shapes) => {
                 for shape in shapes.iter().filter(|shape| damaged(shape.reach())) {
                     R::effects(frame).draw_on_scanout(shape, dst, damage)?;
+                }
+            }
+            Draw::Picture(_, opacity) => {
+                if let Some(texture) = self.textures.first() {
+                    let at = self.element.reach.loc;
+                    let tint = Color32F::from([*opacity; 4]);
+                    R::effects(frame).draw_texture_on_scanout(texture, at, tint, dst, damage)?;
                 }
             }
             Draw::Mixed(items) => {

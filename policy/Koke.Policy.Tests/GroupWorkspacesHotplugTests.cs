@@ -171,6 +171,39 @@ public class GroupWorkspacesHotplugTests
     }
 
     /// <summary>
+    /// Each virtual output (kokeWM's ADR-051) is a new one: its workspaces go with it, so that they do not add up over
+    /// the shares, and a window left in one joins the workspace its monitor shows. While no monitor is there kokeWM tells
+    /// of no output, though a virtual one may go on: its workspaces stay.
+    /// </summary>
+    [Fact]
+    public void TheWorkspacesOfAVirtualOutputGoWithIt()
+    {
+        var desk = new Desktop(TwoOutputs());
+        var (monitors, groups) = (desk.World.Outputs, desk.World.Groups);
+        void see(params OutputInfo[] outputs)
+        {
+            desk.World = desk.World with { Outputs = outputs };
+            desk.Tell(new Event.OutputsChanged(desk.World.Outputs));
+        }
+        for (uint n = 1; n <= 3; n++)
+        {
+            var identity = new HeadIdentity { Make = "kokeWM", Model = "Virtual", Serial = $"{n}", Connector = $"VIRTUAL-{n}" };
+            var shared = monitors[1] with { Id = new OutputId(10 + n), Rect = R(20000, 0, 1280, 720), Identity = identity, ActiveGroup = null };
+            see([.. monitors, shared]);
+            var own = GroupWorkspaces.Id(Sdk.Monitor.Of(identity), default);
+            Assert.Contains(desk.World.Groups, g => g.Id == own);
+
+            see();
+            Assert.Contains(desk.World.Groups, g => g.Id == own);
+
+            desk.World = Edited(desk.World, 1, w => w with { Group = own, Output = monitors[0].Id });
+            see([.. monitors]);
+            Assert.Equal(groups, desk.World.Groups);
+            Assert.Equal(monitors[0].ActiveGroup, In(desk.World, 1).Group);
+        }
+    }
+
+    /// <summary>
     /// The windows of the first monitor's workspace that was not shown are seen on the second while
     /// the first is away (kokeWM's groups of a monitor away hide nothing), and go back hidden: home,
     /// in their workspace, which the first does not show.

@@ -263,7 +263,10 @@ pub(crate) const NAMES: &[Name] = &[
     ),
     s11_log(s11::VRR_APPLIED, &["output", "value=off"]),
     s11_log(s11::TEXTS_UP_AGAIN, &["rasters"]),
-    s11_log(s11::CURSOR_PATH, &["output", "cursor=composited:Decorated"]),
+    s11_log(
+        s11::CURSOR_PATH,
+        &["output", "cursor=plane", "replaced=true"],
+    ),
     s11_log(
         s11::PICTURE_ANSWERED,
         &["id", "width", "height", "scale", "logical", "outputs"],

@@ -97,7 +97,7 @@ impl Session {
 
     /// A fullscreen window of `client` showing a dmabuf of the output's size, whose next
     /// commit asks for a presentation feedback.
-    fn map_fullscreen_dmabuf(
+    pub(super) fn map_fullscreen_dmabuf(
         &mut self,
         client: &mut TestClient,
     ) -> (ClientToplevel, crate::testkit::client::ClientFeedback) {

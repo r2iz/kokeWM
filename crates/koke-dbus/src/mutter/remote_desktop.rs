@@ -172,8 +172,10 @@ impl Remotes {
             self.clipboards.admit(ClipboardUser::Remote(id), owner);
         }
         let started = async {
+            let casts = streams.iter().flat_map(|(_, streams)| streams);
+            let casts = casts.map(|(_, request)| request.id).collect();
             let locks = self
-                .answer(|answer| RemoteRequest::Start(id, answer))
+                .answer(|answer| RemoteRequest::Start(id, casts, answer))
                 .await?;
             // It may have closed meanwhile (its owner left).
             self.table().check(id, caller).map_err(refused)?;
@@ -498,7 +500,7 @@ impl RemoteSessionFace {
         self.input(&header, RemoteInput::MotionAbsolute { cast, x, y })
     }
 
-    /// Refused, as the touch calls below: kokeWM has no touchscreen.
+    /// Refused, as the touch calls below: a session has no touchscreen.
     fn notify_touch_down(
         &self,
         _stream: &str,
@@ -649,7 +651,9 @@ impl RemoteSessionFace {
             .table()
             .check(self.id, caller(header))
             .map_err(refused)?;
-        Err(fdo::Error::NotSupported("kokeWM has no touchscreen".into()))
+        Err(fdo::Error::NotSupported(
+            "a session has no touchscreen".into(),
+        ))
     }
 
     /// Checks that a property is read by the session's owner, or (without a header) by
@@ -825,6 +829,7 @@ mod tests {
         let id = d.remotes.table().create(":1.4").unwrap();
         let monitor = || CastSource::Monitor {
             connector: "DP-2".into(),
+            instance: 1,
         };
         let stream = |n| {
             d.casts

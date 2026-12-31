@@ -69,8 +69,14 @@ TEST the outputs as kokeWM wants them, with these changes, on the whole display 
 \fBime\fR \fBrestart\fR
 restart the input method
 .TP
+\fBinput\-devices\fR [\fB\-\-json\fR]
+the input devices, with the name, vendor and product that [[input.device]] in config.toml matches, what each is set to, and the output a drawing tablet spans; \-\-json: kokeWM's answer as a JSON line
+.TP
 \fBpolicy\fR \fBrestart\fR
 restart the policy process
+.TP
+\fBpolicy\fR \fBmessage\fR \fINAME\fR [\fIBODY\fR]
+send the policy the message NAME (up to 64 bytes) with the text BODY (up to 4096 bytes, empty if left out), whose meaning is the policy's own; an error if no policy process that takes messages decides now, or after 64 in a second; to send \-\-help or \-h, put \-\- before policy
 .TP
 \fBconfig\fR \fBreload\fR
 read the configuration again
@@ -104,6 +110,18 @@ the workspaces as a taskbar sees them: each group the policy declared, its ident
 .TP
 \fBworkspace\fR \fBactivate\fR \fIWORKSPACE\fR [\fB\-\-json\fR]
 ask to show workspace WORKSPACE on its output as a taskbar's activate and commit do: the policy decides, and while the session is locked it waits for the unlock
+.TP
+\fBshare\fR \fBwindow\fR \fIWINDOW|\-\-focused\fR [\fB\-\-json\fR]
+show window WINDOW in every switchable share that runs: one you started by picking "切り替えられる対象" among the windows of the portal's dialog; a window [[capture.hide]] hides from shares shows black; fails while no such share runs, and is refused while the session is locked
+.TP
+\fBshare\fR \fBoutput\fR \fINAME|\-\-focused\fR [\fB\-\-json\fR]
+show output NAME, or the one with the focused window (without one, the pointer's), in every switchable share that runs, as share window does a window; refused for an output that is off
+.TP
+\fBshare\fR \fBnone\fR [\fB\-\-json\fR]
+show black in every switchable share that runs, which goes on (also while the session is locked)
+.TP
+\fBshare\fR \fBstatus\fR [\fB\-\-json\fR]
+what each switchable share that runs shows, a line each: window WINDOW, output NAME, or nothing
 .TP
 \fBsession\fR \fBexit\fR [\fB\-\-json\fR]
 end the session as the exit binding pressed twice does, asking nothing (for a logout menu); refused while the session is locked

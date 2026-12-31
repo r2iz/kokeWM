@@ -41,9 +41,9 @@ fn lc_all_wins_and_empty_values_are_unset() {
 #[test]
 fn the_session_fonts_take_the_families_given() {
     let families = koke_text::Families {
-        sans_serif: "Inter".into(),
-        serif: "Source Serif 4".into(),
-        monospace: "Iosevka".into(),
+        sans_serif: Some("Inter".into()),
+        serif: Some("Source Serif 4".into()),
+        monospace: Some("Iosevka".into()),
     };
     for dir in [None, Some(std::path::Path::new("/fonts/test"))] {
         let fonts = super::session_fonts(families.clone(), dir);

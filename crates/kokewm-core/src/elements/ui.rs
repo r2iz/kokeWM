@@ -26,9 +26,9 @@
 //! | Piece | Where it lies | Under an effect (fx's map, alpha) | In a bent layer (moved by whole px) |
 //! |---|---|---|---|
 //! | a shape, a plane | there | mapped with the window, faded | moved |
-//! | a glass's tint | clipped to the glass's pieces | whole, mapped | moved, clipped (the plain tint) |
-//! | a glass | blurs what is under it | blurs what is under it where fx draws it, if it was made mapped for this map (judgment-log 136: scaled and moved, at its alpha); else left out (made where it lies, it reads the unmapped output) | left out (a layer has no backdrop) |
-//! | a gradient or image fill | there | left out (its line and copy are the output's) | moved |
+//! | a glass's tint | clipped to the glass's pieces | mapped with its clip ([`aero::Cuts`]); whole if its glass was made mapped for this map | moved, clipped (the plain tint) |
+//! | a glass | blurs what is under it | blurs what is under it where fx draws it, if it was made mapped for this map (judgment-log 136); else left out (made where it lies, it reads the unmapped output) | left out (a layer has no backdrop) |
+//! | a gradient or image fill | there | mapped with the window, faded (an image fixed to the screen stays there under it) | moved |
 //! | a blend | mixes with what is under it | its piece mapped, mixed | its piece moved, mixed with the layer |
 //!
 //! Element ids are `(window, node, part, piece)`, stable across revisions ([`UiElementIds`]);
@@ -62,6 +62,7 @@ use super::commit::commit_of;
 use super::effect::{EffectRenderer, PlaneEffect, Radii, RoundedArea, SdfShape, ShapePlace};
 use super::plane::{PlaneElement, ShapeElement};
 use super::scene::EffectNamespace;
+use crate::capture::{AllNames, TextUnder};
 use crate::geom_bridge::rect_to_smithay;
 use crate::wm::WindowId;
 
@@ -152,6 +153,8 @@ pub(crate) struct UiTextBands<T> {
     /// What multiplies the raster with the item's opacity: the α of the run's color, whose
     /// raster is of the color opaque (J-4798).
     pub(crate) alpha: f32,
+    /// The names that count for it, if it is of a window's decoration.
+    pub(crate) under: Option<TextUnder>,
 }
 
 /// A text shadow's mask to draw (m8-plan 3.1), by row band: white, premultiplied, the run's
@@ -167,6 +170,8 @@ pub(crate) struct UiShadowMask<T> {
     pub(crate) pad: u32,
     /// Each band's texture, first row and rows, top to bottom.
     pub(crate) bands: Vec<(T, u32, u32)>,
+    /// The names that count for it, if it is of a window's decoration.
+    pub(crate) under: Option<TextUnder>,
 }
 
 /// A node's shader fill as a frame paints it (G6): what the app looks its cache up by.
@@ -210,10 +215,6 @@ type LyingShape = (Rc<ShapeElement>, Option<Rectangle<i32, Physical>>);
 /// One element of a decoration before a renderer draws it (`T`: the renderer's texture):
 /// what it draws, where on the output, and under which id.
 #[derive(Clone, Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a shape, the most of a frame's pieces, stays inline; Aero's few are boxed"
-)]
 pub(crate) enum UiPiece<T> {
     /// A shape: a fill, a border, a shadow, an icon's stroke.
     Shape {
@@ -223,9 +224,9 @@ pub(crate) enum UiPiece<T> {
         shape: SdfShape,
         /// Its item's map on the output.
         map: Affine2<OutputPhysical>,
-        /// Where on the output it is drawn, if not all of it (a glass's tint on one of its
-        /// pieces; under an effect it is drawn whole).
-        clip: Option<Box<Rect<f64, OutputPhysical>>>,
+        /// Where on the output it is drawn, if not all of it (a glass's tint, or a fill around
+        /// the client, on one of its pieces; an effect maps it with the shape).
+        clip: Option<Box<aero::Cut>>,
         /// It covers all of its area with an opaque color, where it lies (an opaque fill
         /// with square corners).
         opaque: bool,
@@ -246,12 +247,14 @@ pub(crate) enum UiPiece<T> {
         src: Rectangle<f64, Buffer>,
         /// Its plane, map, tint and color.
         effect: Box<PlaneEffect>,
+        /// The names that count for the text it shows (ADR-045: whom the captures hide it
+        /// from); `None`: it shows no text of a window's decoration.
+        under: Option<TextUnder>,
     },
     /// Aero's: a backdrop's glass (where it lies, or under the map of fx's it was made mapped
     /// for: judgment-log 136; under another effect it is left out).
     Glass(Box<aero::GlassElement>),
-    /// Aero's: a gradient or an image fill (where it lies only; under an effect it is left
-    /// out).
+    /// Aero's: a gradient or an image fill.
     Fill(Box<aero::FillElement<T>>),
     /// Aero's: another piece mixed by a blend other than normal.
     Blended {
@@ -268,12 +271,12 @@ impl<T> UiPiece<T> {
         id: Id,
         shape: SdfShape,
         map: Affine2<OutputPhysical>,
-        clip: Option<Box<Rect<f64, OutputPhysical>>>,
+        clip: Option<Box<aero::Cut>>,
         opaque: bool,
     ) -> Self {
         let place = ShapePlace {
             map: map.homography(),
-            clip: clip.as_deref().copied(),
+            clip: clip.as_deref().map(aero::Cut::rect),
         };
         let lying = ShapeElement::projected(id.clone(), commit_of(&(&shape, &place)), shape, place)
             .map(|element| {
@@ -315,12 +318,32 @@ impl<T> UiPiece<T> {
                 ..
             } if alpha >= 1.0 => {
                 let drawn = match clip {
-                    Some(clip) => area.rect.intersection(clip),
+                    Some(clip) => area.rect.intersection(&clip.rect()),
                     None => Some(area.rect),
                 };
                 let covered = drawn.and_then(|r| r.round_in());
                 covered.map(rect_to_smithay).into_iter().collect()
             }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The names that count for the text it shows, if it shows one, mixed or not.
+    fn under(&self) -> Option<&TextUnder> {
+        match self {
+            Self::Plane { under, .. } => under.as_ref(),
+            Self::Blended { inner, .. } => inner.under(),
+            Self::Shape { .. } | Self::Glass(_) | Self::Fill(_) => None,
+        }
+    }
+
+    /// Where it hides it besides for as long as its window is drawn scaled and moved, however it is
+    /// drawn now ([`GlassElement::hides_drawn_whole`]).
+    ///
+    /// [`GlassElement::hides_drawn_whole`]: aero::GlassElement::hides_drawn_whole
+    pub(crate) fn hides_drawn_whole(&self) -> Vec<Rectangle<i32, Physical>> {
+        match self {
+            Self::Glass(glass) => glass.hides_drawn_whole(),
             _ => Vec::new(),
         }
     }
@@ -333,6 +356,13 @@ impl<T> UiPiece<T> {
             Self::Plane { .. } | Self::Glass(_) | Self::Fill(_) => false,
         }
     }
+}
+
+/// The names that count for the texts of `pieces`.
+pub(crate) fn text_names<T>(pieces: &[UiPiece<T>]) -> AllNames {
+    (pieces.iter().filter_map(UiPiece::under))
+        .flat_map(TextUnder::lists)
+        .collect()
 }
 
 /// How an effect draws a decoration's window (m4-plan E6, E7; as `elements::decoration`'s
@@ -529,14 +559,31 @@ where
                     None => UiElement::Shape(Rc::clone(element)),
                 });
             }
+            let clip = clip.as_deref();
+            let mut pieces = None;
             let (id, map, shape, clip) = match drawn {
-                Drawn::Lying => unreachable!(),
-                Drawn::Under(under) => (
-                    under.effects.id(id),
-                    map.homography().then(under.map),
-                    faded(*shape, under.alpha),
-                    None,
+                Drawn::Lying => (
+                    id.clone(),
+                    map.homography(),
+                    *shape,
+                    clip.map(aero::Cut::rect),
                 ),
+                Drawn::Under(under) => {
+                    let map = map.homography().then(under.map);
+                    let clip = match (clip, shape) {
+                        (Some(cut), SdfShape::Fill { area, .. }) => {
+                            match cut.under(&area.rect, &map)? {
+                                aero::Cuts::Boxes(boxes) => boxes.first().copied(),
+                                aero::Cuts::Pieces(cut) => {
+                                    pieces = Some(cut);
+                                    None
+                                }
+                            }
+                        }
+                        (clip, _) => clip.map(aero::Cut::rect),
+                    };
+                    (under.effects.id(id), map, faded(*shape, under.alpha), clip)
+                }
                 // The shape and its clip moved, its own map taken along (a clip is where the
                 // shape is drawn on the output: it moves as the shape does).
                 Drawn::Moved(by) => (
@@ -546,17 +593,21 @@ where
                         .then(&moved(by))
                         .homography(),
                     moved_shape(*shape, by)?,
-                    match clip.as_deref() {
-                        Some(c) => Some(moved_rect(c, by)?),
+                    match clip {
+                        Some(cut) => Some(moved_rect(&cut.rect(), by)?),
                         None => None,
                     },
                 ),
             };
             let place = ShapePlace { map, clip };
             let commit = commit_of(&(&shape, &place));
-            let element = Rc::new(ShapeElement::projected(id, commit, shape, place)?);
+            let element = ShapeElement::projected(id, commit, shape, place)?;
+            let element = match pieces {
+                Some(pieces) => element.in_pieces(pieces)?,
+                None => element,
+            };
             let _ = opaque;
-            Some(UiElement::Shape(element))
+            Some(UiElement::Shape(Rc::new(element)))
         }
         UiPiece::Plane {
             id,
@@ -564,6 +615,7 @@ where
             texture,
             src,
             effect,
+            under: _,
         } => {
             let (id, effect) = match drawn {
                 Drawn::Lying => (id.clone(), **effect),
@@ -588,13 +640,15 @@ where
                 .map(|e| UiElement::Plane(Box::new(e)))
         }
         // A glass is drawn as it was made alone (judgment-log 136, J-10227): where it lies, or
-        // under the map of fx's it was made mapped for, named in the effect's namespace.
+        // under the map of fx's it was made mapped for, named in the effect's namespace. (One
+        // made for its mask is drawn through it: `aero::BentGlassElement`.)
         UiPiece::Glass(glass) => {
             let glass = match drawn {
-                Drawn::Lying => glass.made_under().is_none().then(|| (**glass).clone()),
-                Drawn::Under(under) => glass
-                    .made_under()
-                    .is_some_and(|map| map.homography() == *under.map)
+                Drawn::Lying => {
+                    (*glass.drawn() == aero::GlassDrawn::Lying).then(|| (**glass).clone())
+                }
+                Drawn::Under(under) => (glass.drawn().mapped())
+                    .is_some_and(|mapped| mapped.map == *under.map)
                     .then(|| glass.named(under.effects.id(glass.id()))),
                 Drawn::Moved(_) => None,
             };
@@ -602,7 +656,9 @@ where
         }
         UiPiece::Fill(fill) => match drawn {
             Drawn::Lying => Some(aero::AeroElement::Fill((**fill).clone()).into()),
-            Drawn::Under(_) => None,
+            Drawn::Under(under) => fill
+                .under(&under)
+                .map(|fill| aero::AeroElement::Fill(fill).into()),
             Drawn::Moved(by) => Some(aero::AeroElement::Fill(fill.moved(by)).into()),
         },
         UiPiece::Blended { blend, inner } => {
@@ -848,6 +904,7 @@ pub(super) fn item_pieces_of<T>(
                     tint,
                     color: TextureColor::BLEND_SPACE,
                 }),
+                under: None,
             });
         }
         // Aero's (aero::draws).
@@ -952,6 +1009,7 @@ fn text_shadow_pieces<T>(
                 tint,
                 color: TextureColor::BLEND_SPACE,
             }),
+            under: mask.under.clone(),
         });
     }
 }
@@ -1016,6 +1074,7 @@ fn text_pieces<T>(
                 tint,
                 color: TextureColor::BLEND_SPACE,
             }),
+            under: raster.under.clone(),
         });
     }
 }

@@ -14,23 +14,29 @@
 //! - A scroll carries its value per axis and, from a wheel, its clicks times 120; a
 //!   finger's (or a continuous device's) scroll of 0 stops that axis (kinetic scrolling).
 //! - The devices get ids as they are added (never reused), which [`Translator`] keeps with
-//!   what each can do until it is removed. Touch and switches are not translated.
+//!   what each can do until it is removed.
 //! - A drawing tablet's tool keeps its place as fractions of the tablet, and every axis it has
 //!   (the app lays the tablet onto the desktop: `input::tablet`). libinput's seat counts are
 //!   not looked at: two tools may hold the same button.
+//! - What the fingers on a touch screen do up to its next frame is one event. Their places are
+//!   fractions of the screen as well.
 
 use koke_geom::{OutputLogical, Point, Rect};
 use smithay::backend::input::{
     AbsolutePositionEvent, ButtonState, Device, DeviceCapability, Event, GestureBeginEvent,
     GestureEndEvent, GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend,
     InputEvent as BackendEvent, KeyState, KeyboardKeyEvent, PointerButtonEvent, PointerMotionEvent,
-    ProximityState, TabletToolButtonEvent, TabletToolCapabilities, TabletToolEvent,
-    TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState,
+    ProximityState, Switch as BackendSwitch, SwitchState, SwitchToggleEvent, TabletToolButtonEvent,
+    TabletToolCapabilities, TabletToolEvent, TabletToolProximityEvent, TabletToolTipEvent,
+    TabletToolTipState, TouchEvent,
 };
 
-use super::configure::{TouchpadDefaults, TouchpadDevice};
-use super::tablet::TabletDevice;
+use super::configure::HasDefaults;
+use super::hardware::HardwareDevice;
+use crate::input::device::DeviceSettings;
+use crate::input::switch::{Switch, SwitchTurned};
 use crate::input::tablet::{TabletInfo, ToolAction, ToolAxes, ToolEvent};
+use crate::input::touch::{FingerAction, FingerChange, TouchFrame};
 use crate::input::{
     AxisFrame, DeviceId, DeviceInfo, GestureEvent, InputEvent, KeySource, OutputId,
 };
@@ -55,7 +61,8 @@ pub(crate) trait SeatButtonCount {
 struct Plugged<D> {
     device: D,
     info: DeviceInfo,
-    defaults: Option<TouchpadDefaults>,
+    /// What it is set to by itself.
+    defaults: DeviceSettings,
 }
 
 /// Translates a backend's input events, and knows its devices by the ids it gave them.
@@ -64,6 +71,8 @@ pub(super) struct Translator<D> {
     devices: Vec<Plugged<D>>,
     /// The buttons down on the tablets' tools, one for each tool that holds it.
     tools_hold: Vec<(DeviceId, u32)>,
+    /// What the fingers did on each touch screen since its last frame.
+    fingers: Vec<(DeviceId, FingerChange)>,
     /// The id the next device gets.
     next: u64,
 }
@@ -73,12 +82,13 @@ impl<D> Default for Translator<D> {
         Self {
             devices: Vec::new(),
             tools_hold: Vec::new(),
+            fingers: Vec::new(),
             next: 0,
         }
     }
 }
 
-impl<D: Device + TouchpadDevice + TabletDevice> Translator<D> {
+impl<D: Device + HasDefaults + HardwareDevice> Translator<D> {
     /// `event` as kokeWM's event, if kokeWM takes it; absolute positions span `absolute`.
     pub(crate) fn translate<B: InputBackend<Device = D>>(
         &mut self,
@@ -222,14 +232,54 @@ impl<D: Device + TouchpadDevice + TabletDevice> Translator<D> {
                 }
                 self.tool_event(&event, ToolAction::Button(event.button(), pressed))?
             }
-            BackendEvent::TouchDown { .. }
-            | BackendEvent::TouchMotion { .. }
-            | BackendEvent::TouchUp { .. }
-            | BackendEvent::TouchCancel { .. }
-            | BackendEvent::TouchFrame { .. }
-            | BackendEvent::SwitchToggle { .. }
-            | BackendEvent::Special(_) => return None,
+            BackendEvent::TouchDown { event } => {
+                let at = [event.x_transformed(1), event.y_transformed(1)];
+                return self.finger(&event, FingerAction::Down(at));
+            }
+            BackendEvent::TouchMotion { event } => {
+                let at = [event.x_transformed(1), event.y_transformed(1)];
+                return self.finger(&event, FingerAction::Motion(at));
+            }
+            BackendEvent::TouchUp { event } => return self.finger(&event, FingerAction::Up),
+            BackendEvent::TouchCancel { event } => {
+                return self.finger(&event, FingerAction::Cancel);
+            }
+            BackendEvent::TouchFrame { event } => {
+                let screen = self.device_id(&event.device())?;
+                let told = self.fingers.extract_if(.., |(of, _)| *of == screen);
+                let changes: Vec<_> = told.map(|(_, change)| change).collect();
+                if changes.is_empty() {
+                    return None;
+                }
+                InputEvent::Touch(TouchFrame {
+                    screen,
+                    changes,
+                    time_us: event.time().micros(),
+                })
+            }
+            BackendEvent::SwitchToggle { event } => InputEvent::Switch(SwitchTurned {
+                device: self.device_id(&event.device())?,
+                switch: match event.switch()? {
+                    BackendSwitch::Lid => Switch::Lid,
+                    BackendSwitch::TabletMode => Switch::TabletMode,
+                    _ => return None,
+                },
+                on: event.state() == SwitchState::On,
+            }),
+            BackendEvent::Special(_) => return None,
         })
+    }
+
+    /// Keeps what a finger did in `event` for its screen's next frame.
+    fn finger<B: InputBackend<Device = D>>(
+        &mut self,
+        event: &impl TouchEvent<B>,
+        action: FingerAction,
+    ) -> Option<InputEvent> {
+        let screen = self.device_id(&event.device())?;
+        let slot = event.slot().into();
+        self.fingers.push((screen, FingerChange { slot, action }));
+        None
     }
 
     /// `event` of a tablet's tool, which did `action`; none of a device that is not plugged in.
@@ -278,25 +328,28 @@ impl<D: Device + TouchpadDevice + TabletDevice> Translator<D> {
         let id = DeviceId(self.next);
         self.next += 1;
         let pointer = device.has_capability(DeviceCapability::Pointer);
+        let tablet = device.has_capability(DeviceCapability::TabletTool);
         let info = DeviceInfo {
-            id,
-            name: device.name(),
+            // Smithay gives the product first.
+            usb_id: device.usb_id().map(|(product, vendor)| (vendor, product)),
+            integration: device.integration(),
+            size_mm: device.size_mm(),
             keyboard: device.has_capability(DeviceCapability::Keyboard),
             pointer,
             touchpad: pointer
                 && (device.has_capability(DeviceCapability::Gesture) || device.supports_tapping()),
-            tablet: device
-                .has_capability(DeviceCapability::TabletTool)
-                .then(|| TabletInfo {
-                    size_mm: device.size_mm(),
-                    // Smithay gives the product first.
-                    usb_id: device.usb_id().map(|(product, vendor)| (vendor, product)),
-                    display: device.is_display(),
-                    syspath: device.syspath(),
-                }),
+            touch: device.has_capability(DeviceCapability::Touch),
+            pad: device.has_capability(DeviceCapability::TabletPad),
+            lid: device.has_switch(Switch::Lid),
+            tablet_mode: device.has_switch(Switch::TabletMode),
+            tablet: tablet.then(|| TabletInfo {
+                display: device.is_display(),
+                syspath: device.syspath(),
+            }),
+            ..DeviceInfo::new(id, &device.name())
         };
         self.devices.push(Plugged {
-            defaults: info.touchpad.then(|| device.touchpad_defaults()),
+            defaults: device.defaults(&info),
             device,
             info: info.clone(),
         });
@@ -311,31 +364,21 @@ impl<D: Device + TouchpadDevice + TabletDevice> Translator<D> {
             .position(|plugged| plugged.device == *device)?;
         let id = self.devices.remove(at).info.id;
         self.tools_hold.retain(|(tablet, _)| *tablet != id);
+        self.fingers.retain(|(screen, _)| *screen != id);
         Some(id)
     }
 
     /// Device `id`, while it is plugged in.
-    pub(super) fn device_mut(
-        &mut self,
-        id: DeviceId,
-    ) -> Option<(&mut D, Option<&TouchpadDefaults>)> {
+    pub(super) fn device_mut(&mut self, id: DeviceId) -> Option<(&mut D, &DeviceSettings)> {
         self.devices
             .iter_mut()
             .find(|plugged| plugged.info.id == id)
-            .map(|plugged| (&mut plugged.device, plugged.defaults.as_ref()))
+            .map(|plugged| (&mut plugged.device, &plugged.defaults))
     }
 
     /// The devices plugged in, with what each can do, in the order they were added.
-    pub(super) fn devices_mut(
-        &mut self,
-    ) -> impl Iterator<Item = (&DeviceInfo, &mut D, Option<&TouchpadDefaults>)> {
-        self.devices.iter_mut().map(|plugged| {
-            (
-                &plugged.info,
-                &mut plugged.device,
-                plugged.defaults.as_ref(),
-            )
-        })
+    pub(super) fn devices_mut(&mut self) -> impl Iterator<Item = (&DeviceInfo, &mut D)> {
+        (self.devices.iter_mut()).map(|plugged| (&plugged.info, &mut plugged.device))
     }
 }
 
@@ -351,16 +394,22 @@ mod tests {
         GesturePinchUpdateEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent,
         GestureSwipeUpdateEvent, InputBackend, InputEvent as BackendEvent, InputTime, KeyState,
         KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent,
-        PointerMotionAbsoluteEvent, PointerMotionEvent, ProximityState, TabletToolAxisEvent,
-        TabletToolButtonEvent, TabletToolCapabilities, TabletToolDescriptor, TabletToolEvent,
-        TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState, TabletToolType,
-        UnusedEvent,
+        PointerMotionAbsoluteEvent, PointerMotionEvent, ProximityState, Switch as BackendSwitch,
+        SwitchState, SwitchToggleEvent, TabletToolAxisEvent, TabletToolButtonEvent,
+        TabletToolCapabilities, TabletToolDescriptor, TabletToolEvent, TabletToolProximityEvent,
+        TabletToolTipEvent, TabletToolTipState, TabletToolType, TouchCancelEvent, TouchDownEvent,
+        TouchEvent, TouchFrameEvent, TouchMotionEvent, TouchSlot, TouchUpEvent,
     };
 
     use super::{AbsoluteSpace, SeatButtonCount, Translator};
+    use crate::backend::tty::input::configure::touchpad_defaults;
+    use crate::input::device::{Calibration, DeviceSettings};
+    use crate::input::switch::{Switch, SwitchTurned};
     use crate::input::tablet::{TabletInfo, ToolAction, ToolAxes, ToolEvent};
+    use crate::input::touch::{FingerAction, FingerChange, TouchFrame};
     use crate::input::{
-        AxisFrame, AxisSource, DeviceId, DeviceInfo, GestureEvent, InputEvent, KeySource, OutputId,
+        AxisFrame, AxisSource, DeviceId, DeviceInfo, GestureEvent, InputEvent, Integration,
+        KeySource, OutputId,
     };
 
     /// A device of the fake backend: its name and what it can do.
@@ -378,25 +427,41 @@ mod tests {
         Gesture,
         Tap,
         TabletTool,
+        Lid,
+        Touch,
     }
 
-    impl super::TouchpadDevice for FakeDevice {
+    impl super::HasDefaults for FakeDevice {
         fn supports_tapping(&self) -> bool {
             self.capabilities.contains(&FakeCapability::Tap)
         }
 
-        fn touchpad_defaults(&self) -> super::TouchpadDefaults {
-            crate::backend::tty::input::configure::TEST_DEFAULTS
+        fn defaults(&self, info: &DeviceInfo) -> DeviceSettings {
+            if info.touchpad {
+                return touchpad_defaults();
+            }
+            DeviceSettings {
+                calibration: info.tablet.as_ref().map(|_| Calibration::NONE),
+                ..DeviceSettings::default()
+            }
         }
     }
 
-    impl super::TabletDevice for FakeDevice {
+    impl super::HardwareDevice for FakeDevice {
         fn size_mm(&self) -> Option<[f64; 2]> {
             Some([224.0, 148.0])
         }
 
+        fn integration(&self) -> Integration {
+            Integration::External
+        }
+
         fn is_display(&self) -> bool {
             false
+        }
+
+        fn has_switch(&self, switch: Switch) -> bool {
+            switch == Switch::Lid && self.capabilities.contains(&FakeCapability::Lid)
         }
     }
 
@@ -417,6 +482,7 @@ mod tests {
                         | (FakeCapability::Pointer, DeviceCapability::Pointer)
                         | (FakeCapability::Gesture, DeviceCapability::Gesture)
                         | (FakeCapability::TabletTool, DeviceCapability::TabletTool)
+                        | (FakeCapability::Touch, DeviceCapability::Touch)
                 )
             })
         }
@@ -456,6 +522,20 @@ mod tests {
         FakeDevice {
             name: "a tablet",
             capabilities: vec![FakeCapability::TabletTool],
+        }
+    }
+
+    fn lid() -> FakeDevice {
+        FakeDevice {
+            name: "a lid",
+            capabilities: vec![FakeCapability::Lid],
+        }
+    }
+
+    fn touch_screen(name: &'static str) -> FakeDevice {
+        FakeDevice {
+            name,
+            capabilities: vec![FakeCapability::Touch],
         }
     }
 
@@ -668,6 +748,54 @@ mod tests {
         }
     }
 
+    /// A touch screen's event of any kind, of the finger in `slot`.
+    #[derive(Debug)]
+    struct FakeTouch {
+        screen: &'static str,
+        slot: u32,
+        fraction: (f64, f64),
+    }
+
+    impl Event<Fake> for FakeTouch {
+        fn time(&self) -> InputTime {
+            InputTime::from_micros(TIME_US)
+        }
+
+        fn device(&self) -> FakeDevice {
+            touch_screen(self.screen)
+        }
+    }
+
+    impl AbsolutePositionEvent<Fake> for FakeTouch {
+        fn x(&self) -> f64 {
+            self.fraction.0
+        }
+
+        fn y(&self) -> f64 {
+            self.fraction.1
+        }
+
+        fn x_transformed(&self, width: i32) -> f64 {
+            self.fraction.0 * f64::from(width)
+        }
+
+        fn y_transformed(&self, height: i32) -> f64 {
+            self.fraction.1 * f64::from(height)
+        }
+    }
+
+    impl TouchEvent<Fake> for FakeTouch {
+        fn slot(&self) -> TouchSlot {
+            Some(self.slot).into()
+        }
+    }
+
+    impl TouchDownEvent<Fake> for FakeTouch {}
+    impl TouchMotionEvent<Fake> for FakeTouch {}
+    impl TouchUpEvent<Fake> for FakeTouch {}
+    impl TouchCancelEvent<Fake> for FakeTouch {}
+    impl TouchFrameEvent<Fake> for FakeTouch {}
+
     fn pen(capabilities: TabletToolCapabilities) -> TabletToolDescriptor {
         TabletToolDescriptor {
             tool_type: TabletToolType::Pen,
@@ -829,6 +957,33 @@ mod tests {
     impl GesturePinchEndEvent<Fake> for FakeEnd {}
     impl GestureHoldEndEvent<Fake> for FakeEnd {}
 
+    /// A switch of [`lid`]'s, turned.
+    #[derive(Debug)]
+    struct FakeToggle {
+        switch: Option<BackendSwitch>,
+        state: SwitchState,
+    }
+
+    impl Event<Fake> for FakeToggle {
+        fn time(&self) -> InputTime {
+            InputTime::from_micros(TIME_US)
+        }
+
+        fn device(&self) -> FakeDevice {
+            lid()
+        }
+    }
+
+    impl SwitchToggleEvent<Fake> for FakeToggle {
+        fn switch(&self) -> Option<BackendSwitch> {
+            self.switch
+        }
+
+        fn state(&self) -> SwitchState {
+            self.state
+        }
+    }
+
     impl InputBackend for Fake {
         type Device = FakeDevice;
         type KeyboardKeyEvent = FakeKey;
@@ -844,16 +999,16 @@ mod tests {
         type GesturePinchEndEvent = FakeEnd;
         type GestureHoldBeginEvent = FakeBegin;
         type GestureHoldEndEvent = FakeEnd;
-        type TouchDownEvent = UnusedEvent;
-        type TouchUpEvent = UnusedEvent;
-        type TouchMotionEvent = UnusedEvent;
-        type TouchCancelEvent = UnusedEvent;
-        type TouchFrameEvent = UnusedEvent;
+        type TouchDownEvent = FakeTouch;
+        type TouchUpEvent = FakeTouch;
+        type TouchMotionEvent = FakeTouch;
+        type TouchCancelEvent = FakeTouch;
+        type TouchFrameEvent = FakeTouch;
         type TabletToolAxisEvent = FakeTool;
         type TabletToolProximityEvent = FakeTool;
         type TabletToolTipEvent = FakeTool;
         type TabletToolButtonEvent = FakeTool;
-        type SwitchToggleEvent = UnusedEvent;
+        type SwitchToggleEvent = FakeToggle;
         type SpecialEvent = ();
     }
 
@@ -1256,8 +1411,49 @@ mod tests {
             let mut translator = Translator::default();
             let info = translator.added(device);
             assert_eq!(info.touchpad, expected);
-            let (_, _, defaults) = translator.devices_mut().next().unwrap();
-            assert_eq!(defaults.is_some(), expected);
+            let (_, defaults) = translator.device_mut(info.id).unwrap();
+            assert_eq!(defaults.tap.is_some(), expected);
+        }
+    }
+
+    #[test]
+    fn a_switch_turned_names_its_device() {
+        let toggled = |switch, state| BackendEvent::<Fake>::SwitchToggle {
+            event: FakeToggle { switch, state },
+        };
+        let mut translator = Translator::default();
+        translator.added(keyboard());
+        let info = translator.added(lid());
+        assert_eq!(info.switches().collect::<Vec<_>>(), [Switch::Lid]);
+        for (switch, state, turned) in [
+            (BackendSwitch::Lid, SwitchState::On, (Switch::Lid, true)),
+            (BackendSwitch::Lid, SwitchState::Off, (Switch::Lid, false)),
+            (
+                BackendSwitch::TabletMode,
+                SwitchState::On,
+                (Switch::TabletMode, true),
+            ),
+        ] {
+            assert_eq!(
+                translator.translate(toggled(Some(switch), state), None),
+                Some(InputEvent::Switch(SwitchTurned {
+                    device: info.id,
+                    switch: turned.0,
+                    on: turned.1,
+                }))
+            );
+        }
+        let unknown = toggled(None, SwitchState::On);
+        assert_eq!(translator.translate(unknown, None), None);
+    }
+
+    /// What every device of the fake backend says.
+    fn device(id: u64, name: &str) -> DeviceInfo {
+        DeviceInfo {
+            usb_id: Some((0x056a, 0x0374)),
+            integration: Integration::External,
+            size_mm: Some([224.0, 148.0]),
+            ..DeviceInfo::new(DeviceId(id), name)
         }
     }
 
@@ -1271,34 +1467,23 @@ mod tests {
         assert_eq!(
             added(&mut translator, keyboard()),
             Some(InputEvent::DeviceAdded(DeviceInfo {
-                id: DeviceId(0),
-                name: "a keyboard".into(),
                 keyboard: true,
-                pointer: false,
-                touchpad: false,
-                tablet: None,
+                ..device(0, "a keyboard")
             }))
         );
         assert_eq!(
             added(&mut translator, mouse()),
             Some(InputEvent::DeviceAdded(DeviceInfo {
-                id: DeviceId(1),
-                name: "a mouse".into(),
-                keyboard: false,
                 pointer: true,
-                touchpad: false,
-                tablet: None,
+                ..device(1, "a mouse")
             }))
         );
         assert_eq!(
             added(&mut translator, touchpad()),
             Some(InputEvent::DeviceAdded(DeviceInfo {
-                id: DeviceId(2),
-                name: "a touchpad".into(),
-                keyboard: false,
                 pointer: true,
                 touchpad: true,
-                tablet: None,
+                ..device(2, "a touchpad")
             }))
         );
         assert_eq!(
@@ -1316,21 +1501,14 @@ mod tests {
             None,
             "removed already"
         );
-        let ids: Vec<DeviceId> = translator
-            .devices_mut()
-            .map(|(info, _, _)| info.id)
-            .collect();
+        let ids: Vec<DeviceId> = translator.devices_mut().map(|(info, _)| info.id).collect();
         assert_eq!(ids, [DeviceId(0), DeviceId(2)]);
 
         assert_eq!(
             added(&mut translator, mouse()),
             Some(InputEvent::DeviceAdded(DeviceInfo {
-                id: DeviceId(3),
-                name: "a mouse".into(),
-                keyboard: false,
                 pointer: true,
-                touchpad: false,
-                tablet: None,
+                ..device(3, "a mouse")
             })),
             "plugged in again: a new id"
         );
@@ -1345,13 +1523,14 @@ mod tests {
             panic!("no tablet");
         };
         assert_eq!(
-            info.tablet,
-            Some(TabletInfo {
-                size_mm: Some([224.0, 148.0]),
-                usb_id: Some((0x056a, 0x0374)),
-                syspath: None,
-                display: false,
-            }),
+            info,
+            DeviceInfo {
+                tablet: Some(TabletInfo {
+                    syspath: None,
+                    display: false,
+                }),
+                ..device(0, "a tablet")
+            },
             "the vendor first"
         );
         let all = TabletToolCapabilities::all();
@@ -1441,5 +1620,89 @@ mod tests {
     #[test]
     fn what_kokewm_does_not_take_is_dropped() {
         assert_eq!(translated(BackendEvent::Special(())), None);
+    }
+
+    /// The events of one screen's frame are one event; two screens do not mix.
+    #[test]
+    fn what_the_fingers_do_up_to_a_frame_is_one_event() {
+        let mut translator = Translator::default();
+        for name in ["a panel", "a pen display"] {
+            let added = BackendEvent::<Fake>::DeviceAdded {
+                device: touch_screen(name),
+            };
+            let added = translator.translate(added, None);
+            assert!(matches!(added, Some(InputEvent::DeviceAdded(info)) if info.touch));
+        }
+        let touch = |screen, slot, x, y| FakeTouch {
+            screen,
+            slot,
+            fraction: (x, y),
+        };
+        let mut says = |event| translator.translate::<Fake>(event, None);
+        let change = |slot, action| FingerChange { slot, action };
+
+        let down = |event| BackendEvent::TouchDown { event };
+        let motion = |event| BackendEvent::TouchMotion { event };
+        let frame = |screen| BackendEvent::TouchFrame {
+            event: touch(screen, 0, 0.0, 0.0),
+        };
+        assert_eq!(says(down(touch("a panel", 0, 0.25, 0.5))), None);
+        assert_eq!(says(down(touch("a pen display", 0, 1.0, 0.0))), None);
+        assert_eq!(says(down(touch("a panel", 1, 0.75, 0.5))), None);
+        assert_eq!(
+            says(frame("a panel")),
+            Some(InputEvent::Touch(TouchFrame {
+                screen: DeviceId(0),
+                changes: vec![
+                    change(0, FingerAction::Down([0.25, 0.5])),
+                    change(1, FingerAction::Down([0.75, 0.5])),
+                ],
+                time_us: TIME_US,
+            }))
+        );
+        assert_eq!(says(motion(touch("a panel", 1, 0.5, 0.25))), None);
+        let event = touch("a panel", 0, 0.0, 0.0);
+        assert_eq!(says(BackendEvent::TouchUp { event }), None);
+        let event = touch("a panel", 1, 0.0, 0.0);
+        assert_eq!(says(BackendEvent::TouchCancel { event }), None);
+        assert_eq!(
+            says(frame("a panel")),
+            Some(InputEvent::Touch(TouchFrame {
+                screen: DeviceId(0),
+                changes: vec![
+                    change(1, FingerAction::Motion([0.5, 0.25])),
+                    change(0, FingerAction::Up),
+                    change(1, FingerAction::Cancel),
+                ],
+                time_us: TIME_US,
+            }))
+        );
+        assert_eq!(says(frame("a panel")), None, "nothing happened in it");
+        assert!(matches!(
+            says(frame("a pen display")),
+            Some(InputEvent::Touch(TouchFrame { screen: DeviceId(1), changes, .. }))
+                if changes.len() == 1
+        ));
+    }
+
+    #[test]
+    fn a_screen_that_goes_takes_its_open_frame_along() {
+        let mut translator = Translator::default();
+        let device = || touch_screen("a panel");
+        let added = || BackendEvent::<Fake>::DeviceAdded { device: device() };
+        translator.translate(added(), None);
+        let event = || FakeTouch {
+            screen: "a panel",
+            slot: 0,
+            fraction: (0.5, 0.5),
+        };
+        let down = BackendEvent::<Fake>::TouchDown { event: event() };
+        assert_eq!(translator.translate(down, None), None);
+        let gone = BackendEvent::<Fake>::DeviceRemoved { device: device() };
+        let gone = translator.translate(gone, None);
+        assert_eq!(gone, Some(InputEvent::DeviceRemoved(DeviceId(0))));
+        translator.translate(added(), None);
+        let frame = BackendEvent::<Fake>::TouchFrame { event: event() };
+        assert_eq!(translator.translate(frame, None), None);
     }
 }

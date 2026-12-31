@@ -101,7 +101,10 @@ impl Play<'_> {
                 let Reply::Manage(placed) = self.ask(kind, at) else {
                     panic!("{at}: a manage request is answered with a placement");
                 };
-                if let Err(e) = check::manage(placed.clone(), self.world(at)) {
+                let world = self.world(at);
+                let parent = world.windows.iter().find(|w| Some(w.id) == hints.parent);
+                let beside = parent.and_then(|parent| parent.output);
+                if let Err(e) = check::manage(placed.clone(), beside, world) {
                     panic!("{at}: kokeWM refuses the placement {placed:?}: {e}");
                 }
                 if let Some(expect) = expect {

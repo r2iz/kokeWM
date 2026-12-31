@@ -16,6 +16,7 @@ use smithay::backend::allocator::Fourcc;
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::format::FormatSet;
 use smithay::backend::renderer::element::RenderElement;
+use smithay::backend::renderer::element::memory::MemoryBuffer;
 use smithay::backend::renderer::sync::SyncPoint;
 use smithay::backend::renderer::utils::Buffer as ClientBuffer;
 use smithay::backend::renderer::{
@@ -37,7 +38,9 @@ use crate::elements::effect::{
     BackdropEffect, EffectOps, EffectRenderer, FillPaint, GlassBlur, MeshEffect, PlaneEffect,
     PlaneTexture, RoundedArea, SdfShape, ShapePlace, UserSecond, UserShade, UserSurface,
 };
+use crate::elements::fold::Piece;
 use crate::elements::scanout::ScanoutOps;
+use crate::elements::sky::SkyLook;
 use crate::vk_smithay::error::VkSmithayError;
 use crate::vk_smithay::formats::mem_formats;
 use crate::vk_smithay::frame::aero;
@@ -195,6 +198,7 @@ impl Renderer for LayerRenderer<'_> {
             target: framebuffer,
             ops: Vec::new(),
             blend: None,
+            pieces: None,
             vk: self.vk,
         })
     }
@@ -286,6 +290,8 @@ pub(crate) struct LayerFrame<'frame> {
     ops: Vec<koke_render::ops::DrawOp<koke_render::Texture>>,
     /// How the draws mix with the layer, between `EffectOps::begin_blend` and `end_blend`.
     blend: Option<koke_render::ops::BlendMode>,
+    /// What the draws are cut in, between `EffectOps::begin_pieces` and `end_pieces`.
+    pieces: Option<Vec<koke_render::ops::Piece>>,
 }
 
 impl LayerFrame<'_> {
@@ -295,14 +301,14 @@ impl LayerFrame<'_> {
         self.record(ops);
     }
 
-    /// Records `ops`, mixed by the blend set, if any.
+    /// Records `ops`, in the pieces set and mixed by the blend set, if any.
     fn record(
         &mut self,
         ops: impl IntoIterator<Item = koke_render::ops::DrawOp<koke_render::Texture>>,
     ) {
-        let blend = self.blend;
-        self.ops
-            .extend(ops.into_iter().map(|op| aero::blended(blend, op)));
+        let (blend, pieces) = (self.blend, self.pieces.as_deref());
+        let drawn = |op| aero::blended(blend, aero::in_pieces(pieces, op));
+        self.ops.extend(ops.into_iter().map(drawn));
     }
 
     /// The source of a plane's `texture`, resolved through the renderer's table.
@@ -637,6 +643,19 @@ impl EffectOps for &mut LayerFrame<'_> {
         Ok(())
     }
 
+    /// A layer has nothing under it to blur.
+    fn draw_shaded_glass(
+        &mut self,
+        _backdrop: &NoBackdrop,
+        _mask: PlaneTexture<'_, VkTexture>,
+        _surface: &UserSurface,
+        _shade: &UserShade,
+        _dst: Rectangle<i32, Physical>,
+        _damage: &[Rectangle<i32, Physical>],
+    ) -> Result<(), VkSmithayError> {
+        Ok(())
+    }
+
     fn draw_fill(
         &mut self,
         paint: FillPaint<'_, VkTexture>,
@@ -653,6 +672,17 @@ impl EffectOps for &mut LayerFrame<'_> {
         if let Some(op) = aero::fill(&self.space, paint, area, place, dst, damage, filters) {
             self.record([op]);
         }
+        Ok(())
+    }
+
+    /// A layer is a window's: no sky lies behind it.
+    fn draw_sky(
+        &mut self,
+        _texture: &VkTexture,
+        _look: &SkyLook,
+        _dst: Rectangle<i32, Physical>,
+        _damage: &[Rectangle<i32, Physical>],
+    ) -> Result<(), VkSmithayError> {
         Ok(())
     }
 
@@ -673,6 +703,14 @@ impl EffectOps for &mut LayerFrame<'_> {
 
     fn end_blend(&mut self) {
         self.blend = None;
+    }
+
+    fn begin_pieces(&mut self, pieces: &[Piece]) {
+        self.pieces = Some(self.space.pieces(pieces).unwrap_or_default());
+    }
+
+    fn end_pieces(&mut self) {
+        self.pieces = None;
     }
 }
 
@@ -711,6 +749,14 @@ impl CursorOps for &mut LayerFrame<'_> {
     }
 
     fn end_cursor(&mut self) -> Result<(), VkSmithayError> {
+        Ok(())
+    }
+
+    fn draw_pixels(
+        &mut self,
+        _pixels: &MemoryBuffer,
+        _at: Point<i32, Physical>,
+    ) -> Result<(), VkSmithayError> {
         Ok(())
     }
 }

@@ -22,7 +22,6 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Rectangle, Scale, Transform};
 
 use super::{buffer, linear_dmabuf, renderer, scene_of, toplevel_surface};
-use crate::app::census_keys::FENCE_WAITS;
 use crate::app::in_flight::ClientBuffersInFlight;
 use crate::elements::color::SceneColor;
 use crate::output::{OutputViewSource, PresentRenderer as _};
@@ -673,9 +672,7 @@ fn undrawn_dmabuf_released_while_running(hold: bool) -> bool {
     fixture.roundtrip(&mut client).expect("configured");
     let applied = |fixture: &mut Fixture, client: &mut TestClient| {
         fixture.roundtrip(client).expect("a roundtrip");
-        fixture
-            .pump_until(&mut [client], |f, _| f.census().count(FENCE_WAITS) == 0)
-            .expect("the commit applies");
+        fixture.await_fences(client).expect("the commit applies");
     };
     let (red, red_bo) = client_dmabuf(&env, &mut client, WINDOW, [255, 0, 0]);
     client

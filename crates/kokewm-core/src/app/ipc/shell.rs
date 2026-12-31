@@ -49,13 +49,13 @@ pub(crate) fn toplevel_list(state: &mut State) -> reply::ToplevelList {
 }
 
 /// A mapped toplevel a request names.
-struct Selected {
-    toplevel: ExportId,
+pub(super) struct Selected {
+    pub(super) toplevel: ExportId,
     states: ToplevelState,
 }
 
 /// The mapped toplevel `selector` names now; else the `not_found` that says so.
-fn selected(state: &mut State, selector: &WindowSelector) -> Result<Selected, Response> {
+pub(super) fn selected(state: &mut State, selector: &WindowSelector) -> Result<Selected, Response> {
     state.refresh_published();
     let list = state.toplevel_list();
     let toplevel = list.list().iter().find(|toplevel| match selector {
@@ -72,7 +72,7 @@ fn selected(state: &mut State, selector: &WindowSelector) -> Result<Selected, Re
 }
 
 /// The answer for a `selector` that names no mapped toplevel.
-fn not_found(selector: &WindowSelector) -> Response {
+pub(super) fn not_found(selector: &WindowSelector) -> Response {
     let why = match selector {
         WindowSelector::Focused => "no window has the focus".to_owned(),
         WindowSelector::Id(id) => format!("no mapped window has the identifier {id:?}"),

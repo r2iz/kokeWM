@@ -13,11 +13,13 @@ use garde::Validate;
 use serde::Deserialize;
 
 use super::{Problem, validate_section};
-use crate::input::binding::{Action, BindingFlags, BindingSpec, EmergencyAction, ModKey, Tier};
+use crate::input::binding::{
+    Action, BindingFlags, BindingSpec, Crossing, EmergencyAction, ModKey, Shared, Tier,
+};
 use crate::input::table::{BindingRefused, BindingTable};
 
 /// The highest VT a binding may switch to (the kernel's MAX_NR_CONSOLES).
-const MAX_VT: u32 = 63;
+pub(super) const MAX_VT: u32 = 63;
 
 /// The keys a host compositor that cannot be asked to pass its shortcuts keeps for itself
 /// (m2-plan 3.6).
@@ -86,12 +88,16 @@ pub(crate) enum BindingAction {
     ClearAnnotations,
     /// Wayfire's fisheye toggle: the lens goes on the output under the pointer, or off.
     ToggleFisheye,
+    /// The switchable shares show this from now on (ADR-051).
+    Share(Shared),
+    /// Over to the first virtual output, or back to the monitors (ADR-051).
+    Cross(Crossing),
 }
 
 impl BindingAction {
     /// The action of the binding table. A VT switch is the one of the emergency
     /// combinations (Ctrl+Alt+F1–F12), on keys of the configuration's choice.
-    fn action(&self) -> Action {
+    pub(super) fn action(&self) -> Action {
         match self {
             Self::Spawn(argv) => Action::Spawn(argv.clone()),
             Self::Exit => Action::Exit,
@@ -107,6 +113,8 @@ impl BindingAction {
             Self::Straighten { all } => Action::Straighten { all: *all },
             Self::ClearAnnotations => Action::ClearAnnotations,
             Self::ToggleFisheye => Action::ToggleFisheye,
+            Self::Share(shared) => Action::Share(*shared),
+            Self::Cross(crossing) => Action::Cross(*crossing),
         }
     }
 }
@@ -322,7 +330,7 @@ enum BindingValue {
     Table {
         /// Program and arguments to start, without a shell.
         #[garde(inner(custom(valid_command)))]
-        #[cfg_attr(test, schemars(length(min = 1)))]
+        #[cfg_attr(test, schemars(transform = command_schema))]
         spawn: Option<Vec<String>>,
         /// Virtual terminal to switch to.
         #[garde(range(min = 1, max = MAX_VT))]
@@ -360,6 +368,11 @@ enum NamedAction {
     WrotResetOne,
     AnnotateClear,
     FisheyeToggle,
+    ShareFocusedWindow,
+    ShareFocusedOutput,
+    ShareNothing,
+    SendToVirtualOutput,
+    PointerToVirtualOutput,
 }
 
 impl From<NamedAction> for BindingAction {
@@ -376,11 +389,16 @@ impl From<NamedAction> for BindingAction {
             NamedAction::WrotResetOne => Self::Straighten { all: false },
             NamedAction::AnnotateClear => Self::ClearAnnotations,
             NamedAction::FisheyeToggle => Self::ToggleFisheye,
+            NamedAction::ShareFocusedWindow => Self::Share(Shared::FocusedWindow),
+            NamedAction::ShareFocusedOutput => Self::Share(Shared::FocusedOutput),
+            NamedAction::ShareNothing => Self::Share(Shared::Nothing),
+            NamedAction::SendToVirtualOutput => Self::Cross(Crossing::Window),
+            NamedAction::PointerToVirtualOutput => Self::Cross(Crossing::Pointer),
         }
     }
 }
 
-fn valid_command(argv: &[String], _: &()) -> garde::Result {
+pub(super) fn valid_command(argv: &[String], _: &()) -> garde::Result {
     match argv.first() {
         None => Err(garde::Error::new("the command is empty")),
         Some(program) if program.is_empty() => {
@@ -391,6 +409,17 @@ fn valid_command(argv: &[String], _: &()) -> garde::Result {
         )),
         Some(_) => Ok(()),
     }
+}
+
+/// What [`valid_command`] takes, for the editors.
+#[cfg(test)]
+pub(super) fn command_schema(schema: &mut schemars::Schema) {
+    let argument = serde_json::json!({ "type": "string", "pattern": r"^[^\u0000]*$" });
+    let mut program = argument.clone();
+    program["minLength"] = 1.into();
+    schema.insert("minItems".into(), 1.into());
+    schema.insert("prefixItems".into(), vec![program].into());
+    schema.insert("items".into(), argument);
 }
 
 const ONE_ACTION: &str = "a binding takes exactly one of spawn, vt and action";

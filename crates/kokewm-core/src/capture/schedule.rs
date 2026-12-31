@@ -79,6 +79,8 @@ struct Sink<K> {
     last: Option<MonoTime>,
     /// Its source changed since its last frame (a paced sink's).
     changed: bool,
+    /// Its next frame is due at its deadline whatever its source shows.
+    repeats: bool,
     /// It missed a frame: when it tries again, unless a target is freed first.
     retry: Option<MonoTime>,
     missed: u64,
@@ -108,11 +110,32 @@ impl<K: Copy + Eq> CaptureScheduler<K> {
             deadline: now,
             last: None,
             changed: false,
+            repeats: false,
             retry: None,
             missed: 0,
             late: 0,
         });
         id
+    }
+
+    /// The sink `id` is one of the source `key` from `now` on: it takes its first frame of it
+    /// at once, whatever changed there before.
+    pub(crate) fn retarget(&mut self, id: SinkId, key: K, now: MonoTime) {
+        if let Some(sink) = self.sink_mut(id) {
+            sink.key = key;
+        }
+        self.restart(id, now);
+    }
+
+    /// What the sink `id` took until `now` may not have reached who it is for: it takes a frame
+    /// at once, as its first.
+    pub(crate) fn restart(&mut self, id: SinkId, now: MonoTime) {
+        if let Some(sink) = self.sink_mut(id) {
+            sink.deadline = now;
+            sink.last = None;
+            sink.changed = false;
+            sink.retry = None;
+        }
     }
 
     /// Paces the sink `id` by `pacing` from now on: a paced sink's next deadline is an
@@ -123,6 +146,14 @@ impl<K: Copy + Eq> CaptureScheduler<K> {
             if let (Pacing::Interval(interval), Some(last)) = (pacing, sink.last) {
                 sink.deadline = add(last, interval);
             }
+        }
+    }
+
+    /// The paced sink `id` takes one more frame at its next deadline, though its source shows
+    /// nothing new.
+    pub(crate) fn repeat(&mut self, id: SinkId) {
+        if let Some(sink) = self.sink_mut(id) {
+            sink.repeats = true;
         }
     }
 
@@ -194,6 +225,7 @@ impl<K: Copy + Eq> CaptureScheduler<K> {
         };
         sink.last = Some(now);
         sink.changed = false;
+        sink.repeats = false;
         sink.retry = None;
         match sink.pacing {
             Pacing::Asked => sink.asked = false,
@@ -227,9 +259,13 @@ impl<K: Copy + Eq> CaptureScheduler<K> {
 
     /// The earliest time a paced sink becomes due: its first frame, its deadline once its
     /// source changed, or an idle resend (asked sinks are due as soon as they ask; a sink
-    /// that waits for a target has none). `None` without such a sink.
-    pub(crate) fn next_deadline(&self) -> Option<MonoTime> {
-        self.sinks.iter().filter_map(Sink::next_deadline).min()
+    /// that waits for a target has none). The sinks that are `held` (nothing of their source
+    /// can be drawn for them now) do not count. `None` without such a sink.
+    pub(crate) fn next_deadline(&self, held: impl Fn(SinkId, K) -> bool) -> Option<MonoTime> {
+        (self.sinks.iter())
+            .filter(|sink| !held(sink.id, sink.key))
+            .filter_map(Sink::next_deadline)
+            .min()
     }
 
     /// How many frames the sink `id` missed and how many came late: `(missed, late)`.
@@ -270,13 +306,13 @@ impl<K> Sink<K> {
                 .then_some(if first { Due::Always } else { Due::Changed }),
             Pacing::Interval(interval) => {
                 let idle = self.last.is_some_and(|last| add(last, IDLE_RESEND) <= now);
-                if first || idle {
+                // A frame a quarter interval early is on time (the source's frames come at its
+                // refresh, give or take its jitter).
+                let on_time = self.deadline <= add(now, interval / 4);
+                if first || idle || (self.repeats && on_time) {
                     Some(Due::Always)
                 } else {
-                    // A frame a quarter interval early is on time (the source's frames come
-                    // at its refresh, give or take its jitter).
-                    let on_time = add(now, interval / 4);
-                    (self.changed && self.deadline <= on_time).then_some(Due::Changed)
+                    (self.changed && on_time).then_some(Due::Changed)
                 }
             }
         }
@@ -290,7 +326,9 @@ impl<K> Sink<K> {
             Pacing::Asked => None,
             Pacing::Interval(_) => match self.last {
                 None => Some(self.deadline),
-                Some(last) if self.changed => Some(self.deadline.min(add(last, IDLE_RESEND))),
+                Some(last) if self.changed || self.repeats => {
+                    Some(self.deadline.min(add(last, IDLE_RESEND)))
+                }
                 Some(last) => Some(add(last, IDLE_RESEND)),
             },
         }
@@ -332,7 +370,36 @@ mod tests {
         assert_eq!(s.due(KEY, clock.now()), [], "it waits, however long");
         s.ask(id);
         assert_eq!(s.due(KEY, clock.now()), [(id, Due::Changed)]);
-        assert_eq!(s.next_deadline(), None, "an asked sink has no deadline");
+        assert_eq!(
+            s.next_deadline(|_, _| false),
+            None,
+            "an asked sink has no deadline"
+        );
+    }
+
+    #[test]
+    fn a_held_source_wakes_nothing_until_it_is_let_go() {
+        let clock = clock();
+        let mut s = CaptureScheduler::new();
+        let start = clock.now();
+        let held = s.add(KEY, Pacing::Interval(FRAME), start);
+        let other = s.add(OTHER, Pacing::Interval(FRAME), start);
+        s.taken(other, start);
+        assert_eq!(
+            s.next_deadline(|_, _| false),
+            Some(start),
+            "the first frame"
+        );
+        assert_eq!(
+            s.next_deadline(|_, key| key == KEY),
+            Some(add(start, IDLE_RESEND)),
+            "the other source's"
+        );
+        assert_eq!(s.next_deadline(|_, _| true), None);
+        clock.advance(Duration::from_secs(1));
+        assert_eq!(s.next_deadline(|_, _| false), Some(start), "due still");
+        assert_eq!(s.due(KEY, clock.now()), [(held, Due::Always)]);
+        assert_eq!(s.counts(held), Some((0, 0)), "nothing was missed");
     }
 
     /// G1c-rt-a-1: the due sinks by id are those `due` tells of each key, found in one look
@@ -374,12 +441,12 @@ mod tests {
         let start = clock.now();
         s.taken(id, start);
         assert_eq!(
-            s.next_deadline(),
+            s.next_deadline(|_, _| false),
             Some(add(start, IDLE_RESEND)),
             "nothing new yet"
         );
         s.source_changed(KEY);
-        assert_eq!(s.next_deadline(), Some(add(start, FRAME)));
+        assert_eq!(s.next_deadline(|_, _| false), Some(add(start, FRAME)));
         // A 144 Hz output's frames: 7 ms apart, each a change, taken at the first one past
         // each deadline.
         let mut taken = Vec::new();
@@ -445,7 +512,7 @@ mod tests {
         s.taken(id, clock.now());
         assert_eq!(s.counts(id), Some((0, 1)), "late");
         s.source_changed(KEY);
-        assert_eq!(s.next_deadline(), Some(add(clock.now(), FRAME)));
+        assert_eq!(s.next_deadline(|_, _| false), Some(add(clock.now(), FRAME)));
         assert_eq!(s.due(KEY, clock.now()), [], "not due again at once");
     }
 
@@ -459,13 +526,13 @@ mod tests {
         clock.advance(FRAME * 2);
         // The source showed nothing new: not due, and the next deadline is the resend's.
         assert_eq!(s.due(KEY, clock.now()), []);
-        assert_eq!(s.next_deadline(), Some(add(taken, IDLE_RESEND)));
+        assert_eq!(s.next_deadline(|_, _| false), Some(add(taken, IDLE_RESEND)));
         clock.advance(IDLE_RESEND);
         assert_eq!(s.due(KEY, clock.now()), [(id, Due::Always)], "the resend");
         s.taken(id, clock.now());
         s.source_changed(KEY);
         assert_eq!(
-            s.next_deadline(),
+            s.next_deadline(|_, _| false),
             Some(add(clock.now(), FRAME)),
             "a resend restarts the deadlines (it came late)"
         );
@@ -483,7 +550,7 @@ mod tests {
         s.missed(id, clock.now());
         assert_eq!(s.counts(id), Some((1, 0)));
         assert_eq!(s.due(KEY, clock.now()), []);
-        assert_eq!(s.next_deadline(), Some(add(clock.now(), FRAME)));
+        assert_eq!(s.next_deadline(|_, _| false), Some(add(clock.now(), FRAME)));
         clock.advance(FRAME);
         assert_eq!(s.due(KEY, clock.now()), [(id, Due::Always)], "tried again");
         s.missed(id, clock.now());
@@ -508,25 +575,29 @@ mod tests {
         let id = s.add(KEY, Pacing::Interval(FRAME), clock.now());
         s.taken(id, clock.now());
         let taken = clock.now();
-        assert_eq!(s.next_deadline(), Some(add(taken, IDLE_RESEND)));
+        assert_eq!(s.next_deadline(|_, _| false), Some(add(taken, IDLE_RESEND)));
         s.source_changed(OTHER);
         assert_eq!(
-            s.next_deadline(),
+            s.next_deadline(|_, _| false),
             Some(add(taken, IDLE_RESEND)),
             "another source"
         );
         s.source_changed(KEY);
-        assert_eq!(s.next_deadline(), Some(add(taken, FRAME)), "the deadline");
+        assert_eq!(
+            s.next_deadline(|_, _| false),
+            Some(add(taken, FRAME)),
+            "the deadline"
+        );
         assert_eq!(s.due(KEY, clock.now()), [], "not before it");
         clock.advance(FRAME);
         assert_eq!(s.due(KEY, clock.now()), [(id, Due::Changed)]);
         s.unchanged(id);
         assert_eq!(s.due(KEY, clock.now()), []);
-        assert_eq!(s.next_deadline(), Some(add(taken, IDLE_RESEND)));
+        assert_eq!(s.next_deadline(|_, _| false), Some(add(taken, IDLE_RESEND)));
         // CP-M3-1b's E1-07: a deadline that found nothing new sets no timer in the past,
         // which would wake the loop again at once; the resend comes on time.
         assert!(
-            s.next_deadline() > Some(clock.now()),
+            s.next_deadline(|_, _| false) > Some(clock.now()),
             "no deadline in the past"
         );
         clock.advance(IDLE_RESEND - FRAME);
@@ -544,7 +615,58 @@ mod tests {
         let taken = clock.now();
         s.set_pacing(id, Pacing::Interval(FRAME * 2));
         s.source_changed(KEY);
-        assert_eq!(s.next_deadline(), Some(add(taken, FRAME * 2)));
+        assert_eq!(s.next_deadline(|_, _| false), Some(add(taken, FRAME * 2)));
+    }
+
+    #[test]
+    fn a_sink_that_repeats_takes_one_more_frame_at_its_deadline() {
+        let clock = clock();
+        let mut s = CaptureScheduler::new();
+        let id = s.add(KEY, Pacing::Interval(FRAME), clock.now());
+        s.taken(id, clock.now());
+        assert_eq!(s.due(KEY, clock.now()), []);
+
+        s.repeat(id);
+        assert_eq!(s.due(KEY, clock.now()), [], "not before its deadline");
+        let next = s.next_deadline(|_, _| false).expect("a deadline");
+        assert_eq!(next, add(clock.now(), FRAME));
+        clock.advance(FRAME);
+        assert_eq!(s.due(KEY, clock.now()), [(id, Due::Always)]);
+        s.taken(id, clock.now());
+        clock.advance(FRAME);
+        assert_eq!(s.due(KEY, clock.now()), [], "one");
+        assert!(s.next_deadline(|_, _| false) > Some(add(clock.now(), FRAME)));
+    }
+
+    /// ADR-051: a sink turned to another source takes a frame of it at once, though it took
+    /// one just now or waits for a target, and none of its former source's any more.
+    #[test]
+    fn a_retargeted_sink_starts_over_on_its_new_source() {
+        let clock = clock();
+        let mut s = CaptureScheduler::new();
+        let id = s.add(KEY, Pacing::Interval(FRAME), clock.now());
+        s.taken(id, clock.now());
+        s.source_changed(KEY);
+        s.retarget(id, OTHER, clock.now());
+        assert_eq!(s.due(KEY, clock.now()), []);
+        assert_eq!(s.due(OTHER, clock.now()), [(id, Due::Always)]);
+        assert_eq!(s.next_deadline(|_, _| false), Some(clock.now()));
+
+        s.missed(id, clock.now());
+        assert_eq!(s.due(OTHER, clock.now()), []);
+        s.retarget(id, KEY, clock.now());
+        assert_eq!(s.due(KEY, clock.now()), [(id, Due::Always)]);
+        s.taken(id, clock.now());
+        assert_eq!(
+            s.next_deadline(|_, _| false),
+            Some(add(clock.now(), IDLE_RESEND))
+        );
+        s.source_changed(KEY);
+        assert_eq!(
+            s.next_deadline(|_, _| false),
+            Some(add(clock.now(), FRAME)),
+            "its pace"
+        );
     }
 
     #[test]
@@ -567,7 +689,7 @@ mod tests {
         assert_eq!(s.counts(a), None);
         s.remove(b);
         s.remove(c);
-        assert_eq!(s.next_deadline(), None);
+        assert_eq!(s.next_deadline(|_, _| false), None);
         let d = s.add(KEY, Pacing::Asked, clock.now());
         assert!(![a, b, c].contains(&d), "ids are never used again");
     }

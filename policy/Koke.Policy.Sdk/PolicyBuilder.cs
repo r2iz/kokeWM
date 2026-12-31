@@ -13,8 +13,8 @@ namespace Koke.Policy.Sdk;
 /// what keys do (bindings), who may activate a window, workspaces, how kokeWM animates and snaps
 /// (stage 2 of the contract), what a taskbar may do, how windows are decorated and which cursors
 /// kokeWM draws (stage 3), its effects and what windows do while they move with kokeWM's default
-/// package (stage 4), whether the focus follows the mouse (stage 5), and what the
-/// policy does on kokeWM's events. Every callback and
+/// package (stage 4), whether the focus follows the mouse (stage 5), what it
+/// shows for a moment (stage 8), and what the policy does on kokeWM's events. Every callback and
 /// event handler adds its commands to a <see cref="Changes"/>, so that only the commands that
 /// change the world are sent. A builder made with the host's <see cref="PolicyContext"/> builds
 /// for the stage of the contract kokeWM chose (its workspaces are kokeWM's groups from stage 2);
@@ -58,6 +58,7 @@ public sealed class PolicyBuilder
     // The window cycles of CycleWindows, which the focus that follows the mouse waits for.
     readonly List<WindowCycle> _cycles = [];
     bool _cursors;
+    uint _overlays;
     bool _effects;
     // The effects declared on a connection of stage 4 (the policy's, then the default package's
     // at Build), opened where the policy gave them among its declarations.
@@ -380,6 +381,42 @@ public sealed class PolicyBuilder
         }
         return this;
     }
+
+    /// <summary>
+    /// Gives the policy a place to show an overlay in for a moment, <paramref name="slot"/>, which
+    /// its callbacks and handlers show it with (stage 8): at most 4 a policy, those shown last in
+    /// front. Before stage 8 it shows nothing (the log says so once).
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// new PolicyBuilder(context)
+    ///     .Overlay(out var volume)
+    ///     .OnMessage("volume", (changes, body) =&gt; volume.Show(changes, VolumeOverlay(body)))
+    /// </code>
+    /// </example>
+    /// <exception cref="InvalidOperationException">The policy has 4 already (kokeWM shows no more at once).</exception>
+    public PolicyBuilder Overlay(out OverlaySlot slot)
+    {
+        Mutable();
+        if (_overlays == MaxOverlays) throw new InvalidOperationException($"a policy has at most {MaxOverlays} overlays: show another in one of them");
+        slot = new OverlaySlot(_context, new OverlayId(++_overlays));
+        if (!slot.Supported)
+        {
+            if (_overlays == 1)
+                _context.Log.WriteLine(
+                    $"the policy's overlays need stage 8 of the contract; kokeWM chose stage {_context.ProtocolVersion}: they are not shown");
+            return this;
+        }
+        foreach (var kind in OverlaySlot.Heard)
+        {
+            if (!_handlers.TryGetValue(kind, out var list)) _handlers[kind] = list = [];
+            list.Add(slot.Handle);
+        }
+        return this;
+    }
+
+    // The overlays kokeWM shows at once.
+    const uint MaxOverlays = 4;
 
     /// <summary>
     /// Declares <paramref name="effects"/>, which kokeWM runs on its own (stage 4), ids 1 on in
@@ -755,6 +792,22 @@ public sealed class PolicyBuilder
     /// <summary>A client rang the bell for a window, or (null) for none (stage 7; <see cref="Event.Bell"/>).</summary>
     public PolicyBuilder OnBell(Action<Changes, WindowId?> handler) =>
         On<Event.Bell>((c, e) => handler(c, e.Window));
+
+    /// <summary>
+    /// The user sent the message <paramref name="name"/> (<c>kokectl policy message NAME [BODY]</c>;
+    /// stage 8): <paramref name="handler"/> gets its body, which any program of the user's may have
+    /// written (<see cref="Event.Message"/>). A name no handler is for does nothing.
+    /// </summary>
+    /// <exception cref="ArgumentException">The name is empty.</exception>
+    public PolicyBuilder OnMessage(string name, Action<Changes, string> handler)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ArgumentNullException.ThrowIfNull(handler);
+        return On<Event.Message>((c, e) =>
+        {
+            if (e.Name == name) handler(c, e.Body);
+        });
+    }
 
     /// <summary>The outputs changed: these are all of them now.</summary>
     public PolicyBuilder OnOutputsChanged(Action<Changes, IReadOnlyList<OutputInfo>> handler) =>

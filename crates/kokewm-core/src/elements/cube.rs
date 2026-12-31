@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The elements of the cube on its output (m4-plan E12): each face seen, nearest first,
 //! drawn straight in perspective (no offscreen of its own: its windows' surfaces are planes,
-//! mapped by the face's map and cut off at its edges), then the cube's background over the
-//! whole output.
+//! mapped by the face's map and cut off at its edges), then the scene's sky if it has one, and
+//! the cube's background over the whole output.
 //!
 //! A face shows, front to back: its group's windows with their persistent turns and
 //! decorations, the output's bottom and
 //! background panels, and black. Every part is darkened by the face's light (its colors, not
 //! their alpha) and named in the face's own namespace of the overview's
-//! ([`EffectNamespace::overview`]), apart from the plain elements of the same surfaces.
+//! ([`EffectNamespace::overview`]), apart from the plain elements of the same surfaces. On a bent
+//! face ([`SceneFold`]) every part is drawn in the face's pieces, under the face's shade
+//! (`elements::folded`).
 //! A surface of a single color (a single-pixel buffer: no texture) is a filled shape. A window
 //! or a panel whose surfaces no plane draws as they are (a YCbCr surface; two or more under
 //! the curve, CP-M5b-0's D-2) is its raw layer on one plane, when the scene carries it
@@ -31,11 +33,14 @@ use smithay::utils::{Physical, Point as SmithayPoint, Rectangle, Scale, Transfor
 use super::color::{RootColor, SceneColor, adapt_key, solid_in};
 use super::commit::{DrawnBits, commit_of};
 use super::effect::{EffectRenderer, PlaneEffect, Radii, RoundedArea, SdfShape, ShapePlace};
+use super::folded::{SceneFold, folded};
 use super::plane::{PlaneElement, ShapeElement, cropped_src};
 use super::scene::{
     EffectNamespace, OutputElement, SceneCube, SceneElements, SceneLayer, SceneSnapshot,
     SceneWindow, SceneWindowLayer, SurfaceElement, SurfacePlane, plane_map, popup_elements,
 };
+use super::sky::SkyElement;
+use super::withheld::blacked_out;
 use crate::geom_bridge::{
     global_point_from_smithay, point_to_smithay, rect_from_smithay, rect_to_smithay,
     render_scale_to_smithay,
@@ -71,6 +76,7 @@ where
             windows: &face.windows,
             panels: true,
             fill: Some(&face.fill),
+            fold: face.fold.as_ref(),
         };
         let parts = face_elements(
             r,
@@ -83,6 +89,8 @@ where
         drawn.elements.extend(parts.elements);
         drawn.unplaced.extend(parts.unplaced);
     }
+    let sky = scene.sky.as_ref().and_then(|sky| SkyElement::new(sky, out));
+    drawn.elements.extend(sky.map(OutputElement::Sky));
     drawn
         .elements
         .push(OutputElement::Solid(SolidColorRenderElement::new(
@@ -110,6 +118,8 @@ pub(crate) struct Face<'a> {
     pub(crate) panels: bool,
     /// The element id of its black, if it has one.
     pub(crate) fill: Option<&'a Id>,
+    /// How it is bent, in place of the map of `place`; `None`: flat.
+    pub(crate) fold: Option<&'a SceneFold>,
 }
 
 /// The elements of `face` on `out` in namespace `ns`, front to back: its windows, its panels
@@ -128,13 +138,20 @@ where
 {
     let mut elements = Vec::new();
     let mut unplaced = Vec::new();
-    let place = &face.place;
+    // The parts of a bent face are made where they lie on the flat one, then folded.
+    let place = &match face.fold {
+        Some(_) => ShapePlace {
+            map: Homography::identity(),
+            ..face.place
+        },
+        None => face.place,
+    };
     let tint = face.tint;
     for w in face.windows {
         let root = color.window(&w.window);
         match window_elements(r, w, place, tint, out, ns, &root) {
             Ok(mut parts) => {
-                if w.visual.is_some() {
+                if w.visual.is_some() && face.fold.is_none() {
                     for part in &mut parts {
                         match part {
                             OutputElement::Picture(p) => p.clip_to(*place),
@@ -144,7 +161,11 @@ where
                         }
                     }
                 }
-                elements.extend(parts);
+                elements.extend(if color.withheld.hides_window(&w.window) {
+                    blacked_out(parts, None, out, ns)
+                } else {
+                    parts
+                });
             }
             Err(e) => unplaced.push(e),
         }
@@ -173,14 +194,19 @@ where
                     layer_on_face(layer, loc, out, place, tint, ns, &root)
                 })
                 .flatten();
-            match layered {
-                Some(layer) => elements.push(OutputElement::Picture(layer)),
-                None => elements.extend(
-                    surfaces
-                        .into_iter()
-                        .filter_map(|e| surface_element(e, scale, place, tint, ns, &root)),
-                ),
-            }
+            let parts = match layered {
+                Some(layer) => vec![OutputElement::Picture(layer)],
+                None => surfaces
+                    .into_iter()
+                    .filter_map(|e| surface_element(e, scale, place, tint, ns, &root))
+                    .collect(),
+            };
+            let withheld = color.withheld.hides_tree(shown.surface.wl_surface());
+            elements.extend(if withheld {
+                blacked_out(parts, None, out, ns)
+            } else {
+                parts
+            });
         }
     }
     if let (Some(fill_id), Some(clip)) = (face.fill, place.clip) {
@@ -191,11 +217,19 @@ where
             },
             color: Color32F::new(0.0, 0.0, 0.0, tint[3]),
         };
+        // The clip is the fill's own rectangle: their one edge is covered once.
+        let place = ShapePlace {
+            clip: None,
+            ..*place
+        };
         // Its alpha is the tint's: a face fading at a still place is drawn anew.
-        let commit = commit_of(&(fill, *place));
-        if let Some(fill) = ShapeElement::projected(ns.id(fill_id), commit, fill, *place) {
+        let commit = commit_of(&(fill, place));
+        if let Some(fill) = ShapeElement::projected(ns.id(fill_id), commit, fill, place) {
             elements.push(OutputElement::Shape(fill));
         }
+    }
+    if let Some(fold) = face.fold {
+        elements = folded(elements, fold, ns.id(&fold.shade), tint[3]);
     }
     SceneElements { elements, unplaced }
 }
@@ -299,7 +333,7 @@ where
     let src = if part == rect {
         whole
     } else {
-        cropped_src(whole, Transform::Normal, geometry, part)
+        cropped_src(whole, Transform::Normal, geometry.to_f64(), part)
     };
     let adapt = root.adapt();
     let effect = PlaneEffect {

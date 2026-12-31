@@ -5,13 +5,23 @@
 //! source and of the connection; the cursor told as metadata; a window's cast (drawn on an
 //! offscreen of its own) and what paces a cast window no output shows; the policy's cursor
 //! drawn into a metadata cast's frames (`embed`), and its picture as their cursor's image
-//! (`image`); a window cast's share of its window's Captured look (`captured`).
+//! (`image`); a window cast's share of its window's Captured look (`captured`); what a locked
+//! session keeps from the casts (`locked`); a share the user switches (`switchable`); a virtual
+//! monitor made for its cast (`virtual_monitor`); how many run and what they take (`limits`).
 
 mod captured;
 mod embed;
 mod hdr;
+mod hidden;
 mod image;
+mod limits;
+mod locked;
+mod refused;
+mod switchable;
+mod unnegotiated;
+mod virtual_monitor;
 
+use std::collections::HashMap;
 use std::thread;
 use std::time::Duration;
 
@@ -65,9 +75,13 @@ fn request_with(id: u64, source: CastSource, cursor: CursorMode) -> CastRequest 
     }
 }
 
+/// The monitor `connector` as the face records it: the fixture's are numbered as they come.
 fn monitor(connector: &str) -> CastSource {
+    let number = connector.strip_prefix("fixture-");
+    let nth: Option<u64> = number.and_then(|n| n.parse().ok());
     CastSource::Monitor {
         connector: connector.into(),
+        instance: nth.map_or(u64::MAX, |nth| nth - 1),
     }
 }
 
@@ -145,6 +159,12 @@ fn frame(
 fn consume(fixture: &mut Fixture, stream: &FakeStream) {
     stream.consume();
     assert!(fixture.state_mut().dispatch_casts());
+}
+
+/// The first look for a buffer that came back, of a cast whose consumer has them all, is due.
+fn look_for_buffers(fixture: &mut Fixture) {
+    thread::sleep(Duration::from_millis(17));
+    fixture.state_mut().capture_deadline_passed();
 }
 
 /// The next deadline of a paced frame passes (a millisecond at the tests' rate).
@@ -241,11 +261,76 @@ fn a_frame_without_a_free_buffer_is_missed_and_drawn_once_one_is_freed() {
         next_deadline();
     }
     assert_eq!(frame(&mut fixture, &mut drawer, true, true), 0, "no buffer");
+    look_for_buffers(&mut fixture);
     assert_eq!(stream.recycles(), 1);
     consume(&mut fixture, &stream);
     assert_eq!(frame(&mut fixture, &mut drawer, false, true), 1);
     let seqs: Vec<u64> = stream.take_queued().iter().map(|f| f.seq).collect();
     assert_eq!(seqs, [0, 1, 2]);
+}
+
+/// A buffer the consumer began to read after it was free again is passed over until it is done;
+/// one with no other free is missed.
+#[test]
+fn a_buffer_the_consumer_reads_is_not_drawn_into() {
+    let mut fixture = Fixture::new().unwrap();
+    let mut drawer = FakeCaptureDrawer::new();
+    let (_streams, stream) = streaming(&mut fixture, 2);
+    let mut turn = |fixture: &mut Fixture| {
+        next_deadline();
+        let drawn = frame(fixture, &mut drawer, true, true);
+        let queued = stream.take_queued();
+        consume(fixture, &stream);
+        assert_eq!(drawn, queued.len());
+        queued.first().map(|f| f.buffer)
+    };
+    let first = turn(&mut fixture).expect("a frame");
+    let second = turn(&mut fixture).expect("a frame");
+    assert_ne!(first, second);
+    stream.read_late(first);
+    assert_eq!(turn(&mut fixture), Some(second));
+    assert_eq!(turn(&mut fixture), Some(second));
+    stream.read_late(second);
+    assert_eq!(turn(&mut fixture), None);
+    look_for_buffers(&mut fixture);
+    assert_eq!(stream.recycles(), 1, "they are looked for");
+    stream.done_reading();
+    consume(&mut fixture, &stream);
+    let drawn = [turn(&mut fixture), turn(&mut fixture)];
+    assert_eq!(drawn, [Some(first), Some(second)]);
+}
+
+/// One it begins to read while the GPU draws the frame that is to be written into it is left as it
+/// is: that frame goes into another.
+#[test]
+fn a_buffer_read_since_its_frame_was_drawn_is_not_written() {
+    let mut fixture = Fixture::new().unwrap();
+    let mut drawer = FakeCaptureDrawer::new();
+    let (_streams, stream) = streaming(&mut fixture, 2);
+    let pixels: HashMap<_, _> = (0..2)
+        .map(|_| {
+            next_deadline();
+            assert_eq!(frame(&mut fixture, &mut drawer, true, true), 1);
+            let buffer = stream.take_queued()[0].buffer;
+            consume(&mut fixture, &stream);
+            (buffer, stream.pixels(buffer).expect("a memfd"))
+        })
+        .collect();
+    next_deadline();
+    assert_eq!(frame(&mut fixture, &mut drawer, true, false), 1);
+    let read = stream.claimed().expect("it is drawn");
+    stream.read_late(read);
+    drawer.complete();
+    fixture.state_mut().refresh_published();
+    assert_eq!(stream.take_queued(), []);
+    assert!(
+        stream.pixels(read).as_ref() == Some(&pixels[&read]),
+        "written"
+    );
+    next_deadline();
+    assert_eq!(frame(&mut fixture, &mut drawer, false, true), 1, "again");
+    let queued = stream.take_queued();
+    assert!(queued.len() == 1 && queued[0].buffer != read, "{queued:?}");
 }
 
 /// L2 (m3-plan P5): a renegotiation removes the buffers and adds new ones: the frames go
@@ -542,7 +627,7 @@ fn draw_offscreens(
     drawer: &mut FakeCaptureDrawer,
     changed: bool,
 ) -> Vec<(Size<i32, Framebuffer>, Scale120, &'static str)> {
-    let jobs = fixture.state_mut().offscreen_captures();
+    let jobs = fixture.state_mut().offscreen_captures(&mut |_, _, _| false);
     jobs.into_iter()
         .map(|job| {
             if changed {
@@ -552,6 +637,7 @@ fn draw_offscreens(
             drawer.draw(job.captures);
             let content = match job.content {
                 CaptureContent::Window(_) => "window",
+                CaptureContent::Withheld => "withheld",
                 CaptureContent::Cursor(SceneCursor::Image(_)) => "cursor image",
                 CaptureContent::Cursor(SceneCursor::Surface(_)) => "cursor surface",
                 CaptureContent::PolicyCursor { .. } => "policy cursor",
@@ -688,7 +774,8 @@ fn a_metadata_cast_tells_the_cursor_beside_frames_without_it() {
 
 /// The id `Introspect.GetWindows` publishes the fixture's only window by.
 fn published_window(fixture: &Fixture) -> u64 {
-    let windows = fixture.state().portal_windows();
+    let mut windows = fixture.state().portal_windows();
+    windows.retain(|w| w.id != crate::app::screencast::switchable::SWITCHABLE);
     assert_eq!(windows.len(), 1, "one window");
     windows[0].id
 }
@@ -710,6 +797,28 @@ fn offscreen_frame(fixture: &mut Fixture, drawer: &mut FakeCaptureDrawer, change
     drawer.complete();
     fixture.state_mut().refresh_published();
     drawn
+}
+
+const WINDOW: &str = "window";
+const WITHHELD: &str = "withheld";
+
+/// The contents of the next iteration's offscreens, drawn anew by `drawer` and completed; the
+/// frames queued at its end, which the consumer gives back.
+fn iteration(
+    fixture: &mut Fixture,
+    stream: &FakeStream,
+    drawer: &mut FakeCaptureDrawer,
+) -> (Vec<&'static str>, Vec<QueuedFrame>) {
+    next_deadline();
+    let drawn = draw_offscreens(fixture, drawer, true);
+    drawer.complete();
+    fixture.state_mut().refresh_published();
+    let queued = stream.take_queued();
+    if !queued.is_empty() {
+        consume(fixture, stream);
+    }
+    let contents = drawn.into_iter().map(|(_, _, content)| content).collect();
+    (contents, queued)
 }
 
 /// The cast 7 of the window `id`, placed and negotiated as `WINDOW_FORMAT`.
@@ -870,7 +979,7 @@ fn a_decorated_windows_cast_offers_its_frame() {
     };
     placed(&mut fixture, &stream, reply, format, 4);
 
-    let jobs = fixture.state_mut().offscreen_captures();
+    let jobs = fixture.state_mut().offscreen_captures(&mut |_, _, _| false);
     let windows: Vec<_> = jobs.iter().filter(|job| job.frame.is_some()).collect();
     let [job] = &windows[..] else {
         panic!("one window's job: {jobs:?}");
@@ -963,7 +1072,7 @@ fn a_window_cast_under_none_offers_the_geometry() {
         ..FORMAT
     };
     placed(&mut fixture, &stream, reply, format, 4);
-    let jobs = fixture.state_mut().offscreen_captures();
+    let jobs = fixture.state_mut().offscreen_captures(&mut |_, _, _| false);
     assert_eq!(jobs.len(), 1, "{jobs:?}");
     assert_eq!(jobs[0].size, Size::new(96, 72).unwrap());
     assert_eq!(jobs[0].frame, None);

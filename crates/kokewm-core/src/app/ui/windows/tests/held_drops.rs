@@ -68,7 +68,8 @@ fn a_redeclaration_of_the_largest_tree_drops_no_large_tree_on_the_main_thread() 
 
     // A slot no window takes, redeclared: its declaration held its tree alone.
     app.batch(&[declare(2, 1, Some(with_match(wide(3000, 20), "nobody")))]);
-    let slot: Weak<Tree> = Arc::downgrade(&app.ui.places.get(UiSlotId(2)).expect("declared").tree);
+    let slot: Weak<Tree> =
+        Arc::downgrade(app.ui.places.get(UiSlotId(2)).expect("declared").tree.arc());
     app.batch(&[declare(2, 2, Some(with_match(wide(3001, 20), "nobody")))]);
     assert!(
         slot.strong_count() > 0,
@@ -103,12 +104,13 @@ fn an_unchanged_redeclaration_lets_go_of_its_converted_declaration_off_the_loop(
     let mut app = App::new();
     app.batch(&[declare(2, 1, Some(with_match(wide(3000, 20), "nobody")))]);
     drop(drops.take());
-    let tree: Weak<Tree> = Arc::downgrade(&app.ui.places.get(UiSlotId(2)).expect("declared").tree);
+    let tree: Weak<Tree> =
+        Arc::downgrade(app.ui.places.get(UiSlotId(2)).expect("declared").tree.arc());
 
     let declared = app.declared.clone();
     let now = app.now();
     app.ui.declarations(&declared, now);
-    let kept = &app.ui.places.get(UiSlotId(2)).expect("declared").tree;
+    let kept = app.ui.places.get(UiSlotId(2)).expect("declared").tree.arc();
     assert!(
         std::ptr::eq(Arc::as_ptr(kept), tree.as_ptr()),
         "the tree kept"

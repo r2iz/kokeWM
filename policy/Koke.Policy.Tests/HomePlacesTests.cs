@@ -66,7 +66,7 @@ public class HomePlacesTests
         {
             Id = Id(1),
             Rect = start,
-            Output = world.OutputOf(start)?.Id,
+            Output = world.OutputOf(start, null)?.Id,
             State = WindowState.Normal,
             Home = new Home(monitors[parts[2]].Head, start),
         };

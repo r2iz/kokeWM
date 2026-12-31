@@ -380,7 +380,7 @@ pub(crate) fn onto_desktop(
 }
 
 /// `p` moved into the half-open `rect` (just short of its right and bottom edges).
-fn clamp(
+pub(crate) fn clamp(
     p: Point<f64, GlobalLogical>,
     rect: &Rect<f64, GlobalLogical>,
 ) -> Point<f64, GlobalLogical> {

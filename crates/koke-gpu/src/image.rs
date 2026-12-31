@@ -29,6 +29,8 @@ pub enum ImageFormat {
     A2r10g10b10Unorm,
     /// `A2B10G10R10_UNORM_PACK32`, the layout of `ABGR2101010` and `XBGR2101010`.
     A2b10g10r10Unorm,
+    /// `R16G16B16A16_UNORM`: a table of code values. Sampled only: nothing draws into it.
+    Rgba16Unorm,
     /// `R8_UNORM`: a coverage. Draws sample each pixel as white premultiplied by it (every
     /// channel reads its one byte).
     R8Unorm,
@@ -36,19 +38,20 @@ pub enum ImageFormat {
 
 impl ImageFormat {
     /// Every format.
-    pub(crate) const ALL: [ImageFormat; 6] = [
+    pub(crate) const ALL: [ImageFormat; 7] = [
         ImageFormat::Rgba16Float,
         ImageFormat::Bgra8Unorm,
         ImageFormat::Rgba8Unorm,
         ImageFormat::A2r10g10b10Unorm,
         ImageFormat::A2b10g10r10Unorm,
+        ImageFormat::Rgba16Unorm,
         ImageFormat::R8Unorm,
     ];
 
     /// The bytes of one pixel.
     pub(crate) fn pixel_bytes(self) -> u32 {
         match self {
-            ImageFormat::Rgba16Float => 8,
+            ImageFormat::Rgba16Float | ImageFormat::Rgba16Unorm => 8,
             ImageFormat::Bgra8Unorm
             | ImageFormat::Rgba8Unorm
             | ImageFormat::A2r10g10b10Unorm

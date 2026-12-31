@@ -146,8 +146,24 @@ pub enum Request {
     ImeRestart,
     /// Restarts the policy process.
     PolicyRestart,
+    /// Sends the policy the message `name` with `body`: text whose meaning is the policy's own,
+    /// at most 64 bytes of a name without control characters and 4096 of a body
+    /// (`bad_request`). Answered once the connection to the policy process took it, whatever the
+    /// policy makes of it; `refused` when no policy process decides now, when the connection
+    /// broke, or when too many came in the last second, `unsupported` by one of a contract
+    /// without messages.
+    PolicyMessage {
+        /// What it is about.
+        name: String,
+        /// Its content.
+        #[serde(default)]
+        body: String,
+    },
     /// Reads the configuration again and applies it if it is valid.
     ConfigReload,
+    /// The input devices, what each is set to and what it spans on the desktop
+    /// ([`reply::InputDevices`](crate::reply::InputDevices)).
+    InputDevices,
     /// The applications' global shortcuts and their keys
     /// ([`reply::Shortcuts`](crate::reply::Shortcuts)).
     ShortcutsList,
@@ -314,6 +330,28 @@ pub enum Request {
         /// The group's identifier.
         id: u32,
     },
+    /// Every switchable share that runs (a share of the portal dialog's switchable item) shows
+    /// window `id` from now on, as a share of it would. `not_found` for no such window and
+    /// while no switchable share runs; `refused` while the session is locked, or where none can
+    /// run. This and the other changes of a share answer `null`.
+    ShareWindow {
+        /// The window.
+        id: WindowSelector,
+    },
+    /// Every switchable share that runs shows output `output` from now on: without one, the
+    /// output with the window that has the focus, or the pointer's while none has it. Fails as
+    /// [`ShareWindow`](Self::ShareWindow) does; `refused` for an output that is off.
+    ShareOutput {
+        /// The output's connector name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+    },
+    /// Every switchable share that runs shows nothing (black) from now on, and goes on;
+    /// `not_found` while none runs. The one change a locked session takes.
+    ShareNothing,
+    /// What each switchable share that runs shows
+    /// ([`reply::SwitchableShares`](crate::reply::SwitchableShares)).
+    ShareStatus,
     /// Ends the session as the exit binding pressed twice does; `refused` while the session is
     /// locked. The answer (`null`) comes before the session ends.
     SessionExit,
@@ -504,6 +542,7 @@ mod tests {
                 json!({"request": "output_power", "output": "HDMI-A-2", "on": true}),
             ),
             (Request::OutputStatus, json!({"request": "output_status"})),
+            (Request::InputDevices, json!({"request": "input_devices"})),
             (Request::ShortcutsList, json!({"request": "shortcuts_list"})),
             (
                 Request::OutputVrr {
@@ -589,6 +628,13 @@ mod tests {
             ),
             (Request::ImeRestart, json!({"request": "ime_restart"})),
             (Request::PolicyRestart, json!({"request": "policy_restart"})),
+            (
+                Request::PolicyMessage {
+                    name: "volume".into(),
+                    body: "42".into(),
+                },
+                json!({"request": "policy_message", "name": "volume", "body": "42"}),
+            ),
             (Request::ConfigReload, json!({"request": "config_reload"})),
             (Request::DebugCensus, json!({"request": "debug_census"})),
             (Request::DebugGpuLost, json!({"request": "debug_gpu_lost"})),
@@ -701,6 +747,24 @@ mod tests {
                 },
                 json!({"request": "toplevel_send", "id": "6e3f", "output": "DP-4"}),
             ),
+            (
+                Request::ShareWindow {
+                    id: WindowSelector::Focused,
+                },
+                json!({"request": "share_window", "id": "focused"}),
+            ),
+            (
+                Request::ShareOutput {
+                    output: Some("DP-2".into()),
+                },
+                json!({"request": "share_output", "output": "DP-2"}),
+            ),
+            (
+                Request::ShareOutput { output: None },
+                json!({"request": "share_output"}),
+            ),
+            (Request::ShareNothing, json!({"request": "share_nothing"})),
+            (Request::ShareStatus, json!({"request": "share_status"})),
             (Request::SessionExit, json!({"request": "session_exit"})),
             (Request::WorkspaceList, json!({"request": "workspace_list"})),
             (
@@ -875,12 +939,25 @@ mod tests {
     }
 
     #[test]
+    fn a_message_may_have_no_body() {
+        assert_eq!(
+            serde_json::from_value::<Request>(json!({"request": "policy_message", "name": "mute"}))
+                .unwrap(),
+            Request::PolicyMessage {
+                name: "mute".into(),
+                body: String::new(),
+            }
+        );
+    }
+
+    #[test]
     fn unknown_requests_and_missing_fields_are_refused() {
         for value in [
             json!({"request": "reboot"}),
             json!({"request": "output_scale", "output": "DP-2"}),
             json!({"request": "output_vrr", "output": "DP-2", "mode": "sometimes"}),
             json!({"request": "output_mirror", "source": "DP-2"}),
+            json!({"request": "policy_message", "body": "42"}),
             json!({"request": "subscribe", "events": ["weather"]}),
             json!({"request": "toplevel_activate"}),
             json!({"request": "toplevel_state", "id": "6e3f", "state": "maximized"}),

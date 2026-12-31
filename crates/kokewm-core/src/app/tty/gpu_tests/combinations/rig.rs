@@ -374,7 +374,8 @@ impl Run {
             second.position_x = (f64::from(of.mode.0) / scale) as i32;
             second
         });
-        let dir = tempfile::tempdir().expect("a directory");
+        // In memory: a screenshot is synced into it, which takes seconds on a busy disk.
+        let dir = tempfile::tempdir_in("/dev/shm").expect("a directory");
         std::fs::write(
             dir.path().join("outputs.toml"),
             outputs_toml(c, of.name, second.as_ref()),

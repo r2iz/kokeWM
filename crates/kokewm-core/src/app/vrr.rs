@@ -290,7 +290,6 @@ impl State {
                 ..VrrFacts::default()
             };
         };
-        let area = entry.frame.logical_rect().to_f64();
         VrrFacts {
             stopped: !entry.powered,
             inactive: !entry.lit,
@@ -299,7 +298,7 @@ impl State {
             overview: self
                 .overview_shown()
                 .is_some_and(|(_, output)| output == id),
-            front_fullscreen: !self.front_fullscreen(&area).is_empty(),
+            front_fullscreen: self.has_front_fullscreen(id),
             focused: self.focused_for_vrr(id),
         }
     }

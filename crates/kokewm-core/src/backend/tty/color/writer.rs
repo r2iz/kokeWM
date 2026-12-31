@@ -6,26 +6,63 @@
 //! held blob when the writer is released, or left to the fd's close when the writer is let
 //! go with its device. The census counts the blobs under [`PROPERTY_BLOB`], the blob of a
 //! writer dropped without either for good.
+//!
+//! The writer is also the only one that writes its CRTC's GAMMA_LUT (ADR-046): the output's
+//! gamma ramp ([`CrtcRamp`]) goes with each color write, and in commits of its own while the
+//! color stays. It is held back while the connector shows HDR.
 
 use std::{io, mem};
 
 use koke_resource::census::{Census, CensusKey, Tracked};
 use rustix::io::Errno;
 
+use super::ramp::{CrtcRamp, RampCommit, RampError, RampWrite};
 use super::request::{self, BlobId, ColorProperties, PropertyWrite};
 use super::{ColorApplyError, ConnectorColorState, HdrStaticMetadata, ReadBack};
+use crate::output::correction::GammaRamp;
+
+#[cfg(test)]
+mod ramp_tests;
 
 /// The census key of the property blobs the writer holds.
 pub(crate) const PROPERTY_BLOB: CensusKey = CensusKey::new("kms.property_blob");
 
-/// How a color commit is made. Both allow a modeset: i915 modesets for every change of the
-/// connector's color state (S3), and refuses it otherwise.
+/// How a commit is made. The color's ([`Test`](Self::Test), [`Blocking`](Self::Blocking))
+/// allow a modeset: i915 modesets for every change of the connector's color state (S3), and
+/// refuses it otherwise. The gamma ramp's own ([`RampCommit`]) and their test allow none.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CommitMode {
     /// TEST_ONLY.
     Test,
     /// A blocking commit without events (Smithay would take a page-flip event for its own).
     Blocking,
+    /// [`RampCommit::Flip`].
+    Flip,
+    /// [`RampCommit::AtOnce`].
+    AtOnce,
+    /// TEST_ONLY, of a ramp's own commit.
+    TestRamp,
+}
+
+impl CommitMode {
+    /// Whether the commit changes nothing.
+    pub(crate) fn is_test(self) -> bool {
+        matches!(self, Self::Test | Self::TestRamp)
+    }
+
+    /// Whether KMS may set a mode for the commit.
+    pub(crate) fn allows_modeset(self) -> bool {
+        matches!(self, Self::Test | Self::Blocking)
+    }
+}
+
+impl From<RampCommit> for CommitMode {
+    fn from(commit: RampCommit) -> Self {
+        match commit {
+            RampCommit::Flip => Self::Flip,
+            RampCommit::AtOnce => Self::AtOnce,
+        }
+    }
 }
 
 /// The KMS operations of a color commit.
@@ -35,7 +72,7 @@ pub(crate) trait ColorKms {
     /// Destroys a blob that [`create_blob`](Self::create_blob) made. A connector that holds
     /// it keeps it until it is replaced there.
     fn destroy_blob(&mut self, blob: BlobId) -> io::Result<()>;
-    /// One atomic commit of `writes` with ALLOW_MODESET, made as `mode` says.
+    /// One atomic commit of `writes`, made as `mode` says.
     fn commit(&mut self, writes: &[PropertyWrite], mode: CommitMode) -> io::Result<()>;
     /// The value KMS reports for `property` of the connector or CRTC `object`; `None` if
     /// the object has no such property.
@@ -52,6 +89,7 @@ pub(crate) struct ColorWriter {
     census: Census,
     held: Option<HeldBlob>,
     written: ConnectorColorState,
+    ramp: CrtcRamp,
 }
 
 /// A blob the writer made, with the metadata it holds.
@@ -70,6 +108,7 @@ impl ColorWriter {
             census: census.clone(),
             held: None,
             written: ConnectorColorState::SDR,
+            ramp: CrtcRamp::new(census),
         }
     }
 
@@ -88,6 +127,10 @@ impl ColorWriter {
     /// [`ColorApplyError::NotMaster`], any other refusal [`ColorApplyError::Refused`]; then
     /// nothing changed. A read-back that differs, or a bad link, fails once the state is
     /// written: [`written`](Self::written) is `state` all the same.
+    ///
+    /// The commit brings the wanted ramp, or the identity for a state with HDR metadata. A
+    /// state KMS takes only without the ramp is written without it, and the ramp is given up
+    /// ([`take_ramp_refusal`](Self::take_ramp_refusal)).
     pub(crate) fn write(
         &mut self,
         kms: &mut impl ColorKms,
@@ -109,28 +152,33 @@ impl ColorWriter {
             (None, Some(held)) if state.hdr_metadata.is_some() => Some(held.id),
             (None, _) => None,
         };
-        let writes =
-            match request::color_request(&self.properties, state.colorspace, blob, state.max_bpc) {
-                Ok(writes) => writes,
-                Err(e) => {
-                    destroy(kms, made);
-                    return Err(e.into());
+        let ramp = self.ramp.prepare(kms, state.hdr_metadata.is_some());
+        let committed = self
+            .commit_color(kms, state, blob, made.is_some(), &ramp)
+            .map(|writes| (writes, false))
+            .or_else(|e| match e {
+                ColorApplyError::Refused(_) if ramp.blob().is_some() => {
+                    let without = RampWrite::default();
+                    let writes = self.commit_color(kms, state, blob, made.is_some(), &without)?;
+                    tracing::warn!(%e, "KMS takes the color state only without the gamma ramp");
+                    Ok((writes, true))
                 }
-            };
-        // A new blob is on no connector yet: its state is never reported already.
-        let reported = made.is_none()
-            && writes
-                .iter()
-                .all(|w| kms.read_value(w.object, w.property).ok().flatten() == Some(w.value));
-        if reported {
-            tracing::debug!("KMS reports the color state already; nothing is committed");
-        } else if let Err(e) = kms
-            .commit(&writes, CommitMode::Test)
-            .and_then(|()| kms.commit(&writes, CommitMode::Blocking))
-        {
-            destroy(kms, made);
-            return Err(refused(e));
-        }
+                e => Err(e),
+            });
+        let (writes, ramp) = match committed {
+            Ok((writes, false)) => (writes, ramp),
+            Ok((writes, true)) => {
+                self.ramp.dropped(kms, ramp);
+                self.ramp.give_up();
+                (writes, RampWrite::default())
+            }
+            Err(e) => {
+                self.ramp.dropped(kms, ramp);
+                destroy(kms, made);
+                return Err(e);
+            }
+        };
+        self.ramp.written(kms, ramp);
         // The connector holds the new blob, or none for a state without metadata.
         if made.is_some() || state.hdr_metadata.is_none() {
             let replaced = mem::replace(&mut self.held, made);
@@ -138,6 +186,124 @@ impl ColorWriter {
         }
         self.written = *state;
         self.read_back(kms, &writes)
+    }
+
+    /// Tests and commits the request of `state`, with the metadata's `blob` (`new` if it is on
+    /// no connector yet) and `ramp`, unless KMS reports every value of it already. Returns the
+    /// request.
+    fn commit_color(
+        &self,
+        kms: &mut impl ColorKms,
+        state: &ConnectorColorState,
+        blob: Option<BlobId>,
+        new: bool,
+        ramp: &RampWrite,
+    ) -> Result<Vec<PropertyWrite>, ColorApplyError> {
+        let writes = request::color_request(
+            &self.properties,
+            state.colorspace,
+            blob,
+            ramp.blob(),
+            state.max_bpc,
+        )?;
+        // A new blob is on no object yet: its state is never reported already.
+        let reported = !new
+            && !ramp.is_new()
+            && writes
+                .iter()
+                .all(|w| kms.read_value(w.object, w.property).ok().flatten() == Some(w.value));
+        if reported {
+            tracing::debug!("KMS reports the color state already; nothing is committed");
+        } else {
+            kms.commit(&writes, CommitMode::Test)
+                .and_then(|()| kms.commit(&writes, CommitMode::Blocking))
+                .map_err(refused)?;
+        }
+        Ok(writes)
+    }
+
+    /// The steps of the ramps the CRTC takes; `None` if it takes none.
+    pub(crate) fn ramp_steps(&self) -> Option<u32> {
+        self.properties.gamma_lut.and(self.properties.gamma_steps)
+    }
+
+    /// The output is to show `ramp` from now on, or none. Commits nothing: the ramp is
+    /// [due](Self::ramp_due) then. Ignored for a CRTC that takes no ramp.
+    pub(crate) fn want_ramp(&mut self, ramp: Option<GammaRamp>) {
+        if self.ramp_steps().is_some() {
+            self.ramp.want(ramp);
+        }
+    }
+
+    /// Whether the CRTC holds another ramp than it is to hold now: the wanted one, or the
+    /// identity while the connector shows HDR and while the ramp is withdrawn or given up. An
+    /// identity that KMS refused is not due again until another ramp is wanted.
+    pub(crate) fn ramp_due(&self) -> bool {
+        self.ramp.is_due(self.written.hdr_metadata.is_some())
+    }
+
+    /// Whether a ramp is on the CRTC, due to go or not.
+    pub(crate) fn has_ramp(&self) -> bool {
+        self.ramp.is_shown()
+    }
+
+    /// Whether KMS refused the wanted ramp since this was asked last. The ramp is given up
+    /// until another one is wanted.
+    pub(crate) fn take_ramp_refusal(&mut self) -> bool {
+        self.ramp.take_refusal()
+    }
+
+    /// Puts on the CRTC the ramp it is to hold now, in a commit of its own.
+    pub(crate) fn write_ramp(
+        &mut self,
+        kms: &mut impl ColorKms,
+        commit: RampCommit,
+    ) -> Result<(), RampError> {
+        let ramp = self.ramp.prepare(kms, self.written.hdr_metadata.is_some());
+        let Some(gamma) = request::gamma_request(&self.properties, ramp.blob()) else {
+            return Ok(());
+        };
+        let Err(e) = kms.commit(&[gamma], commit.into()) else {
+            self.ramp.written(kms, ramp);
+            return Ok(());
+        };
+        // An error of the moment (the CRTC is busy, say) is not the ramp's: KMS then still takes
+        // the ramp in a test, and the ramp is tried again. Were it refused for something else
+        // that no test tells, that would not end by itself.
+        let not_now = of_the_moment(&e)
+            || match kms.commit(&[gamma], CommitMode::TestRamp) {
+                Ok(()) => self.ramp.try_again(),
+                Err(e) => of_the_moment(&e),
+            };
+        let identity = ramp.blob().is_none();
+        self.ramp.dropped(kms, ramp);
+        if not_now {
+            return Err(RampError::NotNow(e));
+        }
+        if identity {
+            self.ramp.give_up_the_identity();
+        } else {
+            self.ramp.give_up();
+        }
+        Err(RampError::Refused(e))
+    }
+
+    /// Takes the ramp off the CRTC at once, and keeps it off until
+    /// [`let_ramp_back`](Self::let_ramp_back): kokeWM is about to give the device away. The
+    /// ramp stays wanted. Commits nothing if none is on the CRTC.
+    pub(crate) fn withdraw_ramp(&mut self, kms: &mut impl ColorKms) -> Result<(), RampError> {
+        self.ramp.withhold(true);
+        if self.ramp.is_shown() {
+            self.write_ramp(kms, RampCommit::AtOnce)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Lets a [withdrawn](Self::withdraw_ramp) ramp back: it is due again, and goes with the
+    /// next color write.
+    pub(crate) fn let_ramp_back(&mut self) {
+        self.ramp.withhold(false);
     }
 
     /// What KMS reports once [`written`](Self::written) is on the connector by `writes`:
@@ -189,19 +355,21 @@ impl ColorWriter {
             .map(|value| value == link.good))
     }
 
-    /// Destroys the held blob, for a writer replaced while its device is in use (its
+    /// Destroys the held blobs, for a writer replaced while its device is in use (its
     /// connector moved to another CRTC): the connector may still show its metadata (the
     /// kernel keeps a blob a connector holds), but the writer holds nothing more.
     pub(crate) fn release(&mut self, kms: &mut impl ColorKms) {
         destroy(kms, self.held.take());
+        self.ramp.release(kms);
     }
 
-    /// Lets the held blob go without an ioctl, for a writer let go with its device, which
+    /// Lets the held blobs go without an ioctl, for a writer let go with its device, which
     /// the seat may have paused (a paused device is not to be used, libseat.h): the kernel
     /// destroys the blobs of a file when its fd closes, so the census stops counting it now.
     /// The connector may still show its metadata until another DRM master replaces it.
     pub(crate) fn leave_to_fd_close(&mut self) {
         self.held = None;
+        self.ramp.leave_to_fd_close();
     }
 }
 
@@ -215,6 +383,7 @@ impl Drop for ColorWriter {
             // Counted for good: the kernel keeps the blob until the fd closes.
             mem::forget(held.counted);
         }
+        self.ramp.leak();
     }
 }
 
@@ -226,6 +395,15 @@ fn destroy(kms: &mut impl ColorKms, blob: Option<HeldBlob>) {
     {
         tracing::warn!(blob = blob.id.0, "cannot destroy a property blob: {e}");
     }
+}
+
+/// Whether `e` says nothing of what was committed: this process is not the DRM master, or the
+/// CRTC is busy.
+fn of_the_moment(e: &io::Error) -> bool {
+    matches!(
+        Errno::from_io_error(e),
+        Some(Errno::ACCESS | Errno::PERM | Errno::BUSY)
+    )
 }
 
 /// The error of a blob or commit that KMS refused.
@@ -272,6 +450,7 @@ mod tests {
             hdr_output_metadata: Some(HDR_OUTPUT_METADATA),
             max_bpc: Some(MAX_BPC),
             gamma_lut: Some(GAMMA_LUT),
+            gamma_steps: Some(1024),
             degamma_lut: Some(DEGAMMA_LUT),
             ctm: Some(CTM),
             link_status: Some(LinkStatusProperty {
@@ -319,7 +498,7 @@ mod tests {
         writer.write(&mut kms, &hdr(1107.0)).unwrap();
 
         let blob = kms.owned_blobs()[0];
-        let writes = color_request(&dp2(), Colorspace::Bt2020Rgb, Some(blob), 10).unwrap();
+        let writes = color_request(&dp2(), Colorspace::Bt2020Rgb, Some(blob), None, 10).unwrap();
         assert_eq!(
             kms.commits(),
             [

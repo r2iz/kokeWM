@@ -13,6 +13,7 @@ use koke_resource::retire::GpuPoint;
 use koke_time::MonoTime;
 
 use crate::backdrop::Backdrops;
+use crate::correction::CorrectedPipelines;
 use crate::encode::CaptureImage;
 use crate::frame::{FrameRecorder, record_offscreen};
 use crate::offscreen::{OffscreenDraw, PendingOffscreen, Phase};
@@ -27,7 +28,8 @@ use crate::texture::{FillMark, ShmFormat, Texture};
 use crate::upload::PendingUploads;
 use crate::user_pipelines::UserPipelines;
 
-/// Renders frames on one device. Holds every pipeline (created at start-up), the uploads
+/// Renders frames on one device. Holds every pipeline (created at start-up, but for a corrected
+/// target's), the uploads
 /// and layer draws waiting for the next submission, and the pool of offscreen images: all
 /// of them belong to this renderer's generation and go with it (ADR-005's M4 addendum).
 #[derive(Debug)]
@@ -75,6 +77,7 @@ struct Pipelines {
     mesh_glass: Pipeline,
     gradient_fill: Pipeline,
     image_fill: Pipeline,
+    sky: Pipeline,
     /// The blend modes' pipelines, by [`BlendBase::ALL`] and [`BlendPass::ALL`].
     blended: Vec<[Pipeline; 4]>,
     /// The SDF pipeline on each encode format, for the frame's scanout shapes
@@ -83,6 +86,8 @@ struct Pipelines {
     scanout_sdf: [Pipeline; 4],
     /// As `scanout_sdf`, the pipeline of the frame's scanout textures.
     scanout_texture: [Pipeline; 4],
+    /// The pipelines of the corrected targets (ADR-048).
+    corrected: CorrectedPipelines,
 }
 
 impl Renderer {
@@ -93,16 +98,7 @@ impl Renderer {
 
     /// Creates the pipelines on `gpu`.
     pub fn new(gpu: &GpuDevice) -> Result<Self, RenderError> {
-        let create = |kind: PipelineKind, target: ImageFormat| {
-            let (vertex, fragment) = kind.shaders();
-            gpu.create_pipeline(&PipelineDesc {
-                vertex,
-                fragment,
-                target,
-                blend: kind.blend(),
-                geometry: kind.geometry(),
-            })
-        };
+        let create = |kind, target| create_pipeline(gpu, kind, target);
         let scene = ImageFormat::Rgba16Float;
         let encode = |layout: EncodeFormat| create(PipelineKind::Encode, layout.image_format());
         let pipelines = Pipelines {
@@ -131,6 +127,7 @@ impl Renderer {
             mesh_glass: create(PipelineKind::MeshGlass, scene)?,
             gradient_fill: create(PipelineKind::GradientFill, scene)?,
             image_fill: create(PipelineKind::ImageFill, scene)?,
+            sky: create(PipelineKind::Sky, scene)?,
             scanout_sdf: {
                 let [a, b, c, d] =
                     EncodeFormat::ALL.map(|f| create(PipelineKind::Sdf, f.image_format()));
@@ -149,6 +146,7 @@ impl Renderer {
                     Ok::<_, GpuError>([a?, b?, c?, d?])
                 })
                 .collect::<Result<_, _>>()?,
+            corrected: CorrectedPipelines::default(),
         };
         Ok(Self {
             gpu: gpu.clone(),
@@ -647,6 +645,20 @@ impl Renderer {
         self.compositor_image(&desc, f, size, stride, bytes)
     }
 
+    /// Creates a texture for the compositor's own pixels of `f` (census category
+    /// CompositorTexture) that [`Renderer::update_texture`] gives it a part at a time, over as
+    /// many submissions as the caller likes. A draw that samples a part before its pixels were
+    /// submitted shows anything there.
+    pub fn compositor_texture_to_fill(
+        &mut self,
+        f: ShmFormat,
+        size: Size<i32, Buffer>,
+    ) -> Result<Texture, RenderError> {
+        let category = MemoryCategory::CompositorTexture;
+        let desc = upload_desc(f.image_format(), f.is_opaque(), size, category);
+        Ok(Texture::uploaded(self.gpu.create_image(&desc)?, f, size))
+    }
+
     /// Creates a texture from a coverage of the compositor's own (a text shadow's mask), one
     /// byte a pixel, `stride` bytes a row: draws sample each as white premultiplied by it.
     /// Otherwise like [`Renderer::compositor_texture`], of a quarter of its memory.
@@ -660,6 +672,27 @@ impl Renderer {
         let desc = upload_desc(ImageFormat::R8Unorm, false, size, category);
         // The format of the pixels that draws sample.
         self.compositor_image(&desc, ShmFormat::Abgr8888, size, stride, coverage)
+    }
+
+    /// Creates a table of the compositor's own of 16-bit RGBA code values, eight bytes a texel,
+    /// its rows packed, that a shader reads texel by texel. Otherwise like
+    /// [`Renderer::compositor_texture`].
+    pub(crate) fn code_value_table(
+        &mut self,
+        size: Size<i32, Buffer>,
+        texels: &[u8],
+    ) -> Result<Texture, RenderError> {
+        let category = MemoryCategory::CompositorTexture;
+        let desc = upload_desc(ImageFormat::Rgba16Unorm, false, size, category);
+        let stride = size.w().unsigned_abs() * 8;
+        self.compositor_image(&desc, ShmFormat::Abgr8888, size, stride, texels)
+    }
+
+    /// Makes the pipelines that write a corrected target of `format`, unless they are there.
+    pub(crate) fn prepare_correction(&mut self, format: EncodeFormat) -> Result<(), RenderError> {
+        let gpu = &self.gpu;
+        let create = |kind| create_pipeline(gpu, kind, format.image_format());
+        Ok(self.pipelines.corrected.prepare(format, create)?)
     }
 
     /// Creates a texture of a client (census category ShmTexture) whose pixels `fill` copies
@@ -954,6 +987,12 @@ impl Pipelines {
                 let i = EncodeFormat::ALL.iter().position(|&f| f == format);
                 &p.scanout_texture[i.expect("every encode format")]
             }
+            PipelineKind::ScanoutTextureCorrected => p
+                .corrected
+                .scanout_texture(encode.expect("a scanout texture draws on a target")),
+            PipelineKind::EncodeCorrected => p
+                .corrected
+                .encode(encode.expect("an encode writes a target")),
             PipelineKind::Mesh => &p.mesh,
             PipelineKind::TextureColorReplace => &p.texture_color_replace,
             PipelineKind::TextureColorOver => &p.texture_color_over,
@@ -966,6 +1005,7 @@ impl Pipelines {
             PipelineKind::MeshGlass => &p.mesh_glass,
             PipelineKind::GradientFill => &p.gradient_fill,
             PipelineKind::ImageFill => &p.image_fill,
+            PipelineKind::Sky => &p.sky,
             PipelineKind::Blended { base, pass } => {
                 let b = BlendBase::ALL.iter().position(|&x| x == base);
                 let i = BlendPass::ALL.iter().position(|&x| x == pass);
@@ -988,12 +1028,31 @@ impl Pipelines {
     }
 }
 
+/// Creates the pipeline of `kind` on `gpu`, which writes images of `target`.
+fn create_pipeline(
+    gpu: &GpuDevice,
+    kind: PipelineKind,
+    target: ImageFormat,
+) -> Result<Pipeline, GpuError> {
+    let (vertex, fragment) = kind.shaders();
+    gpu.create_pipeline(&PipelineDesc {
+        vertex,
+        fragment,
+        target,
+        blend: kind.blend(),
+        geometry: kind.geometry(),
+    })
+}
+
 /// What a frame's submission draws users' shaders with outside its scene (its queued UI
 /// fills, G6; its layers' user draws, J-7313): the frame's user pipelines and the scene's
 /// transparent image.
 pub(crate) struct FrameUsers<'f> {
     pub(crate) users: Option<&'f dyn crate::user_lookup::UserPipelineLookup>,
     pub(crate) blank: Option<&'f Texture>,
+    /// Whether the user draws are timed apart ([`Pass::User`]), else with the pass the
+    /// recorder marks after them.
+    pub(crate) timed_apart: bool,
 }
 
 /// The color paths the operations `ops` take where they draw (an operation without damage

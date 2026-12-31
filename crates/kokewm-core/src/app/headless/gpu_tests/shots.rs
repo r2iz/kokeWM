@@ -70,14 +70,14 @@ const GEOMETRY: [i32; 4] = [88, 66, 80, 60];
 const SHORT: &str = "the renderer is short of offscreen memory";
 
 /// A written shot: its picture read back from its file, and what its state told.
-struct Shot {
+pub(super) struct Shot {
     width: i32,
     height: i32,
     /// Its straight RGBA rows.
     rgba: Vec<u8>,
-    dressed: bool,
+    pub(super) dressed: bool,
     undressed: Option<String>,
-    ready: bool,
+    pub(super) ready: bool,
     scale: f64,
 }
 
@@ -89,9 +89,11 @@ impl Shot {
 }
 
 /// Opens the session's window shots' spool in a new directory, which the test keeps until
-/// the session ended (the headless mode's start listens on no socket here, so it has none).
-fn spool(s: &mut Session) -> tempfile::TempDir {
-    let base = tempfile::tempdir().expect("a directory");
+/// the session ended (the headless mode's start listens on no socket here, so it has none). In
+/// memory, as beside a session's socket: on a disk others keep busy, a shot's file takes
+/// seconds to be synced.
+pub(super) fn spool(s: &mut Session) -> tempfile::TempDir {
+    let base = tempfile::tempdir_in("/dev/shm").expect("a directory");
     (s.app.runtime.state_mut()).open_window_shot_spool(&base.path().join("kokewm-t-shots"));
     base
 }
@@ -105,7 +107,7 @@ fn identifier(s: &mut Session, id: WindowId) -> String {
 }
 
 /// Asks for a shot of window `id` by its identifier, with its shadow if `shadow`: its ticket.
-fn shoot(s: &mut Session, id: WindowId, shadow: bool) -> String {
+pub(super) fn shoot(s: &mut Session, id: WindowId, shadow: bool) -> String {
     let target = identifier(s, id);
     let ticket = s
         .app
@@ -117,7 +119,7 @@ fn shoot(s: &mut Session, id: WindowId, shadow: bool) -> String {
 
 /// Iterates until `ticket`'s shot is no longer pending, calling `each` after every iteration:
 /// its state (told once).
-fn outcome(
+pub(super) fn outcome(
     s: &mut Session,
     client: &mut TestClient,
     ticket: &str,
@@ -169,7 +171,7 @@ fn outcome_beside(
 }
 
 /// The shot `status` tells written, its file read back (an RGBA PNG of the size told).
-fn written(status: ShotStatus) -> Shot {
+pub(super) fn written(status: ShotStatus) -> Shot {
     let shot = match status {
         ShotStatus::Written(shot) => shot,
         other => panic!("written: {other:?}"),
@@ -200,7 +202,7 @@ fn written(status: ShotStatus) -> Shot {
 }
 
 /// Why the shot `status` tells failed.
-fn failed(status: ShotStatus) -> String {
+pub(super) fn failed(status: ShotStatus) -> String {
     match status {
         ShotStatus::Failed(why) => why,
         other => panic!("failed: {other:?}"),
@@ -604,10 +606,7 @@ fn a_shot_shows_nothing_that_covers_its_window_and_no_cursor() {
 
     let ticket = shoot(&mut s, id, true);
     let shot = written(outcome(&mut s, &mut client, &ticket, |_| {}));
-    assert!(
-        client_white(&shot, (SPREAD, SPREAD)),
-        "the client, white all over"
-    );
+    assert_framed_with_shadow(&shot);
     let magenta = shot
         .rgba
         .chunks(4)
@@ -1126,7 +1125,9 @@ fn a_csd_windows_shot_keeps_its_own_margin() {
 
 /// Two outputs, left to right: scale 1, and 1.5 (320 × 240 logical at x 320).
 const FRACTIONAL: &str = "320x240@60,480x360@60:1.5";
-/// Where a frame rests wholly on the output of scale 1.5 of [`FRACTIONAL`], on whole pixels.
+/// Where a frame rests wholly on the output of scale 1.5 of [`FRACTIONAL`]. The frame lies
+/// around the client's pixels, which are whole: its bands of 3 are 4.5 px there, so its left
+/// and right edges cover half a pixel each.
 const ON_FRACTIONAL: (f64, f64) = (340.0, 40.0);
 
 /// The box `(x0, y0, x1, y1)` (inclusive) of `shot`'s pixels that `of` takes.
@@ -1153,8 +1154,10 @@ fn edge_alpha(shot: &Shot) -> u8 {
 
 /// The review of the picture (judgment-log 149.11, its minor 1: the user's own case): a window
 /// on an output of scale 1.5 is shot at 1.5 with its frame and its shadow whole. The red frame
-/// with its hard shadow: 86 × 95 logical at 1.5 (129 × 143, its bottom edge on a half pixel),
-/// corners transparent, the shadow's green at the edges, the frame red, the bar blue, the
+/// with its hard shadow: 86 × 95 logical at 1.5 (129 × 142.5, its top edge on a whole pixel, the
+/// others on a half one: [`ON_FRACTIONAL`]), corners transparent, the shadow's green at the
+/// edges (half covered but at the top, whole one pixel further in), the frame red, the bar
+/// blue, the
 /// client a white box of 96 × 72. Then a frame casting a blurred shadow 4 px down (radius 6,
 /// sigma 3 px at 1.5): the trim leaves only the shadow's faint tail at the picture's edges
 /// (never a cut), and the shadow reaches 12 px (2 × 4 × 1.5) further below the frame than
@@ -1187,18 +1190,22 @@ fn a_window_shot_at_a_fractional_scale_keeps_its_frame_and_shadow() {
     for at in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
         assert_eq!(shot.at(at)[3], 0, "{at:?}: outside the shadow's corner");
     }
-    for at in [(0, h / 2), (w - 1, h / 2), (w / 2, 0)] {
+    let half = [0, 255, 0, 128];
+    for (at, green) in [
+        ((w / 2, 0), GREEN_RGBA),
+        ((0, h / 2), half),
+        ((1, h / 2), GREEN_RGBA),
+        ((w - 2, h / 2), GREEN_RGBA),
+        ((w - 1, h / 2), half),
+        ((w / 2, h - 2), GREEN_RGBA),
+        ((w / 2, h - 1), half),
+    ] {
         let got = shot.at(at);
         assert!(
-            near(got, GREEN_RGBA),
-            "{at:?}: the shadow's green, not {got:?}"
+            near(got, green),
+            "{at:?}: the shadow's green written straight, {green:?}, not {got:?}"
         );
     }
-    let bottom = shot.at((w / 2, h - 1));
-    assert!(
-        bottom[1] >= 250 && bottom[0] <= 2 && bottom[3] > 0,
-        "the shadow's bottom row (half covered at 1.5): green written straight, not {bottom:?}"
-    );
     let frame = (12, 12);
     let got = shot.at((frame.0 + 1, frame.1 + 75));
     assert!(

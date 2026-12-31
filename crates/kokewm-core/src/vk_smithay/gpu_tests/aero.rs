@@ -13,6 +13,8 @@
 //!   three-glass scene, through the app),
 //! - a glass read under an occluding window above it (C-53 `aero_blur_under_an_occluded_window`),
 //! - gradient and image fills, a glow added and fills screened and multiplied (C-44),
+//! - fills and what is cut around the client while an effect maps and fades their window
+//!   (J-12546): as the window drawn there, at its alpha, without seams,
 //! - a device rebuild: the next renderer blurs the same pixels, one device is left,
 //! - a glass past the output's blur area (judgment-log 134): it draws the blur it kept, as
 //!   the GPU drew it before, after a change under it, and blurs again in turn; after a move
@@ -25,7 +27,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use koke_geom::{Point, Scale120};
+use koke_geom::{Affine2, Homography, OutputPhysical, Point, Scale120};
 use koke_gpu::census_keys::DEVICES;
 use koke_gpu::testing::GpuTestEnv;
 use koke_render::EncodeDamage;
@@ -52,10 +54,11 @@ use super::generations::own_device;
 use super::{buffer, linear_dmabuf, phys, scene_of};
 use crate::app::effects::kept::{KeptGlasses, REFRESH_AFTER_FRAMES};
 use crate::elements::effect::EffectRenderer;
+use crate::elements::scene::EffectNamespace;
 use crate::elements::ui::aero::{AeroFrame, BackdropTable, ClientCover, FrameWindow, admit_frame};
 use crate::elements::ui::{
-    UiDraw, UiElement, UiElementIds, UiImage, UiOps, UiPlace, UiTextBands, UiTextRun, scene_pieces,
-    ui_elements,
+    UiDraw, UiElement, UiElementIds, UiImage, UiOps, UiPlace, UiTextBands, UiTextRun, UiUnder,
+    scene_pieces, ui_elements,
 };
 use crate::input::OutputId;
 use crate::output::OutputViewSource;
@@ -301,20 +304,27 @@ fn glass(radius: f32, tint: Color, saturation: f32) -> Style {
     }
 }
 
-/// A window of the scene: its decoration, where it lies, and its client (a solid).
+/// A window of the scene: its decoration, where it lies, and its client (a solid), and how
+/// an effect draws its decoration (its map and alpha), if one does.
 #[derive(Clone)]
 struct Window {
     scene: UiScene,
     place: UiPlace,
     client: Part,
+    under: Option<(Homography<OutputPhysical, OutputPhysical>, f32)>,
 }
 
 impl Window {
     fn new(id: u32, scene: UiScene, at: (f64, f64), client: Color32F) -> Self {
+        Self::at_scale(id, scene, at, 120, client)
+    }
+
+    /// [`Self::new`] on an output of the scale `wire` (in 1/120).
+    fn at_scale(id: u32, scene: UiScene, at: (f64, f64), wire: u32, client: Color32F) -> Self {
         let place = UiPlace {
             window: WindowId::from_parts(id, 1),
             origin: Point::new(at.0, at.1),
-            scale: Scale120::from_wire(120).expect("a scale"),
+            scale: Scale120::from_wire(wire).expect("a scale"),
         };
         let r = place.rect(scene.client());
         let client = Part::new(
@@ -330,6 +340,15 @@ impl Window {
             scene,
             place,
             client,
+            under: None,
+        }
+    }
+
+    /// The window as an effect draws it: its decoration mapped by `map`, at `alpha`.
+    fn under(self, map: &Affine2<OutputPhysical>, alpha: f32) -> Self {
+        Self {
+            under: Some((map.homography(), alpha)),
+            ..self
         }
     }
 }
@@ -430,7 +449,12 @@ impl World {
         }
         for (w, pieces) in self.windows.iter().zip(&made).rev() {
             out.push(Scene::Solid(w.client.element()));
-            out.extend(ui_elements::<R>(pieces, None).into_iter().map(Scene::Ui));
+            let under = w.under.as_ref().map(|(map, alpha)| UiUnder {
+                map,
+                alpha: *alpha,
+                effects: EffectNamespace::default(),
+            });
+            out.extend(ui_elements::<R>(pieces, under).into_iter().map(Scene::Ui));
         }
         out.push(Scene::Solid(self.square.element()));
         out.extend(self.stripes.iter().rev().map(|s| Scene::Solid(s.element())));
@@ -1118,6 +1142,264 @@ fn aero_images_fixed_to_the_window_or_the_screen_stay_under_the_nodes_transform(
                 failures.push(format!(
                     "{anchor:?}-{name}: only {differ} of {} pixels moved with the node",
                     both.len()
+                ));
+            }
+        }
+    }
+    assert_ok(failures);
+    drop((g, second));
+    env.finish();
+}
+
+/// An even background (opaque) for the windows an effect draws.
+const EVEN: Color32F = Color32F::new(0.2, 0.4, 0.6, 1.0);
+
+/// `window` alone over [`EVEN`].
+fn over_even(window: Window) -> World {
+    let mut world = World::new(vec![window]);
+    world.stripes = vec![Part::new(phys(0, 0, W, H), EVEN)];
+    world.square = Part::new(phys(0, 0, 1, 1), EVEN);
+    world
+}
+
+/// A decoration around a client of 100 × 60 whose root is filled with `fill`: cut around the
+/// client if `around` (a backdrop's `under_client: false`, its glass clear).
+fn filled(fill: Fill, around: bool) -> UiScene {
+    let backdrop = around.then_some(Backdrop {
+        blur_radius: 0.0,
+        saturation: None,
+        tint: Color(0),
+        under_client: Some(false),
+    });
+    let root = Style {
+        fill: Some(fill),
+        backdrop,
+        ..Style::default()
+    };
+    decoration(root, Style::default(), (100, 60))
+}
+
+/// A window of no client pixels (its client clear), its decoration `scene` where it rests.
+fn bare(scene: &UiScene) -> Window {
+    let clear = Color32F::new(0.0, 0.0, 0.0, 0.0);
+    Window::new(1, scene.clone(), (20.0, 4.0), clear)
+}
+
+/// The most any channel of any pixel of `a` differs from `b`'s, and the first pixel that
+/// differs as much.
+fn most_apart(a: &Image8, b: impl Fn(u32, u32) -> [u8; 4]) -> (u8, (u32, u32)) {
+    let mut most = (0, (0, 0));
+    for (x, y) in (0..H as u32).flat_map(|y| (0..W as u32).map(move |x| (x, y))) {
+        let (p, q) = (a.rgba(x, y), b(x, y));
+        let apart = (0..3).map(|c| p[c].abs_diff(q[c])).max().unwrap_or(0);
+        if apart > most.0 {
+            most = (apart, (x, y));
+        }
+    }
+    most
+}
+
+/// J-12546: while an effect draws a window, its decoration's gradient and image fills (over
+/// all of the box and cut around the client) are drawn as the window's shapes are: under fx's
+/// identity as where it rests; scaled by 1.5 as the same window drawn at the scale 1.5; at an
+/// alpha of ½ halfway between the background and the fill where it rests. Each frame is the
+/// CPU reference's too.
+#[test]
+fn aero_fills_under_an_effect_are_the_window_drawn_there() {
+    let env = GpuTestEnv::new("aero_fills_under_an_effect_are_the_window_drawn_there");
+    let second = env.second_device();
+    let mut g = Gpu::new(&env, gpu(&env));
+    let key = vec![5u8; 4];
+    let pixels = checker();
+    g.image(&key, (8, 8), &pixels);
+    let images = [(key.clone(), (8u32, 8u32), pixels)];
+    let gradient = |shape| {
+        Fill::Gradient(Gradient {
+            shape: Some(shape),
+            stops: vec![
+                Stop {
+                    offset: 0.0,
+                    color: Color(0xFF40_20FF),
+                },
+                Stop {
+                    offset: 1.0,
+                    color: Color(0x20C0_FF60),
+                },
+            ],
+        })
+    };
+    let image = |anchor, fit| {
+        Fill::Image(ImageFill {
+            image_key: key.clone(),
+            anchor: Some(anchor),
+            fit: Some(fit),
+            opacity: Some(0.8),
+        })
+    };
+    let linear = || gradient(GradientShape::Linear(120.0));
+    let radial = GradientShape::Radial(koke_ui::Radial {
+        center: Some(koke_ui::Origin { x: 0.3, y: 0.2 }),
+        radius: 0.7,
+    });
+    let node = || image(koke_ui::Anchor::Node, koke_ui::Fit::Tile);
+    let window = || image(koke_ui::Anchor::Window, koke_ui::Fit::Stretch);
+    let looks = [
+        ("linear", filled(linear(), false)),
+        ("linear-around", filled(linear(), true)),
+        ("radial", filled(gradient(radial), false)),
+        ("node-image", filled(node(), false)),
+        ("node-image-around", filled(node(), true)),
+        ("window-image", filled(window(), false)),
+        ("window-image-around", filled(window(), true)),
+        (
+            "solid-around",
+            filled(Fill::Solid(Color(0xE0A0_2080)), true),
+        ),
+    ];
+    let even = [51, 102, 153, 255];
+    let mut failures = Vec::new();
+    for (look, scene) in looks {
+        let mut shown = |what: &str, window: Window| {
+            let world = over_even(window);
+            let name = format!("under-{look}-{what}");
+            g.invalidate();
+            let image = g.frame(&second, &world, false);
+            let expected = reference(&world, &images, false);
+            failures.extend(check_within(&env, &name, &expected, &image, Tolerance::EDGED).err());
+            image
+        };
+        let rest = shown("rest", bare(&scene));
+        let still = shown("still", bare(&scene).under(&Affine2::identity(), 1.0));
+        let half = shown("half", bare(&scene).under(&Affine2::identity(), 0.5));
+        let grown = Affine2::scaling(1.5, 1.5);
+        let grown = shown("grown", bare(&scene).under(&grown, 1.0));
+        let clear = Color32F::new(0.0, 0.0, 0.0, 0.0);
+        let large = Window::at_scale(1, scene.clone(), (30.0, 6.0), 180, clear);
+        let large = shown("large", large);
+        let (drawn, _) = most_apart(&rest, |_, _| even);
+        assert!(drawn > 40, "{look}: the fill shows where it rests: {drawn}");
+        let mixed = |x, y| {
+            let p = rest.rgba(x, y);
+            std::array::from_fn(|c| ((u16::from(p[c]) + u16::from(even[c])) / 2) as u8)
+        };
+        for (what, (most, at), by) in [
+            ("as at rest", most_apart(&still, |x, y| rest.rgba(x, y)), 1),
+            ("at half its alpha", most_apart(&half, mixed), 2),
+            ("grown", most_apart(&grown, |x, y| large.rgba(x, y)), 2),
+        ] {
+            if most > by {
+                failures.push(format!("{look}, {what}: {most} apart at {at:?}"));
+            }
+        }
+    }
+    assert_ok(failures);
+    drop((g, second));
+    env.finish();
+}
+
+/// J-12546: what a decoration cuts around its client (a backdrop's `under_client: false`: a
+/// solid fill, a gradient, the glass's tint) is drawn once around it while an effect draws the
+/// window, in the hole nothing, for a map that scales it to a fraction of its px (0.85, moved
+/// by a part of a px), without a seam where its cuts meet, and for one that turns it, whose
+/// cuts' edges are not compared.
+#[test]
+fn aero_what_is_cut_around_the_client_stays_around_it_under_an_effect() {
+    let env = GpuTestEnv::new("aero_what_is_cut_around_the_client_stays_around_it_under_an_effect");
+    let second = env.second_device();
+    let mut g = Gpu::new(&env, gpu(&env));
+    // Green over the even background, at ¾ of its alpha.
+    let green = Color(0x20E0_40C0);
+    let even_green = Fill::Gradient(Gradient {
+        shape: Some(GradientShape::Linear(90.0)),
+        stops: [0.0, 1.0]
+            .map(|offset| Stop {
+                offset,
+                color: green,
+            })
+            .to_vec(),
+    });
+    let mut tinted = glass(0.0, green, 1.0);
+    if let Some(backdrop) = &mut tinted.backdrop {
+        backdrop.under_client = Some(false);
+    }
+    let looks = [
+        ("solid", filled(Fill::Solid(green), true)),
+        ("gradient", filled(even_green, true)),
+        ("tint", decoration(tinted, Style::default(), (100, 60))),
+    ];
+    let middle = Point::new(77.0, 49.0);
+    let shrunk = Affine2::scaling(0.85, 0.85)
+        .about(middle)
+        .then(&Affine2::translation(0.3, 0.7));
+    let turned = Affine2::rotation(0.35)
+        .about(middle)
+        .then(&Affine2::translation(20.0, 30.0));
+    let mut failures = Vec::new();
+    for (look, scene) in looks {
+        let place = bare(&scene).place;
+        let (whole, client) = (place.rect(scene.outer()), place.rect(scene.client()));
+        for (what, map, alpha, seams) in [
+            ("shrunk", &shrunk, 1.0, true),
+            ("shrunk-half", &shrunk, 0.5, true),
+            ("turned", &turned, 1.0, false),
+            ("turned-half", &turned, 0.5, false),
+        ] {
+            let world = over_even(bare(&scene).under(map, alpha));
+            let name = format!("around-{look}-{what}");
+            g.invalidate();
+            let shown = g.frame(&second, &world, false);
+            let expected = reference(&world, &[], false);
+            failures.extend(check_within(&env, &name, &expected, &shown, Tolerance::EDGED).err());
+            let a = f64::from(alpha) * f64::from(0xC0) / 255.0;
+            let over = |c: f64, even: f64| c * a + even * (1.0 - a);
+            let around = [
+                over(f64::from(0x20), 51.0),
+                over(f64::from(0xE0), 102.0),
+                over(f64::from(0x40), 153.0),
+            ];
+            let back = map.inverse().expect("a map");
+            // How far (in the window's own px) `p` is inside `r`: negative outside.
+            let inside = |r: &koke_geom::Rect<f64, OutputPhysical>, x: f64, y: f64| {
+                (x - r.left())
+                    .min(r.right() - x)
+                    .min(y - r.top())
+                    .min(r.bottom() - y)
+            };
+            let (mut ring, mut hole, mut wrong) = (0, 0, Vec::new());
+            for (x, y) in (0..H as u32).flat_map(|y| (0..W as u32).map(move |x| (x, y))) {
+                let p = back.map(Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
+                let (box_in, client_in) =
+                    (inside(&whole, p.x(), p.y()), inside(&client, p.x(), p.y()));
+                // Off the box's rounded corners.
+                let by_x = (p.x() - whole.left()).min(whole.right() - p.x());
+                let by_y = (p.y() - whole.top()).min(whole.bottom() - p.y());
+                let cornered = by_x < 8.0 && by_y < 8.0;
+                let near = |v: f64, edges: [f64; 2]| edges.iter().any(|e| (v - e).abs() < 2.0);
+                let seam = near(p.x(), [client.left(), client.right()])
+                    || near(p.y(), [client.top(), client.bottom()]);
+                let want = if box_in < -2.0 || client_in > 2.0 {
+                    hole += usize::from(client_in > 2.0);
+                    [51.0, 102.0, 153.0]
+                } else if box_in > 2.0 && client_in < -2.0 && !cornered && (seams || !seam) {
+                    ring += 1;
+                    around
+                } else {
+                    continue;
+                };
+                let got = shown.rgba(x, y);
+                if (0..3).any(|c| (f64::from(got[c]) - want[c]).abs() > 2.0) {
+                    wrong.push(((x, y), got, want));
+                }
+            }
+            assert!(
+                ring > 1000 && hole > 1000,
+                "{name}: {ring} around, {hole} in"
+            );
+            if let Some(first) = wrong.first() {
+                failures.push(format!(
+                    "{name}: {} of {} pixels are not once around the client: {first:?}",
+                    wrong.len(),
+                    ring + hole
                 ));
             }
         }

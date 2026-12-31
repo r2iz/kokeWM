@@ -11,7 +11,7 @@
 use std::time::Duration;
 
 use koke_color::OutputAdapt;
-use koke_geom::{GlobalLogical, Point, Rect};
+use koke_geom::{GlobalLogical, Point, Rect, Scale120, Transform};
 use koke_gpu::testing::{GpuTestEnv, SecondDevice, inject_loss_at_submission};
 use koke_gpu::{GpuError, MemoryCategory};
 use koke_ipc::{ErrorCode, OutputSelector, Request, Response, Value};
@@ -24,6 +24,7 @@ use smithay::backend::renderer::damage::Error as DamageError;
 use wayland_protocols::wp::color_management::v1::client::wp_color_manager_v1::{
     Primaries, TransferFunction,
 };
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 
 use super::heads::on_desk;
 use super::{FakeChain, Session, since};
@@ -32,16 +33,21 @@ use crate::app::cli::ValidationMode;
 use crate::app::clock::MonotonicClock;
 use crate::app::ipc::answer;
 use crate::app::mirroring::Mirror;
+use crate::app::output_change::OutputChange;
 use crate::app::policy::bridge::Effect;
+use crate::app::profiles::OutputSettings;
 use crate::app::selfcheck::ExitStatus;
 use crate::app::stop::Stop;
 use crate::app::tty::NO_ROOM;
 use crate::app::tty::mirror::NOT_COMPOSED;
-use crate::input::InputEvent;
+use crate::input::touch::{FingerAction, FingerChange, TouchFrame};
+use crate::input::{DeviceId, DeviceInfo, InputEvent};
 use crate::output::PresentError;
 use crate::output::configure::{DesiredColor, HeadId, Shows};
 use crate::output::render_state::{FrameError, InvalidateReason, RENDER_FAILED};
-use crate::testkit::client::{ClientToplevel, ParamsRequest, ShmContents, TestClient};
+use crate::testkit::client::{
+    CaptureFrameState, ClientToplevel, LayerSpec, ParamsRequest, ShmContents, TestClient,
+};
 use crate::testkit::fake_cursor::FakeCursorTheme;
 use crate::testkit::fake_scanout::FakePlanes;
 use crate::testkit::fake_tty::ConfigRefusal;
@@ -67,6 +73,8 @@ const RED: [u8; 3] = [255, 0, 0];
 const GREEN: [u8; 3] = [0, 255, 0];
 const BLACK: [u8; 3] = [0; 3];
 const PERCEPTUAL: u32 = 0;
+/// A touch screen.
+const PANEL: DeviceId = DeviceId(1);
 
 /// `outputs.toml`: HDMI-A-2 off, DP-2 at the origin with `dp2` and DP-4 with `dp4`.
 fn outputs(dp2: &str, dp4: &str) -> tempfile::TempDir {
@@ -88,7 +96,7 @@ fn start(dir: &tempfile::TempDir) -> Session {
 }
 
 /// A session in which DP-4 mirrors DP-2.
-fn mirrored() -> (Session, tempfile::TempDir) {
+pub(super) fn mirrored() -> (Session, tempfile::TempDir) {
     let dir = outputs("", "mirror = \"DP-2\"");
     (start(&dir), dir)
 }
@@ -220,6 +228,25 @@ impl Session {
         });
     }
 
+    /// Whether a finger that comes down where DP-4 shows the left half of DP-2, and goes up, is
+    /// `client`'s.
+    fn is_touched_at_the_left(&mut self, client: &mut TestClient) -> bool {
+        self.is_touched_at(client, [0.25, 0.5])
+    }
+
+    fn is_touched_at(&mut self, client: &mut TestClient, at: [f64; 2]) -> bool {
+        for action in [FingerAction::Down(at), FingerAction::Up] {
+            let changes = vec![FingerChange { slot: 0, action }];
+            self.app.on_input(InputEvent::Touch(TouchFrame {
+                screen: PANEL,
+                changes,
+                time_us: 0,
+            }));
+        }
+        self.iterate(Some(client));
+        !client.take_touch_events().is_empty()
+    }
+
     /// `kokectl output NAME mirror SOURCE|off`.
     fn mirror(&mut self, output: &str, source: Option<&str>) -> Response {
         let request = Request::OutputMirror {
@@ -330,6 +357,79 @@ fn the_picture_is_upright_whichever_of_the_two_is_turned() {
     for bar in [(0, 60), (85, 60), (234, 60), (319, 60)] {
         assert_eq!(rgb(&shown, bar), BLACK, "the bar at {bar:?}");
     }
+    s.end();
+}
+
+/// ADR-045: a capture of a turned output is black where a hidden window shows, and as the
+/// output everywhere else, pixel for pixel. The output shows the window, and so does its mirror
+/// (a screen of the user's, no capture).
+#[test]
+fn a_hidden_window_is_black_in_the_capture_of_a_turned_source_and_shows_on_its_mirror() {
+    const HIDDEN: (i32, i32) = (100, 80);
+    let env = GpuTestEnv::new(
+        "a_hidden_window_is_black_in_the_capture_of_a_turned_source_and_shows_on_its_mirror",
+    );
+    let second = env.second_device();
+    let dir = outputs("transform = \"90\"", "mirror = \"DP-2\"");
+    let rules = "[capture]\nindicator = \"none\"\n[[capture.hide]]\ntitle = \"*\"\n";
+    std::fs::write(dir.path().join("config.toml"), rules).expect("written");
+    let mut s = start(&dir);
+    let mut client = s.connect();
+    s.show_white(&mut client, (30.0, 140.0), HIDDEN);
+    let bar = LayerSpec::top_panel(Layer::Top, 20).on("DP-2");
+    let panel = client.create_layer_surface(&bar).expect("a panel");
+    let configured = client.sync();
+    s.until(&mut client, "the panel is configured", |_, c| {
+        c.is_synced(configured)
+    });
+    client.ack_layer_and_attach(panel).expect("a drawn panel");
+    let drawn = client.sync();
+    s.until(&mut client, "the panel is drawn", |_, c| c.is_synced(drawn));
+    s.until_at_rest(&mut client);
+
+    let session = client.capture_output("DP-2", false).expect("a session");
+    s.until(&mut client, "the session is told its buffers", |_, c| {
+        c.capture_constraints(session).is_some_and(|k| k.dones > 0)
+    });
+    let (width, height) = DP2_MODE;
+    let frame = client
+        .capture_frame(session, width, height)
+        .expect("a frame");
+    s.until(&mut client, "the frame is ready", |_, c| {
+        c.capture_frame_state(frame) == Some(CaptureFrameState::Ready)
+    });
+    s.until_at_rest(&mut client);
+    let captured = client.capture_frame_pixels(frame).expect("the buffer");
+    let screen = s.picture_on(DP2, &second);
+    let (mut hidden, mut white) = (0, 0);
+    for (n, pixel) in captured
+        .chunks(4)
+        .take((width * height) as usize)
+        .enumerate()
+    {
+        let at = (n as u32 % width as u32, n as u32 / width as u32);
+        let got = [pixel[2], pixel[1], pixel[0]];
+        let shown = rgb(&screen, at);
+        white += usize::from(shown == WHITE);
+        if got != shown {
+            assert_eq!((got, shown), (BLACK, WHITE), "{at:?}");
+            hidden += 1;
+        }
+    }
+    let of = |(w, h): (i32, i32)| (w * h) as usize;
+    assert_eq!(hidden, of(HIDDEN), "the window alone");
+    assert_eq!(
+        white,
+        of(HIDDEN) + of((360, 20)),
+        "the window and the panel"
+    );
+
+    // DP-2 shows 360x600: 0.4 of each on DP-4.
+    let mirror = s.picture_on(DP4, &second);
+    let all = (0..mirror.height).flat_map(|y| (0..mirror.width).map(move |x| (x, y)));
+    let white = all.filter(|&at| rgb(&mirror, at) == WHITE).count();
+    // The panel is 144x8 there, the window 40x32.
+    assert!(white > 142 * 6 + 38 * 30, "both on the mirror: {white}");
     s.end();
 }
 
@@ -847,14 +947,7 @@ fn a_mirror_whose_blur_finds_no_memory_composes_the_scene_without_it() {
     s.fill(&mut client, window, RED);
     s.until_at_rest(&mut client);
 
-    s.app.compose_fault = Some(FrameError {
-        error: PresentError::Render(Box::new(DamageError::Rendering(VkSmithayError::Render(
-            RenderError::BlurImages(GpuError::OutOfMemory {
-                category: MemoryCategory::EffectCache,
-            }),
-        )))),
-        client_buffers: Vec::new(),
-    });
+    s.app.compose_fault = Some(not_composed());
     s.fill(&mut client, window, GREEN);
     s.until(&mut client, "a composition fails", |s, _| {
         s.app.compose_fault.is_none()
@@ -866,6 +959,150 @@ fn a_mirror_whose_blur_finds_no_memory_composes_the_scene_without_it() {
     assert_eq!(rgb(&s.picture_on(DP4, &second), LEFT), GREEN);
     assert_eq!(s.frames()[0], dp2, "the source stays idle");
     s.end();
+}
+
+/// Lit again, a mirror is black until its source's picture is on its screen: a finger on it is
+/// nobody's till then, though its power is on, and the next one is the window's under it.
+#[test]
+fn a_mirror_is_touched_once_it_shows_its_source() {
+    let env = GpuTestEnv::new("a_mirror_is_touched_once_it_shows_its_source");
+    let second = env.second_device();
+    let (mut s, mut client, _dir) = mirrored_under_a_touch_screen();
+    s.show_white(&mut client, (0.0, 0.0), (300, 360));
+    assert!(s.is_touched_at_the_left(&mut client));
+
+    type Lights = fn(&mut Session, bool);
+    let ways: [(&str, Lights); 2] = [
+        ("power", |s, lit| {
+            let dp2 = OutputSelector::Named("DP-2".into());
+            assert_eq!(s.power_of(dp2, lit), Response::Ok(Value::Null));
+        }),
+        (
+            "the VT",
+            |s, lit| if lit { s.activate() } else { s.pause() },
+        ),
+    ];
+    for (way, light) in ways {
+        light(&mut s, false);
+        for _ in 0..5 {
+            s.iterate(Some(&mut client));
+        }
+        s.app.compose_fault = Some(not_composed());
+        light(&mut s, true);
+        let mut black = 0;
+        let mut frames = 0;
+        loop {
+            let shown = s.scanout_of(DP4).on_screen();
+            let white = shown.is_some_and(|b| rgb(&read_image(&second, &b), LEFT) == WHITE);
+            let touched = s.is_touched_at_the_left(&mut client);
+            if touched {
+                assert!(white, "{way}: touched while black, after {frames} frames");
+                break;
+            }
+            black += u32::from(!white);
+            frames += 1;
+            assert!(frames < 200, "{way}: never touched again");
+        }
+        assert!(black > 0, "{way}: it was black");
+        assert!(s.app.compose_fault.is_none(), "{way}");
+        s.until_at_rest(&mut client);
+        assert!(s.is_touched_at_the_left(&mut client), "{way}");
+    }
+
+    s.end();
+}
+
+/// DP-2 is scaled or turned: until DP-4 shows it so, a finger there is nobody's, though a frame that
+/// was drawn before comes on the screen meanwhile.
+#[test]
+fn a_mirror_is_touched_again_once_it_shows_its_source_as_that_lies() {
+    let env = GpuTestEnv::new("a_mirror_is_touched_again_once_it_shows_its_source_as_that_lies");
+    let second = env.second_device();
+    let (mut s, mut client, _dir) = mirrored_under_a_touch_screen();
+    let window = s.show_white(&mut client, (0.0, 0.0), (300, 360));
+    let as_it_was = OutputSettings {
+        scale: Some(Scale120::ONE),
+        transform: Some(Transform::Normal),
+        ..OutputSettings::default()
+    };
+    let changes = [
+        OutputSettings {
+            scale: Some(Scale120::from_f64_rounded(2.0).expect("a scale")),
+            ..as_it_was
+        },
+        OutputSettings {
+            transform: Some(Transform::_90),
+            ..as_it_was
+        },
+    ];
+    // Beside the window as DP-2 was, and on it as it is after either.
+    let (x, y) = (180, 100);
+    let at = [f64::from(x) / 320.0, f64::from(y) / 240.0];
+    for settings in changes {
+        let change = |s: &mut Session, settings| {
+            let change = OutputChange {
+                output: "DP-2".into(),
+                settings,
+                save: false,
+            };
+            s.app.change_output(&change).expect("changed");
+        };
+        s.until_at_rest(&mut client);
+        assert!(!s.is_touched_at(&mut client, at), "{settings:?}");
+        // What the finger did is drawn.
+        s.until_at_rest(&mut client);
+        s.hold_a_scene_back(&mut client, window, [GREEN, RED]);
+        s.app.compose_fault = Some(not_composed());
+        change(&mut s, settings);
+        s.auto_flip = true;
+        let mut before = 0;
+        loop {
+            let shown = s.scanout_of(DP4).on_screen().expect("a frame");
+            let is_there = rgb(&read_image(&second, &shown), (x, y)) == RED;
+            if s.is_touched_at(&mut client, at) {
+                assert!(is_there, "{settings:?}: touched after {before} frames");
+                break;
+            }
+            before += u32::from(!is_there);
+            assert!(before < 200, "{settings:?}: never touched again");
+        }
+        assert!(before > 0, "{settings:?}: it was not there");
+        assert!(s.app.compose_fault.is_none(), "{settings:?}");
+        change(&mut s, as_it_was);
+        s.fill(&mut client, window, WHITE);
+    }
+    s.end();
+}
+
+/// DP-4 mirrors DP-2 under a touch screen, whose fingers the client takes.
+fn mirrored_under_a_touch_screen() -> (Session, TestClient, tempfile::TempDir) {
+    let dir = outputs("", "mirror = \"DP-2\"");
+    let config = "[input.touch]\noutput = \"DP-4\"\n";
+    std::fs::write(dir.path().join("config.toml"), config).expect("written");
+    let mut s = start(&dir);
+    let screen = DeviceInfo {
+        touch: true,
+        ..DeviceInfo::new(PANEL, "a panel")
+    };
+    s.app.on_input(InputEvent::DeviceAdded(screen));
+    let mut client = s.connect();
+    s.until(&mut client, "the seat has fingers", |_, c| {
+        c.seat_capabilities().is_some_and(|has| has & 4 != 0)
+    });
+    client.take_touch().expect("the fingers");
+    (s, client, dir)
+}
+
+/// Why a mirror's image is not composed, once.
+fn not_composed() -> FrameError {
+    let error = RenderError::BlurImages(GpuError::OutOfMemory {
+        category: MemoryCategory::EffectCache,
+    });
+    let error = DamageError::Rendering(VkSmithayError::Render(error));
+    FrameError {
+        error: PresentError::Render(Box::new(error)),
+        client_buffers: Vec::new(),
+    }
 }
 
 /// Two mirrors of one source take five submissions of a round of frames: none is refused.

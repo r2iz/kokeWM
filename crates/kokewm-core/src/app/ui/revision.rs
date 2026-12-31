@@ -47,6 +47,7 @@ use koke_ui::{
 };
 
 use super::motion_decl::MotionDecl;
+use crate::capture::{Names, SharedNames};
 
 /// A revision's identity: fresh for every [`UiSceneRevision::new`], never repeated within the
 /// process, increasing in the order revisions are made.
@@ -84,6 +85,7 @@ struct Parts {
     selection: Selection,
     layout: Layout,
     facts: OwnedFacts,
+    names: SharedNames,
     scene: UiScene,
     hits: HitTable,
     looks: BTreeMap<NodeId, Look>,
@@ -280,18 +282,20 @@ impl UiSceneRevision {
             },
             motion,
             facts,
+            &[],
         )
     }
 
     /// The revision of `tree` as `built` has it (`koke_ui::build` of the tree for a window of
     /// `facts`, on the layout worker or in the loop: `layouts::job`), `motion` what the tree
     /// declares (`MotionDecl::of` it): its scene, hit table and looks as built; mints a fresh
-    /// id.
+    /// id. `told` are the names the tree itself may have been made under ([`Self::names`]).
     pub(crate) fn built(
         tree: Arc<Tree>,
         built: Built,
         motion: Arc<MotionDecl>,
         facts: &WindowFacts<'_>,
+        told: &[Arc<Names>],
     ) -> Self {
         debug_assert!(built.selection.is_of_tree(&tree), "built of this tree");
         debug_assert_eq!(
@@ -299,7 +303,7 @@ impl UiSceneRevision {
             tree.insets(built.selection.combination()),
             "the layout is of this tree and selection"
         );
-        Self::whole(tree, built, motion, facts)
+        Self::whole(tree, built, motion, facts, told)
     }
 
     fn whole(
@@ -307,6 +311,7 @@ impl UiSceneRevision {
         built: Built,
         motion: Arc<MotionDecl>,
         facts: &WindowFacts<'_>,
+        told: &[Arc<Names>],
     ) -> Self {
         let Built {
             selection,
@@ -315,6 +320,9 @@ impl UiSceneRevision {
             hits,
             looks,
         } = built;
+        let names = Arc::new(Names::new(facts.app_id, facts.title));
+        let former = told.iter().filter(|told| **told != names).cloned();
+        let names = former.chain([Arc::clone(&names)]).collect();
         let facts = OwnedFacts {
             states: facts.states,
             title: facts.title().to_owned(),
@@ -341,6 +349,7 @@ impl UiSceneRevision {
                 selection,
                 layout,
                 facts,
+                names,
                 scene,
                 hits,
                 looks,
@@ -395,6 +404,12 @@ impl UiSceneRevision {
     /// The window's state atoms it was made for (a UI fill's state word: m7-plan 4.7).
     pub(crate) fn states(&self) -> koke_ui::StateSet {
         self.inner.parts().facts.states
+    }
+
+    /// The names that count for its texts (ADR-045): those of the facts it was made for, whole,
+    /// and those its tree may have been made under.
+    pub(crate) fn names(&self) -> &SharedNames {
+        &self.inner.parts().names
     }
 
     /// The insets around the client area, logical px.

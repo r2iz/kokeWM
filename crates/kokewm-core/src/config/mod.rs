@@ -4,8 +4,8 @@
 //! every range checked), how its file is read (`load`; `app::dirs` says where it is), how
 //! its bindings become the Config tier of the binding table (`bindings`), the keys of the
 //! applications' global shortcuts (`global_shortcuts`), and how its file is watched
-//! (`watch`). `[vrr]` is `vrr`'s; `[scheduler]` says whether the renders' starts
-//! are predicted (m5a-plan T2).
+//! (`watch`). `[vrr]` is `vrr`'s, `[capture]` is `capture`'s; `[scheduler]` says whether the
+//! renders' starts are predicted (m5a-plan T2).
 //!
 //! A configuration is used whole or not at all: the app starts with the built-in defaults
 //! when the file is bad, and keeps the current configuration when a reload is bad.
@@ -13,15 +13,19 @@
 mod animations;
 mod bell;
 mod bindings;
+mod capture;
+mod device;
 mod diagnostics;
 mod effects;
 pub(crate) mod gestures;
 mod global_shortcuts;
 mod load;
 mod lock;
+mod pattern;
 #[cfg(test)]
 mod schema_tests;
 pub(crate) mod tablet;
+pub(crate) mod touch;
 mod vrr;
 mod watch;
 mod wire;
@@ -35,23 +39,26 @@ use std::time::Duration;
 
 use smithay::input::keyboard::{XkbConfig, xkb};
 
-pub(crate) use crate::input::device::AccelProfile;
-use crate::input::device::{
-    ClickMethod, DeviceConfig, PointerSettings, ScrollMethod, SendEvents, TapButtonMap,
-    TouchpadOptions, TouchpadSettings,
-};
+use crate::input::device::{PointerOptions, TouchpadOptions};
 use crate::input::repeat::RepeatInfo;
 pub(crate) use animations::{AnimationEffect, AnimationsConfig, Easing, Timing, WindowAnimation};
 pub(crate) use bell::BellConfig;
 pub(crate) use bindings::{BindingsConfig, ConfigBindings, ModContext, SwitcherKeys};
+pub(crate) use capture::{
+    CaptureConfig, IndicatorStyle, PolicyCursorCapture, WindowDecorationCapture,
+};
 pub(crate) use diagnostics::diagnose_outputs;
 pub(crate) use effects::ClientBlurConfig;
-pub(crate) use effects::{EffectsConfig, Rgba8, SnapPreviewConfig};
+pub(crate) use effects::{
+    CubeConfig, Deform, EffectsConfig, Rgba8, SkydomeConfig, SnapPreviewConfig,
+};
 pub(crate) use global_shortcuts::{GlobalShortcutsConfig, ShortcutSetting};
 pub(crate) use load::{CONFIG_FILE, LoadError, load};
 pub(crate) use lock::LockConfig;
 #[cfg(test)]
-pub(crate) use vrr::{NamePattern, VrrRule};
+pub(crate) use pattern::NamePattern;
+#[cfg(test)]
+pub(crate) use vrr::VrrRule;
 pub(crate) use vrr::{RuleVrr, VrrConfig, VrrImmediatePolicy, VrrPacingTuning};
 pub(crate) use watch::{ConfigWatcher, Debounce};
 use wire::validate_section;
@@ -123,32 +130,22 @@ pub(crate) struct AgentConfig {
 }
 
 /// `[ui]`: the decorations' fonts (m6-plan 3 の 37): the names the generic families map to
-/// (`font_sans`, `font_serif`, `font_mono`), each 1 to 64 bytes.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, garde::Validate)]
+/// (`font_sans`, `font_serif`, `font_mono`), each 1 to 64 bytes. Without one, fontconfig
+/// chooses.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, garde::Validate)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 #[garde(allow_unvalidated)]
 pub(crate) struct UiConfig {
-    /// `font_sans` (default `"Noto Sans"`): `sans-serif`.
+    /// `font_sans` (default fontconfig's): `sans-serif`.
     #[garde(length(bytes, min = 1, max = 64))]
-    pub(crate) font_sans: String,
-    /// `font_serif` (default `"Noto Serif"`): `serif`.
+    pub(crate) font_sans: Option<String>,
+    /// `font_serif` (default fontconfig's): `serif`.
     #[garde(length(bytes, min = 1, max = 64))]
-    pub(crate) font_serif: String,
-    /// `font_mono` (default `"Noto Sans Mono"`): `monospace`.
+    pub(crate) font_serif: Option<String>,
+    /// `font_mono` (default fontconfig's): `monospace`.
     #[garde(length(bytes, min = 1, max = 64))]
-    pub(crate) font_mono: String,
-}
-
-impl Default for UiConfig {
-    fn default() -> Self {
-        let families = koke_text::Families::default();
-        Self {
-            font_sans: families.sans_serif,
-            font_serif: families.serif,
-            font_mono: families.monospace,
-        }
-    }
+    pub(crate) font_mono: Option<String>,
 }
 
 impl UiConfig {
@@ -160,71 +157,6 @@ impl UiConfig {
             monospace: self.font_mono.clone(),
         }
     }
-}
-
-/// `[capture]`: what the outputs show while anything captures (m6-plan 4.6 and 3 の 41), what
-/// a capture gets while a cursor of the policy's shows (judgment-log 140), and what a share of
-/// a window shows around it (judgment-log 144).
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct CaptureConfig {
-    /// Offer PQ monitor streams to compatible PipeWire consumers.
-    pub(crate) pipewire_hdr: bool,
-    /// `indicator`: `"badge"` (the default) or `"none"`.
-    pub(crate) indicator: IndicatorStyle,
-    /// `policy_cursor`: `"theme"` (the default), `"embed"` or `"image"`.
-    pub(crate) policy_cursor: PolicyCursorCapture,
-    /// `window_decoration`: `"frame"` (the default) or `"none"`: what a share of a window
-    /// shows around it.
-    pub(crate) window_decoration: WindowDecorationCapture,
-}
-
-/// What a share of a window (an ext-image-copy toplevel capture, a window's screen cast)
-/// shows around the window (`[capture] window_decoration`; judgment-log 144).
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(field_identifier, rename_all = "kebab-case")]
-pub(crate) enum WindowDecorationCapture {
-    /// The window's frame: its geometry and the title bar and border kokeWM decorates it with
-    /// (no shadow), at the frame's size.
-    #[default]
-    Frame,
-    /// The window's geometry alone.
-    None,
-}
-
-/// What a capture whose consumer draws the cursor itself (a screen cast's cursor
-/// metadata) gets while a cursor of the policy's shows (`[capture] policy_cursor`).
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(field_identifier, rename_all = "kebab-case")]
-pub(crate) enum PolicyCursorCapture {
-    /// The plain cursor (the theme's shape or the client's cursor surface), never the
-    /// policy's: the policy's cursor is drawn on the outputs alone.
-    #[default]
-    Theme,
-    /// An output's screen cast draws the policy's cursor into its frames, as a cast that
-    /// embeds the cursor does, and tells its consumer a cursor that draws nothing; a
-    /// window's cast and a cursor session keep the plain cursor.
-    Embed,
-    /// Every capture whose consumer draws the cursor itself (an output's or a window's
-    /// screen cast, a cursor session) gets the policy's cursor's picture as the cursor's
-    /// image (one that decorates the plain cursor with the plain cursor in front of it).
-    Image,
-}
-
-/// How the outputs show that something captures (`[capture] indicator`).
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(field_identifier, rename_all = "kebab-case")]
-pub(crate) enum IndicatorStyle {
-    /// A red badge at every output's top-right corner, on its scanout alone: no capture
-    /// shows it (`app::capture::indicator`).
-    #[default]
-    Badge,
-    /// Nothing.
-    None,
 }
 
 /// `[scheduler]`: how the outputs' renders start (m5a-plan T2; ADR-006 decision 9).
@@ -245,45 +177,30 @@ impl Default for SchedulerConfig {
 }
 
 /// `[input]`.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct InputConfig {
     pub(crate) gestures: gestures::Gestures,
     pub(crate) keyboard: KeyboardConfig,
-    pub(crate) pointer: PointerConfig,
-    pub(crate) touchpad: TouchpadConfig,
+    pub(crate) pointer: PointerOptions,
+    pub(crate) touchpad: TouchpadOptions,
     pub(crate) tablet: tablet::TabletConfig,
+    pub(crate) touch: touch::TouchConfig,
+    pub(crate) touch_gestures: gestures::ScreenGestures,
+    /// `[[input.device]]`, in the file's order.
+    pub(crate) devices: Vec<device::DeviceRule>,
 }
 
-impl InputConfig {
-    /// What the input devices are set to.
-    pub(crate) fn devices(&self) -> DeviceConfig {
-        let PointerConfig {
-            accel_profile,
-            accel_speed,
-            natural_scroll,
-        } = self.pointer;
-        let touchpad = &self.touchpad;
-        DeviceConfig {
-            pointer: PointerSettings {
-                accel_profile,
-                accel_speed,
-                natural_scroll,
-            },
-            touchpad: TouchpadSettings {
-                accel_profile: touchpad.accel_profile,
-                accel_speed: touchpad.accel_speed,
-                natural_scroll: touchpad.natural_scroll,
-                options: TouchpadOptions {
-                    tap: touchpad.tap,
-                    tap_drag: touchpad.tap_drag,
-                    drag_lock: touchpad.drag_lock,
-                    tap_button_map: touchpad.tap_button_map,
-                    click_method: touchpad.click_method,
-                    scroll_method: touchpad.scroll_method,
-                    disable_while_typing: touchpad.disable_while_typing,
-                    send_events: touchpad.send_events,
-                },
-            },
+impl Default for InputConfig {
+    fn default() -> Self {
+        Self {
+            gestures: gestures::Gestures::default(),
+            keyboard: KeyboardConfig::default(),
+            pointer: PointerOptions::default().or_defaults(),
+            touchpad: TouchpadOptions::default(),
+            tablet: tablet::TabletConfig::default(),
+            touch: touch::TouchConfig::default(),
+            touch_gestures: gestures::ScreenGestures::default(),
+            devices: Vec::new(),
         }
     }
 }
@@ -329,50 +246,6 @@ impl KeyboardConfig {
         )
         .is_some()
     }
-}
-
-/// `[input.pointer]`: the pointing devices' settings; what is not given is what libinput
-/// sets most devices to by default (set on every pointing device all the same).
-#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, garde::Validate)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(default, deny_unknown_fields)]
-#[garde(allow_unvalidated)]
-pub(crate) struct PointerConfig {
-    pub(crate) accel_profile: AccelProfile,
-    /// -1 to 1.
-    #[garde(range(min=-1.0,max=1.0))]
-    pub(crate) accel_speed: f64,
-    pub(crate) natural_scroll: bool,
-}
-
-/// `[input.touchpad]` inherits acceleration and natural scrolling from `[input.pointer]`.
-/// Other omitted settings restore each touchpad's libinput defaults.
-#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, garde::Validate)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(default, deny_unknown_fields)]
-#[garde(allow_unvalidated)]
-pub(crate) struct TouchpadConfig {
-    pub(crate) accel_profile: Option<AccelProfile>,
-    /// -1 to 1.
-    #[garde(range(min=-1.0,max=1.0))]
-    pub(crate) accel_speed: Option<f64>,
-    pub(crate) natural_scroll: Option<bool>,
-    /// Tapping clicks.
-    pub(crate) tap: Option<bool>,
-    /// Tap, then touch again to drag.
-    pub(crate) tap_drag: Option<bool>,
-    /// Keep a tap-and-drag active across a brief lift.
-    pub(crate) drag_lock: Option<bool>,
-    /// Buttons for one-, two- and three-finger taps (left, right, middle or left, middle, right).
-    pub(crate) tap_button_map: Option<TapButtonMap>,
-    /// Choose a physical click's button by area or finger count.
-    pub(crate) click_method: Option<ClickMethod>,
-    /// How touchpad motion produces scrolling.
-    pub(crate) scroll_method: Option<ScrollMethod>,
-    /// Suppress accidental input while typing.
-    pub(crate) disable_while_typing: Option<bool>,
-    /// Whether to send input, including automatic suspension with an external mouse.
-    pub(crate) send_events: Option<SendEvents>,
 }
 
 /// One `[[startup]]` command.
@@ -666,12 +539,16 @@ pub(crate) struct OutputsConfig {
     /// DP-2's HDR above 60 Hz at a lower depth, which its TEST_ONLY lets through (DSC, M5).
     #[garde(range(min = 1.0, max = 1000.0))]
     pub(crate) hdr_max_refresh_hz: f64,
+    /// Turn the laptop's own panel off while its lid is closed and another output shows the
+    /// desktop.
+    pub(crate) panel_off_when_lid_closed: bool,
 }
 
 impl Default for OutputsConfig {
     fn default() -> Self {
         Self {
             hdr_max_refresh_hz: 60.0,
+            panel_off_when_lid_closed: false,
         }
     }
 }

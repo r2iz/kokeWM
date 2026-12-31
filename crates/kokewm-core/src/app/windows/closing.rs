@@ -27,12 +27,20 @@
 //! frame, the title, the tints and the shadow, in the same image: [`decorated`]; judgment-log
 //! 139), and the decoration's glasses blur under it where it is drawn
 //! ([`crate::elements::ghost::GhostGlass`], held while the ghost lasts as the window's own:
-//! [`State::closing_windows`]); a ghost that cannot be dressed so shows the surfaces alone.
+//! [`State::closing_windows`]); a ghost that cannot be dressed so shows the surfaces alone. A
+//! window the user turned (wrot) leaves its ghost turned so, whatever closes it (the user's
+//! decision of 2026-12-28).
 //!
 //! A ghost draws from a snapshot, so the close's transition is a heavy effect (ADR-027
 //! decision 13): it runs only if the gate admits `Effect::Zap` (its trial marker, its GPU time
 //! budget), and the closes go at once otherwise. A ghost whose snapshot's copy koke-render
 //! dropped ends at once (J-1037: [`State::offscreen_dropped`]).
+//!
+//! A policy's own close effect that squeezes bends the ghost on squeezimize's mesh, so the
+//! closing commit asks the gate for `Effect::Squeezimize` too: refused, the ghost runs the
+//! rule's fallback; stopped on its way, it is drawn unbent for the rest of its time
+//! ([`State::scene_ghosts`]), as is one that goes on with the squeeze its window closed in
+//! (admitted as that began). How a ghost bends, turns or is shaded: `elements::scene::ghost_look`.
 //!
 //! An overlay panel that unmaps (or goes) fades out the same way, from a snapshot of its last
 //! contents, as config.toml's `[animations]` fade the overlay panels (m4-plan E4; Wayfire's
@@ -54,13 +62,17 @@ use std::rc::Rc;
 
 use koke_geom::{GlobalLogical, OutputFrame, Point, Rect, Scale120, Size};
 use koke_policy::contract::AnimationTrigger;
+use koke_render::ops::MeshPart;
 use smithay::backend::renderer::element::Id;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::utils::{Physical, Rectangle};
 use smithay::wayland::compositor::{BufferAssignment, SurfaceAttributes, with_states};
 
 pub(in crate::app) mod decorated;
 #[cfg(all(test, feature = "gpu-tests"))]
 mod gpu_tests;
+#[cfg(all(test, feature = "gpu-tests"))]
+pub(in crate::app) mod testing;
 
 use super::surface_tree_origin;
 use crate::app::State;
@@ -68,16 +80,18 @@ use crate::app::color::planned_colors;
 use crate::app::effects::Effect;
 use crate::app::policy::bridge;
 use crate::app::transitions::{self, AnimationCurve, AnimationEffect};
+use crate::capture::{AllNames, PictureOf};
 use crate::elements::effect::Radii;
-use crate::elements::ghost::GhostGlass;
+use crate::elements::ghost::{GhostGlass, GhostMask};
 use crate::elements::layer::ClientClip;
-use crate::elements::scene::SceneGhost;
+use crate::elements::scene::{SceneGhost, SceneSnapshot, UnsettledMask, frame_on_pixels};
 use crate::fx::{
-    CrossfadeId, EffectKind, EffectParams, GhostId, GhostPlace, Said, TransitionChoice,
-    TransitionSpec, Trigger,
+    CrossfadeId, EffectKind, EffectParams, GhostId, GhostLook, GhostPlace, ImageAtRest, Said,
+    TransitionChoice, TransitionSpec, Trigger, part_of,
 };
-use crate::geom_bridge::render_scale_to_smithay;
+use crate::geom_bridge::{rect_from_smithay, render_scale_to_smithay};
 use crate::input::OutputId;
+use crate::vk_smithay::VkRenderer;
 use crate::vk_smithay::renderer::layers::LayerRenderer;
 use crate::vk_smithay::renderer::snapshots::{
     LastImport, NoSeed, SeedContext, Snapshot, SnapshotSeed,
@@ -99,15 +113,21 @@ pub(crate) struct FxImage {
     pub(crate) id: Id,
     pub(crate) src: smithay::utils::Rectangle<f64, smithay::utils::Buffer>,
     pub(crate) glasses: Rc<[GhostGlass]>,
+    /// The masks of those glasses that a frame settled, drawing its ghost through them
+    /// ([`State::draw_ghost_masks`]).
+    pub(crate) masks: Vec<GhostMask<Snapshot>>,
     /// The window's client box in the image (its px, the snapshot's) and its rounded
     /// corners, for an image of its surfaces as they are: a ghost drawn from it shows that
     /// box alone, through them (`None`: the image whole).
     pub(crate) clip: Option<ClientClip>,
+    /// What it was taken of: which captures it is hidden from follows (`app::capture`'s
+    /// `hidden`).
+    pub(crate) of: Option<PictureOf>,
 }
 
 /// What a seed's snapshot is for.
 #[derive(Copy, Clone, Debug)]
-pub(crate) enum SeedFor {
+pub(crate) enum ImageFor {
     /// A ghost's image (a window that closed, a panel that unmapped).
     Ghost(GhostId),
     /// A crossfade's old contents: the part of the snapshot its window's geometry covered.
@@ -115,6 +135,13 @@ pub(crate) enum SeedFor {
         CrossfadeId,
         smithay::utils::Rectangle<f64, smithay::utils::Buffer>,
     ),
+}
+
+/// What a seed's snapshot is for, and what the seed was taken of.
+#[derive(Clone, Debug)]
+pub(crate) struct SeedFor {
+    pub(crate) image: ImageFor,
+    pub(crate) of: Option<PictureOf>,
 }
 
 /// A seed waiting for the renderer: what its snapshot is for (`W`), the decoration (of
@@ -132,10 +159,8 @@ pub(crate) struct WaitingSeed<W = SeedFor, T = VkTexture> {
 /// What a closing window's ghost starts from.
 pub(super) struct GhostStart {
     pub(super) seed: SnapshotSeed,
-    /// The window's frame where it rests.
-    pub(super) frame: Rect<f64, GlobalLogical>,
-    /// What the seed covers there.
-    pub(super) area: Rect<f64, GlobalLogical>,
+    /// The window's frame where it rests, and what the seed covers there.
+    pub(super) rest: ImageAtRest,
     /// What its image is dressed in, if it is.
     pub(super) decoration: Option<GhostDecoration<VkTexture>>,
     /// The window's client box in the seed's image and its rounded corners, if it is not
@@ -258,10 +283,6 @@ impl State {
         if choice == TransitionChoice::AtOnce {
             return;
         }
-        let revision = match &choice {
-            TransitionChoice::Declared(running) => self.fx.declared_revision(running.effect),
-            TransitionChoice::AtOnce | TransitionChoice::Animate(_) => None,
-        };
         let start = match self.ghost_start(id, true) {
             Ok(start) => start,
             Err(NoGhost::Seed(why)) => {
@@ -273,9 +294,21 @@ impl State {
         if !self.admit_heavy(Effect::Zap, now) {
             return;
         }
-        if let Some(ghost) = self.fx.close(id, start.frame, start.area, &choice, now) {
+        let choice = self.bending_admitted(choice, now);
+        let revision = match &choice {
+            TransitionChoice::Declared(running) => self.fx.declared_revision(running.effect),
+            TransitionChoice::AtOnce | TransitionChoice::Animate(_) => None,
+        };
+        let desk = self.windows.desk(id);
+        if let Some(ghost) = (self.fx).close(id, desk, start.rest, &choice, now) {
+            let texts =
+                (start.decoration.as_ref()).map_or_else(AllNames::default, |d| d.text_names());
+            let what = SeedFor {
+                image: ImageFor::Ghost(ghost),
+                of: self.picture_of_seed(id, texts),
+            };
             self.closing.seeds.push(WaitingSeed {
-                what: SeedFor::Ghost(ghost),
+                what,
                 seed: start.seed,
                 decoration: start.decoration,
                 clip: start.clip,
@@ -290,10 +323,29 @@ impl State {
                 declared,
                 revision,
                 fallback,
-                image: start.area,
+                image: start.rest.area,
             };
             self.freeze_close(ghost, freeze);
             self.redraw_moved();
+        }
+    }
+
+    /// `choice`, a close's; or what it says without its declared effect, if that bends the ghost
+    /// and the gate does not admit squeezimize now, whose mesh a bend is drawn on (as
+    /// [`State::admitted`] holds back a live window's).
+    fn bending_admitted(
+        &mut self,
+        choice: TransitionChoice,
+        now: koke_time::MonoTime,
+    ) -> TransitionChoice {
+        match choice {
+            TransitionChoice::Declared(declared)
+                if self.fx.bends_ghosts(declared.effect)
+                    && !self.admit_heavy(Effect::Squeezimize, now) =>
+            {
+                self.bending_admitted(*declared.otherwise, now)
+            }
+            choice => choice,
         }
     }
 
@@ -358,8 +410,13 @@ impl State {
         if !self.admit_heavy(Effect::Zap, now) {
             return;
         }
-        if let Some(ghost) = self.fx.fade_out(key, area, &choice, now) {
-            self.queue_seed(SeedFor::Ghost(ghost), seed, None);
+        let desk = self.outputs.desk_of(output);
+        if let Some(ghost) = self.fx.fade_out(key, desk, area, &choice, now) {
+            let what = SeedFor {
+                image: ImageFor::Ghost(ghost),
+                of: self.picture_of(surface),
+            };
+            self.queue_seed(what, seed, None);
             self.redraw_moved();
         }
     }
@@ -435,23 +492,48 @@ impl State {
         };
         // Where the surface tree started: inside the decoration kokeWM drew around it.
         let insets = record.shown_insets;
-        let tree = surface_tree_origin(
-            record.window(),
-            Point::new(frame.left() + insets.left, frame.top() + insets.top),
-        );
+        let corner = Point::new(frame.left() + insets.left, frame.top() + insets.top);
+        let tree = surface_tree_origin(record.window(), corner);
         // A dressed ghost's image lies on its output's pixels as the window's last frame did.
         let area = match (&decoration, output) {
             (Some(_), Some((_, out))) => decorated::dressed_area(&seed, tree, &out),
             _ => seed_area(&seed, tree),
         }
         .ok_or(NoGhost::Gone)?;
+        let mut rest = ImageAtRest::of(frame, area);
+        let drawn = output.and_then(|(output, out)| {
+            self.part_as_drawn(id, seed.bounds(), corner, output, out.scale())
+        });
+        rest.part = drawn.unwrap_or(rest.part);
         Ok(GhostStart {
             seed,
-            frame,
-            area,
+            rest,
             decoration,
             clip,
         })
+    }
+
+    /// The part of window `id`'s frame that its image over `bounds` (px from its surface tree's
+    /// origin) is on a mesh, as output `output`'s frames (of `scale`) lay the window's own on it;
+    /// its geometry rests at `corner`.
+    fn part_as_drawn(
+        &self,
+        id: WindowId,
+        bounds: Rectangle<i32, Physical>,
+        corner: Point<f64, GlobalLogical>,
+        output: OutputId,
+        scale: Scale120,
+    ) -> Option<MeshPart> {
+        let latest = self.ui_paint.latest_pieces(id, output);
+        // What the decoration rounds the client by, though a frame had no layer to round it in.
+        let radii = match latest.filter(|latest| latest.scale() == scale) {
+            Some(latest) => latest.client_radii(),
+            None => self.undressed_ghost_radii(id, output, scale),
+        };
+        let (window, rest) = (self.windows.get(id)?.window(), self.windows.rect(id)?);
+        let rounded = radii != Radii::SQUARE;
+        let frame = frame_on_pixels(window, rounded, corner, rest, (0, 0).into(), scale).ok()?;
+        Some(part_of(rect_from_smithay(bounds).ok()?.to_f64(), frame))
     }
 
     /// The corners a ghost of window `id`'s surfaces alone (not dressed in its decoration) on
@@ -501,14 +583,14 @@ impl State {
     /// The renderer could not have what the seed for `what` shows (its surfaces' latest
     /// contents went between the seed and its copy: judgment-log 141), which ends what it
     /// was for: said once.
-    pub(crate) fn seed_lost(&self, what: SeedFor) {
+    pub(crate) fn seed_lost(&self, what: &SeedFor) {
         let why = NoSeed::NothingLeft;
-        match what {
-            SeedFor::Ghost(ghost) => match self.closing.frozen.iter().find(|(g, _)| *g == ghost) {
+        match what.image {
+            ImageFor::Ghost(ghost) => match self.closing.frozen.iter().find(|(g, _)| *g == ghost) {
                 Some((_, freeze)) => closes_without_ghost(freeze.window, why),
                 None => tracing::debug!(%why, "a closing overlay panel has no ghost"),
             },
-            SeedFor::Crossfade(..) => {
+            ImageFor::Crossfade(..) => {
                 tracing::debug!(%why, "a crossfade goes without its old contents");
             }
         }
@@ -518,8 +600,8 @@ impl State {
     /// not, which ends what it was for), a ghost's holding the glasses `glasses` of its
     /// window's decoration (judgment-log 139; a crossfade's holds none) and showing `clip`,
     /// its window's client box in it through its rounded corners, if the image is the window's
-    /// surfaces as they are (UB4-7's rest). The submission that records the copy runs a
-    /// snapshot pass for the effect it is for.
+    /// surfaces as they are (UB4-7's rest). The submission that records the copy runs a snapshot
+    /// pass for the effect it is for.
     pub(crate) fn give_snapshot(
         &mut self,
         what: SeedFor,
@@ -527,24 +609,29 @@ impl State {
         glasses: Rc<[GhostGlass]>,
         clip: Option<ClientClip>,
     ) {
+        let SeedFor { image: what, of } = what;
         let (image, effect) = match what {
-            SeedFor::Ghost(_) => (
+            ImageFor::Ghost(_) => (
                 snapshot.map(|snapshot| FxImage {
                     src: smithay::utils::Rectangle::from_size(snapshot.content().to_f64()),
                     snapshot,
                     id: Id::new(),
                     glasses,
+                    masks: Vec::new(),
                     clip,
+                    of,
                 }),
                 Effect::Zap,
             ),
-            SeedFor::Crossfade(_, src) => (
+            ImageFor::Crossfade(_, src) => (
                 snapshot.map(|snapshot| FxImage {
                     snapshot,
                     id: Id::new(),
                     src,
                     glasses: Rc::from([]),
+                    masks: Vec::new(),
                     clip,
+                    of,
                 }),
                 Effect::Crossfade,
             ),
@@ -553,15 +640,42 @@ impl State {
             self.effect_snapshot_queued(effect);
         }
         match what {
-            SeedFor::Ghost(ghost) => self.fx.give_ghost_image(ghost, image),
-            SeedFor::Crossfade(crossfade, _) => self.fx.give_crossfade_image(crossfade, image),
+            ImageFor::Ghost(ghost) => self.fx.give_ghost_image(ghost, image),
+            ImageFor::Crossfade(crossfade, _) => self.fx.give_crossfade_image(crossfade, image),
         }
         self.redraw_moved();
     }
 
+    /// The masks that output's frame of `scene` is the first to draw its ghosts' glasses through
+    /// (after their admission: `State::paint_ui_decorations`), each drawn for the frame's
+    /// submission if the frame admitted it, and given to `scene`; one past the frame's room, or
+    /// that `vk` cannot draw, is settled as none, and its glass shows its tint alone. Call once
+    /// the frame's other images are made: the pool's room is theirs first.
+    pub(crate) fn draw_ghost_masks(&mut self, vk: &mut VkRenderer, scene: &mut SceneSnapshot) {
+        for ghost in &mut scene.ghosts {
+            let unsettled = std::mem::take(&mut ghost.glass.unsettled);
+            if unsettled.is_empty() {
+                continue;
+            }
+            let mut images = self.fx.ghost_images_mut();
+            let Some(image) = images.find(|image| image.snapshot.key() == ghost.key) else {
+                continue;
+            };
+            for UnsettledMask { glass, admitted } in unsettled {
+                let Some(glass) = image.glasses.iter().find(|held| held.is(&glass)) else {
+                    continue;
+                };
+                let drawn = admitted.then(|| decorated::glass_mask(vk, &image.snapshot, glass));
+                let mask = GhostMask::of(glass, drawn.flatten());
+                ghost.glass.masks.push(mask.named(Snapshot::key));
+                image.masks.push(mask);
+            }
+        }
+    }
+
     /// koke-render dropped `draws` (it could not record them, or a draw they sample): the
     /// ghosts and crossfades whose snapshots they copy show nothing known, and end at once
-    /// (J-1037).
+    /// (J-1037); a ghost that lost a mask of its glasses alone goes on without that blur.
     pub(crate) fn offscreen_dropped(&mut self, draws: &[koke_render::OffscreenDraw]) {
         if draws.is_empty() {
             return;
@@ -572,6 +686,14 @@ impl State {
                 .draw()
                 .is_some_and(|draw| draws.contains(&draw))
         });
+        for image in self.fx.ghost_images_mut() {
+            for mask in &mut image.masks {
+                let draw = mask.image.as_ref().and_then(Snapshot::draw);
+                if draw.is_some_and(|draw| draws.contains(&draw)) {
+                    mask.image = None;
+                }
+            }
+        }
         self.redraw_moved();
     }
 
@@ -616,22 +738,39 @@ impl State {
     ) -> (Vec<SceneGhost>, Vec<SceneGhost>) {
         let (mut windows, mut panels) = (Vec::new(), Vec::new());
         let out = self.output_frame(output);
-        for ghost in self.fx.ghosts(output, area, target) {
-            let scene = SceneGhost {
-                key: ghost.image.snapshot.key(),
-                id: ghost.image.id.clone(),
-                content: ghost.image.snapshot.content(),
-                drawn: ghost.drawn,
-                alpha: ghost.alpha as f32,
-                decodes: ghost.image.snapshot.decodes().to_vec(),
-                glass: Default::default(),
-                clip: ghost.image.clip,
-            };
+        let desk = self.outputs.desk_of(output);
+        let bends = self.effects.may_run(Effect::Squeezimize);
+        let drawn = self
+            .fx
+            .ghosts(output, desk, area, target, bends)
+            .into_iter();
+        let drawn: Vec<_> = drawn
+            .map(|ghost| {
+                let masks = ghost.image.masks.iter();
+                let masks: Vec<_> = masks.map(|mask| mask.named(Snapshot::key)).collect();
+                let scene = SceneGhost {
+                    key: ghost.image.snapshot.key(),
+                    id: ghost.image.id.clone(),
+                    content: ghost.image.snapshot.content(),
+                    drawn: ghost.drawn,
+                    alpha: ghost.alpha as f32,
+                    decodes: ghost.image.snapshot.decodes().to_vec(),
+                    glass: Default::default(),
+                    clip: ghost.image.clip,
+                    look: ghost.look,
+                };
+                (ghost.place, scene, ghost.image.glasses.clone(), masks)
+            })
+            .collect();
+        for (place, mut scene, glasses, masks) in drawn {
+            scene.look = scene
+                .look
+                .and_then(|look| self.drawn_ghost_look(output, look));
             let scene = match &out {
-                Some(out) => scene.with_glasses(ghost.image.glasses.clone(), out),
+                Some(out) => scene.with_glasses(glasses, masks, out),
                 None => scene,
             };
-            match ghost.place {
+            match place {
                 GhostPlace::Window => windows.push(scene),
                 GhostPlace::Surface => panels.push(scene),
             }
@@ -640,6 +779,17 @@ impl State {
             self.effect_drawn(output, Effect::Zap);
         }
         (windows, panels)
+    }
+
+    /// `look`, a ghost's, as output `output` draws it on this frame; `None` if nothing of it is
+    /// left but a move, a scale and a fade ([`GhostLook::resolved`]): the gate holds back the
+    /// mesh, no pipeline of its shader is ready.
+    fn drawn_ghost_look(&mut self, output: OutputId, look: GhostLook) -> Option<GhostLook> {
+        let visual = self.drawn_look(output, look.visual);
+        if visual.squeeze.is_some() {
+            self.effect_drawn(output, Effect::Squeezimize);
+        }
+        GhostLook { visual, ..look }.resolved()
     }
 }
 

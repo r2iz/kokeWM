@@ -61,23 +61,12 @@ fn open_in(state: &Path, id: &str) -> Trials<Fx> {
     })
 }
 
-/// How many times [`reopen_in`] tries, a millisecond apart (at least 10 s): far longer than a
-/// child takes from its fork to its exec, even on a loaded machine.
-const REOPEN_TRIES: usize = 10_000;
-
-/// Opens the markers in `state` again, after an earlier `Trials` there was dropped: while a
-/// child another test forked still holds the lock (its copy of the descriptor, until it
-/// execs: `a_next_session_waits_out_a_forked_childs_copy_of_the_lock`), the directory is
-/// tried again, up to [`REOPEN_TRIES`] times.
 fn reopen_in(state: &Path, id: &str) -> Trials<Fx> {
-    for _ in 1..REOPEN_TRIES {
-        let trials = open_in(state, id);
-        if trials.markers() != Markers::Off(MarkersOff::Held) {
-            return trials;
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    open_in(state, id)
+    Trials::reopen(|| TrialPlace {
+        state: Some(state),
+        bypass: false,
+        build: build(id),
+    })
 }
 
 fn trial_dir(state: &TempDir) -> std::path::PathBuf {

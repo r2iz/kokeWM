@@ -10,9 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use koke_color::{AdaptTarget, TargetGamut};
-use koke_geom::{
-    GeomError, GlobalLogical, Homography, OutputFrame, OutputPhysical, Point, Rect, Size,
-};
+use koke_geom::{GeomError, GlobalLogical, Homography, OutputFrame, OutputPhysical, Point, Rect};
 use koke_render::ops::TextureColor;
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::solid::SolidColorRenderElement;
@@ -32,17 +30,19 @@ use super::effect::{BackdropEffect, EffectRenderer, PlaneEffect, Radii, RoundedA
 use super::image::ImageElement;
 use super::mirrored::MirroredElement;
 use super::overview::overview_elements;
+use super::pixels::PixelsElement;
 use super::plane::{PlaneElement, ShapeElement};
 use super::scanout::{ScanoutElement, ScanoutShapeElement, ScanoutTexture};
 use super::scene::{
     CaptureContent, EffectNamespace, OutputElement, OverlayKey, ScanoutShape, SceneAnnotations,
     SceneBackdrop, SceneCover, SceneCursor, SceneCursorDecoration, SceneElements, SceneFade,
     SceneImage, SceneIndicator, SceneLayer, SceneOverlay, ScenePost, SceneScanoutShape,
-    SceneSnapPreview, SceneSnapshot, SceneSolid, SceneWindow, SurfaceElement,
+    SceneSnapPreview, SceneSnapshot, SceneSolid, SceneSurface, SceneWindow, SurfaceElement,
     estimate_window_element_count, fullscreen_elements, fullscreen_elements_into, layer_elements,
     lock_surface_elements, surface_elements, surface_elements_into, surface_tree_elements,
     surface_tree_surfaces, window_elements,
 };
+use super::withheld::{Withheld, blacked_out};
 use crate::geom_bridge::{
     buffer_size_to_smithay, point_to_smithay, rect_to_smithay, render_scale_to_smithay,
 };
@@ -121,7 +121,7 @@ impl OverlayCache {
     }
 
     /// The id of the cursor's element.
-    #[cfg(all(test, feature = "gpu-tests"))]
+    #[cfg(test)]
     pub(crate) fn cursor_id(&self) -> &Id {
         self.cursor.id()
     }
@@ -248,11 +248,10 @@ impl OverlayCache {
     }
 }
 
-/// The elements of `scene` on `out`, front to back: the capture indicator's badge while it
-/// shows and a pick's cover (drawn on the scanout alone: `elements::scanout`), then by
-/// [`SceneLayer::FRONT_TO_BACK`]: the cursor (one `CursorElement` of an image, or of a
+/// The elements of `scene` on `out`, front to back: the panels that the cursor must not hide,
+/// then by [`SceneLayer::FRONT_TO_BACK`]: the cursor (one `CursorElement` of an image, or of a
 /// client's surface tree: [`surface_tree_surfaces`]; drawn into the cursor tile, not the
-/// scene), the drag's icon
+/// scene), what else the scanout alone shows ([`scanout_elements`]), the drag's icon
 /// (a surface tree: [`surface_tree_elements`]), the overlays, the input method's popups
 /// (surface trees), then the layer-shell surfaces of the overlay layer, the cube while it
 /// shows ([`cube_elements`]: nothing behind its opaque background), the fullscreen
@@ -296,7 +295,65 @@ where
     let color = SceneColor {
         surfaces: scene.surface_colors.clone(),
         target,
+        withheld: Withheld::default(),
     };
+    let mut elements = Vec::new();
+    elements.extend(
+        panel_elements(r, &scene.scanout_panels, cache)
+            .into_iter()
+            .map(OutputElement::Scanout),
+    );
+    let under_cursor = scanout_elements(scene, out)
+        .map(ScanoutElement::ready)
+        .map(OutputElement::Scanout)
+        .collect();
+    let shown = shown_elements(r, scene, out, cache, &color, under_cursor)?;
+    elements.extend(shown.elements);
+    Ok(SceneElements {
+        elements,
+        unplaced: shown.unplaced,
+    })
+}
+
+/// As [`output_elements_at`] for a scene of the captures' own (ADR-045 decision 3): what
+/// `withheld` names is black, what only the scanout shows is left out, and so is what would
+/// leave a part of this scene in the display's ([`OutputElement::writes_shared`]).
+pub(crate) fn redacted_elements<R>(
+    r: &mut R,
+    scene: &SceneSnapshot,
+    withheld: &Withheld,
+    out: &OutputFrame,
+    cache: &mut OverlayCache,
+    target: AdaptTarget,
+) -> Result<SceneElements<R>, R::Error>
+where
+    R: EffectRenderer + ImportAll + ImportMem,
+    R::TextureId: Clone + 'static,
+{
+    let color = SceneColor {
+        surfaces: scene.surface_colors.clone(),
+        target,
+        withheld: withheld.clone(),
+    };
+    let mut shown = shown_elements(r, scene, out, cache, &color, Vec::new())?;
+    shown.elements.retain(|e| !e.writes_shared());
+    Ok(shown)
+}
+
+/// The elements of `scene` on `out` that the captures show too, front to back, in `color`, and
+/// `under_cursor`, what only the scanout shows, right under the cursor.
+fn shown_elements<R>(
+    r: &mut R,
+    scene: &SceneSnapshot,
+    out: &OutputFrame,
+    cache: &mut OverlayCache,
+    color: &SceneColor,
+    under_cursor: Vec<OutputElement<R>>,
+) -> Result<SceneElements<R>, R::Error>
+where
+    R: EffectRenderer + ImportAll + ImportMem,
+    R::TextureId: Clone + 'static,
+{
     let cursor_image = scene
         .cursor
         .iter()
@@ -310,38 +367,22 @@ where
     cache.retain(&kept);
     let mut elements = Vec::with_capacity(estimate_window_element_count::<R>(scene));
     let mut unplaced = Vec::new();
-    if let Some(indicator) = &scene.indicator {
-        elements.extend(
-            indicator_element(indicator, out)
-                .map(ScanoutElement::shapes)
-                .map(OutputElement::Scanout),
-        );
-    }
-    elements.extend(
-        panel_elements(r, &scene.scanout_panels, cache)
-            .into_iter()
-            .map(OutputElement::Scanout),
-    );
-    elements.extend(
-        scene
-            .scanout_shapes
-            .iter()
-            .filter_map(|shape| scanout_shape_element(shape, out))
-            .map(ScanoutElement::shapes)
-            .map(OutputElement::Scanout),
-    );
     if let Some(post) = &scene.post {
         elements.push(OutputElement::Solid(post_marker(post, out)));
     }
+    let mut under_cursor = under_cursor;
     for layer in SceneLayer::FRONT_TO_BACK {
         let shown: Vec<OverlayRef<'_>> = match layer {
             SceneLayer::Cursor => {
-                cache.cursor.hdr_pixels(scene.hdr_cursor.as_ref());
+                cache.cursor.encoded_pixels(scene.encoded_cursor.as_ref());
+                let offered = offered_picture(scene, out, cache);
                 let pieces = match &scene.cursor {
                     None => Vec::new(),
+                    // The picture offered holds the plain cursor.
+                    Some(_) if offered.is_some() => Vec::new(),
                     Some(SceneCursor::Image(image)) => match image_element(r, image, out, cache)? {
                         Ok(element) => {
-                            let memory = if scene.hdr_cursor.is_some() {
+                            let memory = if scene.encoded_cursor.is_some() {
                                 None
                             } else {
                                 cache.cursor.memory(image)
@@ -365,10 +406,14 @@ where
                 let plain_was = cache.cursor.commit();
                 let policy_was = cache.policy_cursor.commit();
                 // A cursor of the policy's: in the tile under the plain cursor (which may be
-                // on its plane), or instead of it (m6-plan 4.8, 12 の 27).
+                // on its plane), or instead of it (m6-plan 4.8, 12 の 27); or in the picture
+                // offered to the plane, alone or with the plain cursor over it.
+                let mut pieces = pieces;
                 let mut picture = None;
-                if let Some(decoration) = &scene.cursor_decoration {
-                    let hdr = target.gamut() == TargetGamut::Bt2020;
+                if let Some(pixels) = offered {
+                    pieces.push(CursorPiece::Pixels(pixels));
+                } else if let Some(decoration) = &scene.cursor_decoration {
+                    let hdr = color.target.gamut() == TargetGamut::Bt2020;
                     match policy_cursor_plane(r, decoration, out, cache, hdr)? {
                         Ok(plane) => picture = plane.map(CursorPiece::Picture),
                         Err(e) => unplaced.push(e),
@@ -378,8 +423,8 @@ where
                 // Smithay draws an element only where the frame's damage touches it, and the
                 // tile is composited anew from the elements a frame draws, so damage under
                 // one of two elements would leave the other out of the tile (and of the
-                // captures that embed it). Offered to the cursor plane, the plain cursor is
-                // its own element, and the policy's, never offered, is alone in the tile.
+                // captures that embed it). Offered to the cursor plane, the cursor there is its
+                // own element, and one of the policy's that decorates it is alone in the tile.
                 let (mut plain, mut policy) = if cache.cursor.offers() {
                     let plain = cache.cursor.element(pieces, scale);
                     let policy = cache
@@ -387,7 +432,6 @@ where
                         .element(picture.into_iter().collect(), scale);
                     (plain, policy)
                 } else {
-                    let mut pieces = pieces;
                     pieces.extend(picture);
                     (cache.cursor.element(pieces, scale), None)
                 };
@@ -407,10 +451,11 @@ where
                 cache.cursors_shown = shown;
                 elements.extend(plain.map(OutputElement::Cursor));
                 elements.extend(policy.map(OutputElement::Cursor));
+                elements.append(&mut under_cursor);
                 if let Some(icon) = &scene.drag_icon {
-                    let icon = surface_tree_elements(r, icon, out, &color);
-                    elements.extend(icon.elements);
-                    unplaced.extend(icon.unplaced);
+                    let drawn = tree_elements(r, icon, scene, out, color);
+                    elements.extend(drawn.elements);
+                    unplaced.extend(drawn.unplaced);
                 }
                 continue;
             }
@@ -427,7 +472,7 @@ where
                 };
                 if let Some(tree) = &lock.surface {
                     let surface =
-                        lock_surface_elements(r, tree, out, scene.scanout.as_ref(), &color);
+                        lock_surface_elements(r, tree, out, scene.scanout.as_ref(), color);
                     elements.extend(surface.elements);
                     unplaced.extend(surface.unplaced);
                 }
@@ -441,19 +486,19 @@ where
                 // cube drawing its faces itself, or a declared mode's nodes (O2).
                 let mut opaque = false;
                 if let Some(overview) = &scene.overview {
-                    let drawn = overview_elements(r, overview, out, scene.effects, &color);
+                    let drawn = overview_elements(r, overview, out, scene.effects, color);
                     elements.extend(drawn.elements);
                     unplaced.extend(drawn.unplaced);
                     opaque |= overview.hides_behind();
                 }
                 if let Some(cube) = &scene.cube {
-                    let drawn = cube_elements(r, cube, scene, out, scene.effects, &color);
+                    let drawn = cube_elements(r, cube, scene, out, scene.effects, color);
                     elements.extend(drawn.elements);
                     unplaced.extend(drawn.unplaced);
                     opaque |= cube.background.color.a() >= 1.0;
                 }
                 if let Some(declared) = &scene.declared {
-                    let drawn = declared_elements(r, declared, scene, out, scene.effects, &color);
+                    let drawn = declared_elements(r, declared, scene, out, scene.effects, color);
                     elements.extend(drawn.elements);
                     unplaced.extend(drawn.unplaced);
                     opaque |= declared.hides_behind();
@@ -466,9 +511,9 @@ where
             }
             SceneLayer::Windows => {
                 if scene.client_glasses.is_empty() {
-                    surface_elements_into(r, scene, out, &color, &mut elements, &mut unplaced);
+                    surface_elements_into(r, scene, out, color, &mut elements, &mut unplaced);
                 } else {
-                    let windows = surface_elements(r, scene, out, &color);
+                    let windows = surface_elements(r, scene, out, color);
                     elements.extend(scene.client_glasses.behind(scene, windows.elements));
                     unplaced.extend(windows.unplaced);
                 }
@@ -476,16 +521,16 @@ where
             }
             SceneLayer::Fullscreen => {
                 if scene.client_glasses.is_empty() {
-                    fullscreen_elements_into(r, scene, out, &color, &mut elements, &mut unplaced);
+                    fullscreen_elements_into(r, scene, out, color, &mut elements, &mut unplaced);
                 } else {
-                    let windows = fullscreen_elements(r, scene, out, &color);
+                    let windows = fullscreen_elements(r, scene, out, color);
                     elements.extend(scene.client_glasses.behind(scene, windows.elements));
                     unplaced.extend(windows.unplaced);
                 }
                 continue;
             }
             SceneLayer::Overlay | SceneLayer::Top | SceneLayer::Bottom | SceneLayer::Background => {
-                let panels = layer_elements(r, scene, layer, out, &color);
+                let panels = layer_elements(r, scene, layer, out, color);
                 elements.extend(scene.client_glasses.behind(scene, panels.elements));
                 unplaced.extend(panels.unplaced);
                 continue;
@@ -511,7 +556,7 @@ where
             }
             SceneLayer::ImePopup => {
                 for tree in &scene.ime_popups {
-                    let popup = surface_tree_elements(r, tree, out, &color);
+                    let popup = tree_elements(r, tree, scene, out, color);
                     elements.extend(scene.client_glasses.behind(scene, popup.elements));
                     unplaced.extend(popup.unplaced);
                 }
@@ -533,6 +578,26 @@ where
         );
     }
     Ok(SceneElements { elements, unplaced })
+}
+
+/// The elements of the surface tree of `tree` (a drag's icon, an input method's popup) in
+/// `scene` on `out`, black if it is withheld.
+fn tree_elements<R>(
+    r: &mut R,
+    tree: &SceneSurface,
+    scene: &SceneSnapshot,
+    out: &OutputFrame,
+    color: &SceneColor,
+) -> SceneElements<R>
+where
+    R: EffectRenderer + ImportAll,
+    R::TextureId: Clone + 'static,
+{
+    let mut placed = surface_tree_elements(r, tree, out, color);
+    if color.withheld.hides_tree(&tree.surface) {
+        placed.elements = blacked_out(placed.elements, None, out, scene.effects);
+    }
+    placed
 }
 
 /// The pieces of a client's cursor surface tree (`surfaces`, front to back) in their colors
@@ -560,7 +625,8 @@ where
 /// theme image, or its surface tree) drawn into the scene, not into a cursor tile; or the
 /// picture of a cursor of the policy's stretched over its rectangle as the tile stretches it
 /// (its colors as declared: a capture's cursor is SDR content), the plain cursor's image in
-/// front of it if it has one (judgment-log 140). The surfaces are drawn in their colors as an
+/// front of it if it has one (judgment-log 140); or nothing, in place of a window withheld (its
+/// black is the offscreen's ground). The surfaces are drawn in their colors as an
 /// output of `color`'s target shows them (J-2918; a window's capture in the app encodes its
 /// raw layer instead). What cannot be placed is reported in `unplaced`; fails if an image
 /// cannot be imported.
@@ -580,7 +646,7 @@ where
         SceneCursor::Surface(_) => None,
     };
     let kept: Vec<OverlayKey> = match content {
-        CaptureContent::Window(_) => Vec::new(),
+        CaptureContent::Window(_) | CaptureContent::Withheld => Vec::new(),
         CaptureContent::Cursor(cursor) => plain_key(cursor).into_iter().collect(),
         CaptureContent::PolicyCursor { picture, plain } => std::iter::once(picture.picture.key)
             .chain(plain.as_ref().and_then(plain_key))
@@ -606,6 +672,10 @@ where
                 color,
             )
         }
+        CaptureContent::Withheld => SceneElements {
+            elements: Vec::new(),
+            unplaced: Vec::new(),
+        },
         CaptureContent::Cursor(cursor) => own_cursor_elements(r, cursor, out, cache, color)?,
         CaptureContent::PolicyCursor { picture, plain } => {
             let mut placed = match plain {
@@ -719,6 +789,20 @@ fn snap_preview_elements(
         .chain([fill])
         .filter_map(|(id, shape)| ShapeElement::new(id, CommitCounter::default(), shape))
         .collect())
+}
+
+/// What `scene` shows on the scanout alone (`elements::scanout`) under the cursor, front to
+/// back: the capture indicator's badge, the policy's overlays, then a pick's cover and the
+/// bell's flashes.
+fn scanout_elements(
+    scene: &SceneSnapshot,
+    out: &OutputFrame,
+) -> impl Iterator<Item = ScanoutShapeElement> {
+    let badge = (scene.indicator.as_ref()).and_then(|badge| indicator_element(badge, out));
+    badge
+        .into_iter()
+        .chain(scene.scanout_overlays.iter().cloned())
+        .chain((scene.scanout_shapes.iter()).filter_map(|s| scanout_shape_element(s, out)))
 }
 
 /// The marker of an output's post-processing ([`ScenePost`]): transparent, over all of the
@@ -956,12 +1040,24 @@ where
     Ok(Ok(element))
 }
 
+/// The element of [`SceneSnapshot::plane_picture`] while the cursor plane is offered: its pixels
+/// as the plane copies them, with no texture (what a frame offers changes as fast as the
+/// cursor's tree moves).
+fn offered_picture(
+    scene: &SceneSnapshot,
+    out: &OutputFrame,
+    cache: &mut OverlayCache,
+) -> Option<PixelsElement> {
+    let picture = (cache.cursor.offers()).then(|| scene.plane_picture(out))??;
+    let size = (picture.size.w(), picture.size.h());
+    (cache.cursor).pixels(&picture.pixels, size, point_to_smithay(picture.corner))
+}
+
 /// The plane of a cursor of the policy's on `out` (m6-plan 4.8; the cursor tile's piece, or a
 /// capture's own image of it): its picture's texture stretched over its rectangle at the
-/// output's scale, its corner on the output's pixel grid, at least a pixel a side (a
-/// replacement never hides the plain cursor with nothing drawn), its colors multiplied by its
-/// brightness on an HDR output (`hdr`); `None` if its place cannot be made. Fails if the
-/// picture cannot be imported.
+/// output's scale ([`SceneCursorDecoration::shown_size`]), its corner on the output's pixel
+/// grid, its colors multiplied by its brightness on an HDR output (`hdr`); `None` if its place
+/// cannot be made. Fails if the picture cannot be imported.
 fn policy_cursor_plane<R>(
     r: &mut R,
     decoration: &SceneCursorDecoration,
@@ -973,19 +1069,11 @@ where
     R: EffectRenderer + ImportAll + ImportMem,
     R::TextureId: Clone + 'static,
 {
-    let corner = match out.snap(decoration.rect.origin()) {
+    let corner = match out.snap(decoration.picture.loc) {
         Ok(corner) => corner,
         Err(e) => return Ok(Err(e)),
     };
-    let scale = out.scale().as_f64();
-    let size = Size::new(
-        (decoration.rect.width() * scale).round().max(1.0),
-        (decoration.rect.height() * scale).round().max(1.0),
-    );
-    let Some(area) = size
-        .ok()
-        .filter(|s| !s.is_empty())
-        .and_then(|s| Rect::new(corner.to_f64(), s).ok())
+    let Ok(area) = (decoration.shown_size(out.scale())).and_then(|size| Rect::new(corner, size))
     else {
         return Ok(Ok(None));
     };
@@ -1007,7 +1095,7 @@ where
         Rectangle::from_size((f64::from(picture.size.w()), f64::from(picture.size.h())).into());
     let effect = PlaneEffect {
         area: RoundedArea {
-            rect: area,
+            rect: area.to_f64(),
             radii: Radii::SQUARE,
         },
         transform: Homography::identity(),
@@ -1066,10 +1154,11 @@ mod tests {
     use crate::elements::color::SceneColor;
     use crate::elements::cursor::CursorPiece;
     use crate::elements::effect::{BackdropEffect, Radii, RoundedArea, SdfShape};
+    use crate::elements::scanout::ScanoutShapeElement;
     use crate::elements::scene::{
-        CaptureContent, OutputElement, OverlayKey, PostWarp, SceneBackdrop, SceneCover,
-        SceneCursor, SceneImage, SceneLock, SceneOverlay, ScenePost, SceneSnapPreview,
-        SceneSnapshot, SceneSolid, SceneSurface, SceneWindow,
+        CaptureContent, OutputElement, OverlayKey, PostWarp, ScanoutShape, SceneBackdrop,
+        SceneCover, SceneCursor, SceneImage, SceneIndicator, SceneLock, SceneOverlay, ScenePost,
+        SceneScanoutShape, SceneSnapPreview, SceneSnapshot, SceneSolid, SceneSurface, SceneWindow,
     };
     use crate::testkit::client::{ClientSurface, TestClient};
     use crate::testkit::fixture::Fixture;
@@ -1240,14 +1329,17 @@ mod tests {
             client_glasses: Default::default(),
             indicator: None,
             scanout_panels: Vec::new(),
+            scanout_overlays: Vec::new(),
             scanout_shapes: Vec::new(),
             annotations: None,
             cursor_decoration: None,
             post: None,
             cube: None,
             declared: None,
+            sky: None,
             scanout: None,
-            hdr_cursor: None,
+            encoded_cursor: None,
+            joined_cursor: None,
             surface_colors: None,
             ghosts: Vec::new(),
             overlay_ghosts: Vec::new(),
@@ -1272,6 +1364,7 @@ mod tests {
             ime_popups: Vec::new(),
             snap_preview: None,
             captures: Vec::new(),
+            redacted: Vec::new(),
             effects: Default::default(),
             fade: None,
             overview: None,
@@ -1522,14 +1615,17 @@ mod tests {
             client_glasses: Default::default(),
             indicator: None,
             scanout_panels: Vec::new(),
+            scanout_overlays: Vec::new(),
             scanout_shapes: Vec::new(),
             annotations: None,
             cursor_decoration: None,
             post: None,
             cube: None,
             declared: None,
+            sky: None,
             scanout: None,
-            hdr_cursor: None,
+            encoded_cursor: None,
+            joined_cursor: None,
             surface_colors: None,
             ghosts: Vec::new(),
             overlay_ghosts: Vec::new(),
@@ -1553,6 +1649,7 @@ mod tests {
             ime_popups: Vec::new(),
             snap_preview: None,
             captures: Vec::new(),
+            redacted: Vec::new(),
             effects: Default::default(),
             fade: None,
             overview: None,
@@ -1577,6 +1674,66 @@ mod tests {
             phys(151, 75, 96, 72),
             "the icon"
         );
+    }
+
+    /// ADR-047: the cursor lies in front of all that the scanout alone shows, as a cursor on
+    /// its plane does, but for the panels that it must not hide; and all of it is in front of
+    /// the scene.
+    #[test]
+    fn the_cursor_is_in_front_of_what_the_scanout_alone_shows_but_the_panels() {
+        let shape = |x: f64| ScanoutShape::Fill {
+            rect: rect(x, 0.0, 20.0, 20.0),
+            radius: 0.0,
+            color: Color32F::BLACK,
+        };
+        let element = |x: f64| {
+            let area = RoundedArea {
+                rect: Rect::from_edges(x, 0.0, x + 20.0, 20.0).unwrap(),
+                radii: Radii::SQUARE,
+            };
+            let color = Color32F::BLACK;
+            ScanoutShapeElement::group(vec![SdfShape::Fill { area, color }]).unwrap()
+        };
+        let (panel, overlay) = (element(0.0), element(4.0));
+        let (badge, cover, flash) = (Id::new(), Id::new(), Id::new());
+        let cursor = pixels(4, 4);
+        let scene = SceneSnapshot {
+            scanout_panels: vec![panel.clone()],
+            indicator: Some(SceneIndicator {
+                id: badge.clone(),
+                center: Point::new(10.0, 10.0),
+                radius: 8.0,
+                color: Color32F::BLACK,
+            }),
+            scanout_overlays: vec![overlay.clone()],
+            scanout_shapes: [(&cover, 6.0), (&flash, 8.0)]
+                .map(|(id, x)| SceneScanoutShape {
+                    id: id.clone(),
+                    shape: shape(x),
+                })
+                .into(),
+            cursor: Some(SceneCursor::Image(image(2, &cursor, (4, 4), (5.0, 5.0)))),
+            overlays: vec![solid(1, rect(10.0, 10.0, 20.0, 20.0), 0.5)],
+            ..SceneSnapshot::default()
+        };
+        let mut renderer = RecordingRenderer::new();
+        let mut cache = OverlayCache::new();
+        for offered in [false, true] {
+            cache.offer_cursor_plane(offered);
+            let elements = elements(&mut renderer, &scene, &frame(120), &mut cache);
+            let shown = ids(&elements);
+            let front = [
+                panel.id(),
+                &cache.cursor_id().clone(),
+                &badge,
+                overlay.id(),
+                &cover,
+                &flash,
+            ];
+            assert_eq!(shown[..6], front.map(Id::clone), "offered: {offered}");
+            assert_eq!(shown.len(), 7, "then the scene");
+            assert!(matches!(elements[1], OutputElement::Cursor(_)));
+        }
     }
 
     /// m2-plan 3.16 and I6: the input method's candidate window is drawn under the cursor and
@@ -1914,14 +2071,17 @@ mod tests {
             client_glasses: Default::default(),
             indicator: None,
             scanout_panels: Vec::new(),
+            scanout_overlays: Vec::new(),
             scanout_shapes: Vec::new(),
             annotations: None,
             cursor_decoration: None,
             post: None,
             cube: None,
             declared: None,
+            sky: None,
             scanout: None,
-            hdr_cursor: None,
+            encoded_cursor: None,
+            joined_cursor: None,
             surface_colors: None,
             ghosts: Vec::new(),
             overlay_ghosts: Vec::new(),
@@ -1946,6 +2106,7 @@ mod tests {
             ime_popups: Vec::new(),
             snap_preview: None,
             captures: Vec::new(),
+            redacted: Vec::new(),
             effects: Default::default(),
             fade: None,
             overview: None,
@@ -1987,14 +2148,17 @@ mod tests {
             client_glasses: Default::default(),
             indicator: None,
             scanout_panels: Vec::new(),
+            scanout_overlays: Vec::new(),
             scanout_shapes: Vec::new(),
             annotations: None,
             cursor_decoration: None,
             post: None,
             cube: None,
             declared: None,
+            sky: None,
             scanout: None,
-            hdr_cursor: None,
+            encoded_cursor: None,
+            joined_cursor: None,
             surface_colors: None,
             ghosts: Vec::new(),
             overlay_ghosts: Vec::new(),
@@ -2018,6 +2182,7 @@ mod tests {
             ime_popups: Vec::new(),
             snap_preview: None,
             captures: Vec::new(),
+            redacted: Vec::new(),
             effects: Default::default(),
             fade: None,
             overview: None,
@@ -2211,7 +2376,7 @@ mod tests {
         let picture = pixels(8, 8);
         let content = CaptureContent::PolicyCursor {
             picture: SceneCursorDecoration {
-                rect: rect(0.0, 0.0, 16.0, 16.0),
+                size: Size::new(16.0, 16.0).expect("a size"),
                 replaces: false,
                 brightness: 2.0,
                 picture: image(u64::MAX, &picture, (8, 8), (0.0, 0.0)),

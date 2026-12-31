@@ -13,8 +13,9 @@ use koke_color::{
     SurfaceDecode, TargetGamut, Tf,
 };
 use koke_geom::{Affine2, Homography, Point, Rect, Size};
-use koke_render::ops::{BlendMode, ImageAnchor, TextureColor, UserValues};
+use koke_render::ops::{BlendMode, SqueezeLead, TextureColor, UserValues};
 use koke_render::{UserDrawKey, UserVertex};
+use koke_ui::Anchor;
 use smithay::backend::renderer::Color32F;
 use smithay::backend::renderer::element::Id;
 use smithay::backend::renderer::utils::CommitCounter;
@@ -25,6 +26,7 @@ use crate::elements::effect::{
     GlassBlur, GradientFill, GradientLine, MeshEffect, MeshPart, MeshShape, PlaneEffect, Radii,
     RoundedArea, SdfShape, ShapePlace, UserBinding, UserShade,
 };
+use crate::elements::fold::Piece;
 use crate::elements::scene::PostWarp;
 
 /// A hasher that keeps the bytes it is fed.
@@ -567,13 +569,13 @@ impl Moved for BlendMode {
     }
 }
 
-impl Moved for ImageAnchor {
+impl Moved for Anchor {
     fn sample() -> Self {
-        ImageAnchor::Target
+        Anchor::Window
     }
 
     fn moved(&self) -> Vec<Self> {
-        others(self, &[ImageAnchor::Shape, ImageAnchor::Target])
+        others(self, &[Anchor::Node, Anchor::Window, Anchor::Screen])
     }
 }
 
@@ -943,6 +945,7 @@ impl Moved for MeshShape {
             from: Rect::sample(),
             to: Rect::from_edges(10.0, 20.0, 30.5, 40.25).expect("a rectangle"),
             t: 0.375,
+            leads: SqueezeLead::Bottom,
         }
     }
 
@@ -951,8 +954,8 @@ impl Moved for MeshShape {
             MeshShape::Bezier(points) => {
                 points.moved().into_iter().map(MeshShape::Bezier).collect()
             }
-            MeshShape::Squeeze { from, to, t } => {
-                let squeeze = |from, to, t| MeshShape::Squeeze { from, to, t };
+            MeshShape::Squeeze { from, to, t, leads } => {
+                let squeeze = |from, to, t| MeshShape::Squeeze { from, to, t, leads };
                 let mut out: Vec<Self> = from
                     .moved()
                     .into_iter()
@@ -960,6 +963,15 @@ impl Moved for MeshShape {
                     .collect();
                 out.extend(to.moved().into_iter().map(|to| squeeze(from, to, t)));
                 out.extend(t.moved().into_iter().map(|t| squeeze(from, to, t)));
+                out.push(MeshShape::Squeeze {
+                    from,
+                    to,
+                    t,
+                    leads: match leads {
+                        SqueezeLead::Bottom => SqueezeLead::Top,
+                        SqueezeLead::Top => SqueezeLead::Bottom,
+                    },
+                });
                 out
             }
         };
@@ -969,6 +981,7 @@ impl Moved for MeshShape {
                 from: zero_rect(),
                 to: zero_rect(),
                 t: 0.0,
+                leads: SqueezeLead::Bottom,
             },
         ];
         let variant = std::mem::discriminant(self);
@@ -991,6 +1004,19 @@ impl Moved for MeshPart {
 
     fn moved(&self) -> Vec<Self> {
         moved_fields!(self, MeshPart { u, v })
+    }
+}
+
+impl Moved for Piece {
+    fn sample() -> Self {
+        Piece {
+            part: Moved::sample(),
+            map: Moved::sample(),
+        }
+    }
+
+    fn moved(&self) -> Vec<Self> {
+        moved_fields!(self, Piece { part, map })
     }
 }
 

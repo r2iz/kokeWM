@@ -7,12 +7,13 @@
 //
 // Versions (ADR-022): one package, grown by adding. A version is a tier of features
 // (1: M2, 2: M4, 3: M6, 4: M7, 5: M8, 6: cursor warping and tiled edges, 7: modal dialogs,
-// toplevel tags and the bell); each addition belongs to one, and a side sends only what the
-// version the session chose has. Nothing is removed: a field no longer sent is deprecated.
+// toplevel tags and the bell, 8: overlays and the user's messages); each addition belongs to
+// one, and a side sends only what the version the session chose has. Nothing is removed: a
+// field no longer sent is deprecated.
 //
 // Positions and sizes are global logical pixels. The ids kokeWM gives (windows, outputs) are
 // never reused while kokeWM runs; the ids a policy gives (callbacks, groups, snap zones,
-// cursors, UI nodes) are that policy's. Enum value 0 is UNSPECIFIED and never sent; a
+// cursors, overlays, UI nodes) are that policy's. Enum value 0 is UNSPECIFIED and never sent; a
 // message that holds it is refused (but for AnimationSpec.effect, whose 0 means "not
 // specified"). A message field is required unless its comment says what its absence means.
 //
@@ -31,6 +32,8 @@
 // request. Version 6 adds Command.warp_cursor and Command.set_tiled, ManageReply.tiled, and the
 // messages SetTiled and TiledEdges. Version 7 adds to WindowInfo and ManageHints what a client
 // says of its toplevel (modal, toplevel_tag, toplevel_description), and the event Bell.
+// Version 8 adds the event PolicyMessage and the command ShowOverlay (ADR-047), with the
+// messages and the enum it holds and a value of DeclarationKind.
 
 syntax = "proto3";
 
@@ -312,6 +315,17 @@ message Bell {
   PolicyWindowId window = 1;
 }
 
+// The user sent the policy a message (`kokectl policy message NAME [BODY]`): any program of
+// the user may, so the policy reads it as input it does not trust. It has no answer. kokeWM
+// takes at most 64 of them in a second, from all who send them. A session of a lower version
+// is not sent it. Version 8.
+message PolicyMessage {
+  // What it is about, by the policy's own names: 1 to 64 bytes, no control character.
+  string name = 1;
+  // Its content, by the policy's own rule: at most 4096 bytes; may be empty.
+  string body = 2;
+}
+
 // Why kokeWM took no binding of a declaration.
 enum BindingRefusal {
   BINDING_REFUSAL_UNSPECIFIED = 0;
@@ -332,13 +346,13 @@ message RefusedBinding {
   // The keys, as declared.
   string spec = 1;
   BindingRefusal reason = 2;
-  // kokeWM's words for why, for the log.
+  // kokeWM's words for why, for the log. Empty where the message has no room for them.
   string detail = 3;
 }
 
 // kokeWM read the policy's declarations (after its SetBindings, and again when the
 // configuration's bindings change) and refused these; it bound the others. Empty when it
-// bound them all.
+// bound them all. Always one message, however many they are.
 message BindingsRefused {
   repeated RefusedBinding bindings = 1;
 }
@@ -365,6 +379,8 @@ enum DeclarationKind {
   DECLARATION_KIND_OVERVIEW = 10;
   // DeclareShader (version 4).
   DECLARATION_KIND_SHADER = 11;
+  // ShowOverlay (version 8).
+  DECLARATION_KIND_OVERLAY = 12;
 }
 
 // Why kokeWM refused a declaration of version 3 (m6-stage3-freeze 1.5).
@@ -395,7 +411,7 @@ message RefusedDeclaration {
   // Its place in the declaration's list; for a UI command, its place in its Commands; for
   // a DeclareImage, 0.
   uint32 index = 2;
-  // kokeWM's words for why, for the log.
+  // kokeWM's words for why, for the log. Empty for the later ones of very many.
   string detail = 3;
   // Why, for the host to act on. Absent: version 2 (the detail alone). Version 3.
   optional DeclarationRefusal reason = 4;
@@ -413,7 +429,7 @@ message RefusedDeclaration {
 }
 
 // kokeWM read a declaration of the policy and refused these parts of it (it took the
-// others). Version 2.
+// others). More than a frame holds are told in several of these, in order. Version 2.
 message DeclarationsRefused {
   repeated RefusedDeclaration declarations = 1;
 }
@@ -451,6 +467,8 @@ message Event {
     PointerHover pointer_hover = 16;
     // A client rang the bell. Version 7.
     Bell bell = 17;
+    // The user sent the policy a message. Version 8.
+    PolicyMessage message = 18;
     // A click on a CUSTOM node of a decoration. Version 3.
     UiEvent ui = 100;
     // A window's rebuild inputs (UiDecoration.rebuild_on). Version 3.
@@ -1029,6 +1047,8 @@ message Command {
     Point warp_cursor = 25;
     // The edges a window is tiled at. Version 6.
     SetTiled set_tiled = 26;
+    // Shows an overlay for a time, or lets it go now. Version 8.
+    ShowOverlay show_overlay = 27;
     // One slot of the UI, whole (a declaration). Version 3.
     UiDeclare ui_declare = 100;
     // Changes to one slot's tree, or to one window's. Version 3.
@@ -1919,6 +1939,56 @@ message CursorLive {
   // The buttons whose press counts: bit 0 BTN_LEFT, 1 BTN_RIGHT, 2 BTN_MIDDLE, 3 BTN_SIDE,
   // 4 BTN_EXTRA. 0: all of them. Other bits: refused (INVALID).
   uint32 buttons = 1;
+}
+
+// --- Overlays (version 8; ADR-047). ---
+
+// Identifies an overlay the policy shows; the policy numbers them. Version 8.
+message OverlayId { uint32 value = 1; }
+
+// Which part of its output an overlay lies at: the middle, the middle of an edge, or a corner.
+// Version 8.
+enum OverlayAnchor {
+  OVERLAY_ANCHOR_UNSPECIFIED = 0;
+  OVERLAY_ANCHOR_CENTER = 1;
+  OVERLAY_ANCHOR_TOP = 2;
+  OVERLAY_ANCHOR_BOTTOM = 3;
+  OVERLAY_ANCHOR_LEFT = 4;
+  OVERLAY_ANCHOR_RIGHT = 5;
+  OVERLAY_ANCHOR_TOP_LEFT = 6;
+  OVERLAY_ANCHOR_TOP_RIGHT = 7;
+  OVERLAY_ANCHOR_BOTTOM_LEFT = 8;
+  OVERLAY_ANCHOR_BOTTOM_RIGHT = 9;
+}
+
+// Shows an overlay for a time: a small UI tree kokeWM draws above everything of one output, on
+// that output alone (no capture, mirror or agent sees it), and takes away by itself. It takes no
+// input and no focus and keeps no place from the windows. No declaration: nothing keeps it for a
+// later host, and ResetDeclarations leaves the ones shown to their time. An overlay of the same
+// id shown again takes the tree, the place and the time of the last one, its nodes moving on as a
+// decoration's do; kokeWM fades it in as it comes and out as it goes. Shown again and again
+// without a pause it still goes after 60 s, and a later one starts anew. While the session is
+// locked none is shown, and the ones shown go. Only the first 64 of these in one Commands are
+// read, those with no tree among them. Refused (OVERLAY, its id in declared_id): one past the 64,
+// and a fifth overlay at once (BUDGET); an image kokeWM does not hold (UNKNOWN_IMAGE); INVALID: a
+// tree past a cap of the UI's (64 nodes for an overlay), whose root's width and height are not
+// each 1 to 640 px, or with a client area, a role, resize edges, a hover or pressed style, a
+// binding, a track of another trigger than APPEAR, a backdrop, a shader fill, or a window's
+// title, app id or icon; a NaN or infinite margin. Version 8.
+message ShowOverlay {
+  OverlayId id = 1;
+  // Absent: the overlay goes now (the fields below are not read).
+  UiNode tree = 2;
+  // Absent: the output the pointer is on, else kokeWM's first. One kokeWM does not know, or
+  // that is off, shows nothing.
+  PolicyOutputId output = 3;
+  // Required with a tree.
+  OverlayAnchor anchor = 4;
+  // Logical pixels inwards from the edges it is anchored to; along an axis without one, to the
+  // right or down from the middle. The overlay stays inside its output. Absent: none.
+  UiVec2 margin = 5;
+  // How long it is shown before it fades, in milliseconds: 0 is 1500; clamped to 10000.
+  uint32 duration_ms = 6;
 }
 
 // --- The caps of version 4's declarations (m7-stage4-freeze 1.7). ---

@@ -375,6 +375,34 @@ fn a_resync_is_answered_with_the_whole_world() {
     );
 }
 
+/// A host that asks after it was sent changes may have lost them and answered without them; one
+/// that asks again before another change lost nothing more.
+#[test]
+fn a_resync_after_a_change_tells_that_the_host_may_have_lost_it() {
+    let (mut remote, conn, mut fake) = ready_tier2();
+    let resynced = |remote: &mut Remote| {
+        let decided = polled(remote, 10).into_iter();
+        decided.filter(|d| *d == Decision::Resynced).count()
+    };
+    let resync = |remote: &mut Remote, fake: &mut FakePolicy, world: &World| {
+        fake.send(FromPolicy::Resync);
+        assert!(remote.readable(conn, world, at(10)));
+    };
+    resync(&mut remote, &mut fake, &world(1));
+    assert_eq!(resynced(&mut remote), 0, "nothing was sent since the first");
+    for serial in [2, 4] {
+        let now = world_at(serial, 0.0, &format!("title {serial}"));
+        remote.notify(Event::ModifiersReleased, &now);
+        for _ in 0..3 {
+            resync(&mut remote, &mut fake, &now);
+        }
+        assert_eq!(resynced(&mut remote), 1, "{serial}");
+        remote.notify(Event::ModifiersReleased, &now);
+        resync(&mut remote, &mut fake, &now);
+        assert_eq!(resynced(&mut remote), 0, "{serial}: an event is no change");
+    }
+}
+
 /// The world a `Resync` is answered with is the session's version's: the latest has all of it.
 #[test]
 fn a_resync_is_answered_in_the_sessions_version() {
@@ -798,7 +826,7 @@ fn test_output() -> OutputInfo {
     }
 }
 
-/// The default C# host says hello over its channel, speaks the contract's stage 7, opens with
+/// The default C# host says hello over its channel, speaks the contract's stage 8, opens with
 /// kokeWM's declarations reset and its own in one batch (its key bindings, FloatingPolicy's among
 /// them but Mod+Up and Mod+Down, which are its grid's, its snap zones, its groups), places a new window at the top left of the first output's
 /// usable area, answers a binding it did not declare with nothing, keeps answering pings, and
@@ -815,7 +843,7 @@ fn the_csharp_default_host_serves_a_session() {
         r.poll(at(now), &mut decided);
         opening(&decided).is_some()
     });
-    assert_eq!(decided[0], Decision::Welcomed { version: 7 });
+    assert_eq!(decided[0], Decision::Welcomed { version: 8 });
     let opening = opening(&decided).expect("an opening");
     assert_eq!(opening[0], Command::ResetDeclarations);
     let declared = bindings(&opening);
@@ -943,13 +971,13 @@ fn bindings(commands: &[Command]) -> Vec<BindingDecl> {
         .expect("the host declares its bindings")
 }
 
-/// `world` as kokeWM leaves it after `commands`, one batch of a host of stage 7 (the stage
+/// `world` as kokeWM leaves it after `commands`, one batch of a host of stage 8 (the stage
 /// `start_csharp_host`'s session chooses; its opening declares the default
 /// package since M7's E4): kokeWM's check takes every command, and the groups,
 /// the windows' groups and tags, the outputs' groups and the focus are as the batch leaves them
 /// (and the groups kokeWM moves).
 fn applied(mut world: World, commands: Vec<Command>) -> World {
-    let bundle = koke_policy::bundle::check(commands, &world, 7);
+    let bundle = koke_policy::bundle::check(commands, &world, 8);
     assert_eq!(bundle.refused, [], "kokeWM takes every command");
     assert_eq!(
         bundle.declarations_refused(),

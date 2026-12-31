@@ -118,6 +118,7 @@ fn a_revision_is_painted_through_the_text_cache_and_the_one_color_path() {
             icons: None,
             viewer: crate::app::ui::text_cache::TextViewer::Output(crate::input::OutputId(1)),
             aero: None,
+            under: None,
             fills: None,
             unready: 0,
         };
@@ -193,6 +194,7 @@ fn a_text_that_fades_draws_its_raster_at_the_alpha() {
             icons: None,
             viewer: crate::app::ui::text_cache::TextViewer::Output(crate::input::OutputId(1)),
             aero: None,
+            under: None,
             fills: None,
             unready: 0,
         };
@@ -240,6 +242,7 @@ fn the_painter_draws_shapes_shadows_for_outputs_and_shots_that_keep_them() {
             icons: None,
             viewer,
             aero: None,
+            under: None,
             fills: None,
             unready: 0,
         };

@@ -126,7 +126,7 @@ mod tests {
     use crate::frame::EncodeDamage;
     use crate::ops::{
         CornerRadii, DrawOp, Filter, MeshDraw, MeshSurface, PlaneDraw, PlanePlace, Premultiplied,
-        Sampling,
+        Sampling, SqueezeLead,
     };
     use crate::reference::{Image8, RefFrame, RefTexture, Tolerance, compare};
 
@@ -270,7 +270,8 @@ mod tests {
     fn a_squeeze_at_its_end_is_its_target() {
         let to = frect(20.25, 10.0, 44.25, 26.0);
         let tint = Premultiplied([0.9; 4]);
-        let squeeze = MeshSurface::squeeze(frect(2.0, 3.0, 70.0, 50.0), to, 1.0);
+        let squeeze =
+            MeshSurface::squeeze(frect(2.0, 3.0, 70.0, 50.0), to, 1.0, SqueezeLead::Bottom);
         assert_eq!(
             compare(
                 &image(vec![plane(to, CornerRadii::SQUARE, tint)]),

@@ -354,6 +354,10 @@ impl<C: ConnectorColor> ConnectorColor for OrderedColor<'_, C> {
         self.color.written()
     }
 
+    fn has_ramp(&self) -> bool {
+        self.color.has_ramp()
+    }
+
     /// Kept ([`Admission::Deferred`]) behind an operation waiting on the CRTC or a
     /// configuration's turn; otherwise made now (while the device is inactive the commit
     /// answers that itself).

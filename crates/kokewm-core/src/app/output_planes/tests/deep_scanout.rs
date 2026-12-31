@@ -369,7 +369,7 @@ fn deep_scanout_client_cursor_uses_a_snapshot_and_respects_capture() {
         .planes
         .wish(&facts, &hdr_color(), &mut scene, &rig.frame, now());
     assert!(flags.cursor);
-    assert_eq!(&scene.hdr_cursor.unwrap()[..4], &[148, 148, 148, 255]);
+    assert_eq!(&scene.encoded_cursor.unwrap()[..4], &[148, 148, 148, 255]);
     for capture in [Capture::None, Capture::NoCursor, Capture::Embedded] {
         rig.show(Fourcc::Xrgb2101010, (W, H));
         let (flags, id, planes, _) = rig.frame(capture).unwrap();
@@ -469,7 +469,7 @@ fn deep_scanout_vetoed_cursor_is_never_encoded() {
         .planes
         .wish(&facts, &hdr_color(), &mut scene, &rig.frame, now());
     assert!(!flags.cursor);
-    assert!(scene.hdr_cursor.is_none());
+    assert!(scene.encoded_cursor.is_none());
     assert_eq!(
         rig.planes.cursor.unwrap().reason,
         crate::output::planes::CursorReason::Effect
@@ -481,7 +481,7 @@ fn deep_scanout_unchanged_pq_video_enters_and_leaves_an_xr30_pipewire_cast() {
     use crate::testkit::{fake_capture::FakeCaptureDrawer, fake_cast_stream::FakeCastStreams};
     use koke_dbus::{
         Reply,
-        mutter::{CastId, CastRequest, CastSource, CursorMode},
+        mutter::{CastId, CastRequest, CursorMode},
     };
     use koke_pipewire::{Memory, VideoFormat, XRGB2101010};
     use std::os::unix::fs::FileExt;
@@ -517,16 +517,8 @@ fn deep_scanout_unchanged_pq_video_enters_and_leaves_an_xr30_pipewire_cast() {
         let state = rig.fixture.state_mut();
         state.serve_casts(Box::new(streams.clone()));
         let (answer, reply) = Reply::channel();
-        state.start_cast(
-            CastRequest {
-                id,
-                source: CastSource::Monitor {
-                    connector: "fixture-1".into(),
-                },
-                cursor,
-            },
-            answer,
-        );
+        let source = crate::app::portal::recorded(&state.outputs, "fixture-1");
+        state.start_cast(CastRequest { id, source, cursor }, answer);
         let stream = streams.opened()[0].clone();
         assert_eq!(stream.offers()[0].formats[0].fourcc, XRGB2101010);
         stream.ready(42);
@@ -594,7 +586,11 @@ fn deep_scanout_unchanged_pq_video_enters_and_leaves_an_xr30_pipewire_cast() {
         drawer.set_hdr(true);
         drawer.frame(koke_render::EncodeDamage::Full);
         assert_eq!(drawer.draw(captures), 1);
-        for job in rig.fixture.state_mut().offscreen_captures() {
+        for job in rig
+            .fixture
+            .state_mut()
+            .offscreen_captures(&mut |_, _, _| false)
+        {
             drawer.draw(job.captures);
         }
         drawer.complete();

@@ -12,7 +12,6 @@ use wayland_protocols::wp::color_representation::v1::client::wp_color_representa
     ChromaLocation as WireChroma, Coefficients, Range,
 };
 
-use crate::app::census_keys::FENCE_WAITS;
 use crate::drm_modifiers::I915_4_TILED;
 use crate::testkit::client::{
     BufferState, ClientBuffer, ClientToplevel, DmabufCreate, DmabufSpec, DmabufSpecPlane,
@@ -156,7 +155,7 @@ fn show(
     gpu.fixture().roundtrip(client).expect("a roundtrip");
     gpu.settle();
     gpu.fixture()
-        .pump_until(&mut [client], |f, _| f.census().count(FENCE_WAITS) == 0)
+        .await_fences(client)
         .expect("the commit applies");
     assert!(gpu.present(), "a frame");
 }

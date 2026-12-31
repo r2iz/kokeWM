@@ -32,6 +32,7 @@ use super::scene::{
     EffectNamespace, OutputElement, SceneCover, SceneElements, SceneMiniature, SceneOverview,
     physical_projection,
 };
+use super::withheld::blacked_out;
 use crate::geom_bridge::rect_to_smithay;
 
 /// The elements of `overview` on `out` (whose namespace is `effects`), front to back: see
@@ -59,7 +60,12 @@ where
                     clip: Some(Rect::from_size(out.physical_size()).to_f64()),
                 });
             }
-            elements.push(OutputElement::Picture(plane));
+            let picture = vec![OutputElement::Picture(plane)];
+            elements.extend(if color.withheld.hides_window(&miniature.window) {
+                blacked_out(picture, None, out, effects)
+            } else {
+                picture
+            });
         }
     }
     if let Some(cover) = &overview.backdrop {

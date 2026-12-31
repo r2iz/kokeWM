@@ -7,12 +7,15 @@ pub(crate) mod generation;
 pub(crate) mod layers;
 pub(crate) mod shared_scenes;
 pub(crate) mod shm;
+mod sky;
 pub(crate) mod snapshots;
 pub(crate) mod thumbnails;
 mod ui_textures;
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use koke_color::Lut3;
 use koke_geom::{Framebuffer, Rect, Size};
 use koke_gpu::{CapabilityTable, GpuDevice, ImportFault, SyncFile};
 use koke_render::ops::{DrawOp, Premultiplied};
@@ -705,6 +708,19 @@ impl VkRenderer {
         LastImport::note(surface, self.context_id(), None);
     }
 
+    /// The LUT the next frame on `scene` is shown through, on the GPU by now: one that the GPU
+    /// does not take is known before anything else is corrected with it. A lost device is the
+    /// frame's to tell.
+    pub(crate) fn settle_correction<'scene>(
+        &mut self,
+        scene: &'scene mut OutputScene,
+    ) -> Option<&'scene Arc<Lut3>> {
+        if let Err(e) = scene.prepare_correction(&mut self.renderer) {
+            tracing::debug!(%e, "the output's LUT is not on the GPU yet");
+        }
+        scene.corrected_by()
+    }
+
     /// Starts a frame that draws on `scene` and encodes into `framebuffer` with the scene's
     /// encode plan, in `space` (into the captures it carries only, for an offscreen
     /// framebuffer).
@@ -745,19 +761,25 @@ impl VkRenderer {
         // in its own draw (a user's shader) reads there too, and Smithay knows nothing of it.
         // The frame that repairs a stale scene clears all of it first, so that no such read
         // meets a stale pixel, which would fail every repair the same way.
-        let clear_stale = !single_pass && scene.is_stale() && !scene.is_known();
+        // So does a frame told to (`OutputScene::clear_first`).
+        let told = scene.take_clear();
+        let clear = !single_pass && (told || (scene.is_stale() && !scene.is_known()));
         let shown_cursor = scene
             .take_shown_cursor()
             .map(|region| space.capture_region(region))
             .filter(|region| !region.is_empty());
+        scene.prepare_correction(&mut self.renderer)?;
         let parts = scene.frame_parts_mut();
         let mut recorder = match framebuffer.target() {
             Some(target) => self.renderer.frame(parts.buffer, parts.backdrops, target),
             None => self.renderer.offscreen_frame(parts.buffer, parts.backdrops),
         };
+        if let Some(correction) = parts.correction {
+            correction.apply(&mut recorder)?;
+        }
         recorder.dither_scanout(blue_noise);
         recorder.allow_single_pass(single_pass);
-        if clear_stale {
+        if clear {
             // Not told to the scene's `SceneFrame`, which checks what the frame itself draws.
             recorder.record(DrawOp::Clear {
                 color: Premultiplied([0.0, 0.0, 0.0, 1.0]),

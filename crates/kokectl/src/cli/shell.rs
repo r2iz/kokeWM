@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The arguments of the commands on the windows, the workspaces, the outputs' list and the
-//! session (`toplevel`, `workspace`, `outputs`, `session`).
+//! The arguments of the commands on the windows, the workspaces, the lists of the outputs and
+//! of the input devices, what a switchable share shows and the session (`toplevel`,
+//! `workspace`, `outputs`, `input-devices`, `share`, `session`).
 
 use koke_ipc::{Request, StateChange, WindowSelector, WindowState};
 
@@ -11,6 +12,7 @@ use crate::table::FOCUSED;
 pub(super) fn parse(words: &[&str]) -> Result<Command, UsageError> {
     match words {
         ["outputs", flags @ ..] => Flags::parse(flags, &[])?.asks(Request::Outputs),
+        ["input-devices", flags @ ..] => Flags::parse(flags, &[])?.asks(Request::InputDevices),
         ["toplevel", "list", flags @ ..] => Flags::parse(flags, &[])?.asks(Request::ToplevelList),
         ["toplevel", "activate", id, flags @ ..] => {
             Flags::parse(flags, &[])?.asks(Request::ToplevelActivate { id: window(id)? })
@@ -66,6 +68,22 @@ pub(super) fn parse(words: &[&str]) -> Result<Command, UsageError> {
         ["workspace", "activate", id, flags @ ..] => {
             Flags::parse(flags, &[])?.asks(Request::WorkspaceActivate { id: workspace(id)? })
         }
+        ["share", "window", id, flags @ ..] => {
+            Flags::parse(flags, &[])?.asks(Request::ShareWindow { id: window(id)? })
+        }
+        ["share", "output", name, flags @ ..] => {
+            Flags::parse(flags, &[])?.asks(Request::ShareOutput {
+                output: match *name {
+                    FOCUSED => None,
+                    flag if flag.starts_with("--") => {
+                        return Err(UsageError(format!("share output: unknown flag {flag}")));
+                    }
+                    name => Some(one_output(name, "share output")?),
+                },
+            })
+        }
+        ["share", "none", flags @ ..] => Flags::parse(flags, &[])?.asks(Request::ShareNothing),
+        ["share", "status", flags @ ..] => Flags::parse(flags, &[])?.asks(Request::ShareStatus),
         ["session", "exit", flags @ ..] => Flags::parse(flags, &[])?.asks(Request::SessionExit),
         _ => Err(UsageError(format!("unknown command {:?}", words.join(" ")))),
     }
@@ -259,6 +277,23 @@ mod tests {
                     output: Some("DP-4".into()),
                 },
             ),
+            (
+                "share window --focused",
+                Request::ShareWindow { id: Focused },
+            ),
+            ("share window 0000002a.7", Request::ShareWindow { id: id() }),
+            (
+                "share output DP-2",
+                Request::ShareOutput {
+                    output: Some("DP-2".into()),
+                },
+            ),
+            (
+                "share output --focused",
+                Request::ShareOutput { output: None },
+            ),
+            ("share none", Request::ShareNothing),
+            ("share status", Request::ShareStatus),
             ("session exit", Request::SessionExit),
         ];
         for (line, request) in table {
@@ -272,6 +307,7 @@ mod tests {
     fn json_asks_the_same_and_prints_the_answer_as_it_is() {
         for line in [
             "outputs",
+            "input-devices",
             "toplevel list",
             "toplevel activate --focused",
             "toplevel close 0000002a.7",
@@ -281,6 +317,10 @@ mod tests {
             "toplevel send --focused --workspace 2",
             "workspace list",
             "workspace activate 2",
+            "share window --focused",
+            "share output --focused",
+            "share none",
+            "share status",
             "session exit",
         ] {
             let Ok(Command::Request(request)) = parse(line) else {
@@ -328,6 +368,10 @@ mod tests {
             "toplevel resize --focused 10 10 --output DP-2",
             "toplevel send --focused",
             "toplevel send --focused --json",
+            "share window --all",
+            "share output *",
+            "share output --all",
+            "share output --focused DP-2",
             "toplevel send --focused --workspace web",
             "toplevel send --focused --workspace 2 --workspace 3",
             "toplevel send --workspace 2",

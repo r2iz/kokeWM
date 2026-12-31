@@ -725,6 +725,14 @@ impl State {
         self.reset_overview_watch();
     }
 
+    /// The CPU watch stops nothing from now on, until a test gives it a clock of its own.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn leave_cpu_watch_out(&mut self) {
+        let still: Rc<dyn CpuMeter> = Rc::new(crate::fx::NoCpu);
+        self.fx.set_cpu_meter(Rc::clone(&still));
+        self.declared_overviews.set_meter(still);
+    }
+
     /// The declarations the CPU watch stopped, as `kokectl effects status` tells them.
     pub(crate) fn cpu_stops(&self) -> Vec<Stop> {
         let mut stops = self.fx.cpu_watch().stops();

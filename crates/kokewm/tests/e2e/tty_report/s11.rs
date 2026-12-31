@@ -257,8 +257,6 @@ pub(crate) const TEXTS_UP_AGAIN: &str =
     "the decorations' text rasters went up again after a device rebuild";
 /// kokeWM's INFO of an output's queued frames showing the cursor otherwise (s11-cursor).
 pub(crate) const CURSOR_PATH: &str = "the output's cursor path changed";
-/// The path of an output that composites a cursor of the policy's replacing the plain one.
-const REPLACED: &str = "composited:Decorated";
 /// The most outputs a replacing cursor's picture touches at once on S11's row of monitors.
 const REPLACED_AT_ONCE: usize = 2;
 /// How far a frame of the metadata mode may be from a replacement's stretch on its output
@@ -2205,13 +2203,14 @@ impl Report {
     }
 
     /// s11-cursor's numbers of kokeWM's INFO of each output's cursor path and the test
-    /// client's metadata-mode captures (`cursor-OUTPUT.jsonl`): a replacing cursor was
-    /// composited, on no more outputs at once than its picture touches; and each capture's
+    /// client's metadata-mode captures (`cursor-OUTPUT.jsonl`): a cursor of the policy's
+    /// showed in place of the plain one (on a plane or composited), on no more outputs at
+    /// once than its picture touches; and each capture's
     /// frames are the plain cursor's alone (one size on an output: a replacement's picture
     /// is another), one of them during or about a replacement's stretch on its output.
     fn check_s11_replacement_and_metadata(&mut self, events: &[LogEvent<'_>], files: &RunFiles) {
         let clock = RunClock::of(files.clock.as_deref(), files.end_clock.as_deref());
-        let mut paths: std::collections::BTreeMap<&str, &str> = Default::default();
+        let mut replaced: std::collections::BTreeSet<&str> = Default::default();
         let mut most = 0;
         let mut stretches: Vec<(String, i128, Option<i128>)> = Vec::new();
         let told: Vec<&LogEvent<'_>> = events
@@ -2219,7 +2218,7 @@ impl Report {
             .filter(|e| e.logged_in(KOKEWM_CORE) && e.says(CURSOR_PATH))
             .collect();
         for e in &told {
-            let (Some(output), Some(path)) = (e.field("output"), e.field("cursor")) else {
+            let (Some(output), Some(shows)) = (e.field("output"), e.field("replaced")) else {
                 continue;
             };
             let ms = clock
@@ -2227,9 +2226,9 @@ impl Report {
                 .ok()
                 .and_then(|c| c.monotonic_ns(e))
                 .map_or(0, |ns| ns / 1_000_000);
-            let was = paths.insert(output, path);
-            if was == Some(REPLACED)
-                && path != REPLACED
+            let shows = shows == "true";
+            if !shows
+                && replaced.remove(output)
                 && let Some(open) = stretches
                     .iter_mut()
                     .rev()
@@ -2237,19 +2236,19 @@ impl Report {
             {
                 open.2 = Some(ms);
             }
-            if path == REPLACED && was != Some(REPLACED) {
+            if shows && replaced.insert(output) {
                 stretches.push((output.to_owned(), ms, None));
             }
-            most = most.max(paths.values().filter(|p| **p == REPLACED).count());
+            most = most.max(replaced.len());
         }
         self.require(
             !stretches.is_empty() && most <= REPLACED_AT_ONCE,
             format!(
-                "only the outputs under a replacing cursor composite it ({CURSOR_PATH}): {}",
+                "only the outputs under a replacing cursor show it ({CURSOR_PATH}): {}",
                 if told.is_empty() {
                     "no line: a build without kokeWM's INFO of each output's cursor path".to_owned()
                 } else if stretches.is_empty() {
-                    "no output composited a replacement".to_owned()
+                    "no output showed a replacement".to_owned()
                 } else {
                     format!(
                         "{} stretches, at most {most} outputs at once (of {REPLACED_AT_ONCE})",
@@ -4225,18 +4224,18 @@ mod tests {
         assert!(!passed && text.contains("a build without"), "{text}");
     }
 
-    /// s11-cursor: a replacement composited on DP-2 alone (and on DP-2 and DP-4 at their
-    /// seam) with each capture of one size and one of its frames during the stretch passes;
+    /// s11-cursor: a replacement on DP-2 alone (and on DP-2 and DP-4 at their seam,
+    /// composited there and on DP-2's plane then) with each capture of one size and one of its frames during the stretch passes;
     /// three outputs at once, a second size of frames (the replacement's picture in the
     /// metadata mode) or no capture fail; a log without the writer fails as such.
     #[test]
     fn s11_cursor_judges_the_replacement_and_the_metadata_mode() {
-        let path = |s: u32, output: &str, cursor: &str| {
+        let path = |s: u32, output: &str, cursor: &str, replaced: bool| {
             at(
                 s,
                 &format!(
                     "INFO kokewm_core::app::cursor::path: the output's cursor path changed \
-                     output={output} cursor={cursor}"
+                     output={output} cursor={cursor} replaced={replaced}"
                 ),
             )
         };
@@ -4246,13 +4245,13 @@ mod tests {
                  \"hotspot\":[4,4],\"digest\":\"{t:016x}\"}}\n"
             )
         };
-        let stretch = path(1, "HDMI-A-2", "hidden")
-            + &path(1, "DP-4", "hidden")
-            + &path(2, "DP-2", "plane")
-            + &path(10, "DP-2", "composited:Decorated")
-            + &path(14, "DP-4", "composited:Decorated")
-            + &path(15, "DP-4", "hidden");
-        let replaced = stretch.clone() + &path(20, "DP-2", "plane");
+        let stretch = path(1, "HDMI-A-2", "hidden", false)
+            + &path(1, "DP-4", "hidden", false)
+            + &path(2, "DP-2", "plane", false)
+            + &path(10, "DP-2", "plane", true)
+            + &path(14, "DP-4", "composited:MisfitScaled", true)
+            + &path(15, "DP-4", "hidden", false);
+        let replaced = stretch.clone() + &path(20, "DP-2", "plane", false);
         let cursor = |log: &str, capture: Option<String>| {
             let mut extra = Vec::new();
             if let Some(capture) = &capture {
@@ -4263,15 +4262,15 @@ mod tests {
         let plain = format!("{{\"build\":\"{BUILD}\"}}\n") + &frame(3000, 36) + &frame(11100, 36);
         let report = cursor(&replaced, Some(plain.clone()));
         for start in [
-            "only the outputs under a replacing cursor composite it",
+            "only the outputs under a replacing cursor show it",
             "the metadata mode tells the plain cursor alone",
         ] {
             assert!(line(&report, start).0, "{start}: {report}");
         }
         let all_three = stretch
-            + &path(16, "HDMI-A-2", "composited:Decorated")
-            + &path(16, "DP-4", "composited:Decorated")
-            + &path(20, "DP-2", "plane");
+            + &path(16, "HDMI-A-2", "plane", true)
+            + &path(16, "DP-4", "composited:MisfitScaled", true)
+            + &path(20, "DP-2", "plane", false);
         let (passed, text) = line(&cursor(&all_three, Some(plain.clone())), "only the outputs");
         assert!(
             !passed && text.contains("at most 3 outputs at once"),

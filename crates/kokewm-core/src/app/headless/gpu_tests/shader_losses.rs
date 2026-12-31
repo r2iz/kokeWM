@@ -42,12 +42,17 @@ use koke_policy::shader::ShaderKey as WireKey;
 use koke_render::{UserPipelineKey, ValidatedSpirv};
 use koke_resource::census::Census;
 use koke_resource::retire::GpuPoint;
-use koke_time::Clock as _;
+use koke_time::{Clock as _, MonoTime};
+use koke_timing::MAX_SIM_ADVANCE;
 use sha2::{Digest as _, Sha256};
 
-use super::losses::{LONG, Untimed, count, expect_back, iterate_until, still_census, window_ids};
+use super::losses::{
+    BentGhost, LONG, Untimed, all_built, count, expect_back, iterate_until, losses, still_census,
+    window_ids,
+};
 use super::{Session, WINDOW};
 use crate::app::cli::ValidationMode;
+use crate::app::clock::MonotonicClock;
 use crate::app::ipc::IpcTarget as _;
 use crate::app::ipc::shaders::ShaderStatus;
 use crate::app::policy::bridge::Effect;
@@ -63,6 +68,7 @@ use crate::app::transitions::{AnimationCurve, RuleTiming, TransitionChoice, Tran
 use crate::app::trial::{BuildId, TrialPlace, TrialState, Trials};
 use crate::testkit::client::{DecorationMode, ShmContents, TestClient};
 use crate::testkit::ledger::Ledger;
+use crate::testkit::user_shaders::CUT;
 use crate::wm::WindowId;
 use crate::wm::ops::WmOp;
 
@@ -614,7 +620,8 @@ pub(super) fn filled_decoration(
 }
 
 /// Maps a white window of [`FILLED`] in a server-side decoration (the policy's, by its
-/// app id).
+/// app id). Its buffer commit is applied first: the outputs may have settled before it is
+/// even read.
 pub(super) fn map_decorated(s: &mut Session, client: &mut TestClient) -> WindowId {
     let before = window_ids(s);
     let toplevel = client.create_toplevel_without_commit().expect("a toplevel");
@@ -630,6 +637,10 @@ pub(super) fn map_decorated(s: &mut Session, client: &mut TestClient) -> WindowI
     client
         .ack_configure_and_attach_shm(toplevel, ShmContents::White { width, height })
         .expect("the buffer commit");
+    let applied = client.sync();
+    s.until(client, "the buffer commit is applied", |_, c| {
+        c.is_synced(applied)
+    });
     s.until(client, "the outputs settle", |s, _| s.settled());
     *window_ids(s)
         .iter()
@@ -726,13 +737,6 @@ fn lose(
         },
     );
     rebuilt
-}
-
-/// Whether every user's shader the session holds has its pipeline built.
-fn all_built(s: &Session) -> bool {
-    let rows = s.app.runtime.state().shader_rows();
-    rows.iter()
-        .all(|row| row.pipeline == Some(crate::app::ipc::shaders::Pipeline::Built))
 }
 
 /// A build in the current generation stopped at `point`: the effect's shader is forgotten
@@ -839,7 +843,7 @@ fn ten_losses_with_users_shaders_drawing() {
     rig.start_effect(&mut s, &mut client);
     rig.until_drawn(&mut s, &mut client, [0; 3], "every shader draws");
     rig.end_effect(&mut s);
-    let clock = crate::app::clock::MonotonicClock;
+    let clock = MonotonicClock;
     let deadline = (clock.now())
         .checked_add(crate::app::trial::PROVEN_AFTER * 2)
         .expect("a time");
@@ -897,6 +901,46 @@ fn ten_losses_with_users_shaders_drawing() {
     env.finish();
 }
 
+/// Losses in the middle of a close a policy's own effect bends and its `WindowMesh` shader draws
+/// (the user's decision of 2026-12-26), with the mask of the window's glass, in an image the
+/// output's scene keeps from frame to frame: each ends the ghost, and that image with the lost
+/// device's scene; the next close blurs its glass by the shader on the new device, from the kept
+/// blob.
+#[test]
+fn losses_in_the_middle_of_a_close_a_users_mesh_shader_draws() {
+    let env = GpuTestEnv::new("losses_in_the_middle_of_a_close_a_users_mesh_shader_draws");
+    let helper_device = GpuDevice::open(DeviceOptions {
+        node: env.device().info().render_node,
+        census: Census::default(),
+        validation: Validation::Off,
+        max_in_flight: NonZeroU32::MIN,
+        epoch: DeviceEpoch::FIRST,
+        timeline_from: GpuPoint::ZERO,
+    })
+    .expect("the helper's device");
+    let helper = Helper::new(helper_device.pipeline_builder());
+    let (mut s, client) = session(&env);
+    let cut = declaration(WireKind::WindowMesh, CUT);
+    let state = s.app.runtime.state_mut();
+    state.set_policy_shaders(DeclaredShaders::new(Box::new(|inbox| {
+        Box::new(Checks(inbox))
+    })));
+    state.set_policy_pipelines(helper.pipelines());
+    state.declare_policy_shader(cut.clone());
+    // It keeps the window whole, a little translucent.
+    let shader = EffectShader {
+        key: cut.key.clone(),
+        params: vec![1.0, 0.8, 0.0, 0.0],
+        second: None,
+    };
+    crate::app::windows::closing::testing::close_bent_drawn_by(state, shader);
+    let mut ghost = BentGhost {
+        shader: Some(key_of(&cut)),
+    };
+    losses(env, s, client, &mut ghost, 3);
+    drop(helper_device);
+}
+
 /// The common budget's sibling of the ten losses (m7-plan 4.7's 共通の予算, CX2-11; G6): a
 /// decoration of ten shader-filled nodes, more than one output frame's user draws (8), whose
 /// caches all go with the device, and two small windows a declared effect draws with `SOLID`
@@ -911,8 +955,35 @@ fn ten_losses_with_users_shaders_drawing() {
 /// they ask for alone draw them all (CXR1-1).
 #[test]
 fn a_loss_with_more_fills_than_the_budget_spreads_their_redraws() {
-    const NODES: u32 = 10;
     let env = GpuTestEnv::new("a_loss_with_more_fills_than_the_budget_spreads_their_redraws");
+    let restarted = losses_with_more_fills_than_the_budget(env, Duration::ZERO);
+    eprintln!("{restarted} of 3 rebuilds came after the simulation jumped");
+}
+
+/// The same when each rebuild comes later than the simulation's longest step after the last
+/// frame (`MAX_SIM_ADVANCE`; a loaded machine's rebuild, as a stall of the loop before each
+/// loss): the effects are at their end then (ADR-006 decision 5), and draw on the new device
+/// once they start again.
+#[test]
+fn a_loss_with_more_fills_than_the_budget_whose_rebuild_outlasts_the_simulations_step() {
+    let env = GpuTestEnv::new(
+        "a_loss_with_more_fills_than_the_budget_whose_rebuild_outlasts_the_simulations_step",
+    );
+    let stall = MAX_SIM_ADVANCE + Duration::from_millis(100);
+    let restarted = losses_with_more_fills_than_the_budget(env, stall);
+    assert_eq!(restarted, 3, "each rebuild came after a jump");
+}
+
+/// Three losses as [`a_loss_with_more_fills_than_the_budget_spreads_their_redraws`] says, the
+/// loop stalled for `stall` before each. Returns after how many of them the effects started
+/// again, since the simulation had jumped to their end.
+fn losses_with_more_fills_than_the_budget(env: GpuTestEnv, stall: Duration) -> usize {
+    const NODES: u32 = 10;
+    /// How often the effects start at most until they draw a frame before a jump.
+    const STARTS: usize = 10;
+    /// How much more than the time between two frames, as a test sees it, there may be between
+    /// their targets, which the simulation goes by.
+    const AHEAD: Duration = Duration::from_millis(100);
     let helper_device = GpuDevice::open(DeviceOptions {
         node: env.device().info().render_node,
         census: Census::default(),
@@ -967,7 +1038,7 @@ fn a_loss_with_more_fills_than_the_budget_spreads_their_redraws() {
         .expect("a rect");
         (s.app.runtime.state_mut()).apply_effect(Effect::Wm(WmOp::Place(id, rect)));
     }
-    let minimize = |s: &mut Session, client: &mut TestClient, on: bool| {
+    let minimize = |s: &mut Session, on: bool| {
         let mut batch = Vec::new();
         for &id in &effected {
             let choice = if on {
@@ -985,15 +1056,43 @@ fn a_loss_with_more_fills_than_the_budget_spreads_their_redraws() {
             batch.push(Effect::Transition(TransitionTarget::Minimize(id), choice));
             batch.push(Effect::Wm(WmOp::SetMinimized(id, on)));
         }
-        s.app.runtime.state_mut().apply_batch(batch);
+        let state = s.app.runtime.state_mut();
+        state.apply_batch(batch);
         if on {
-            iterate_until(s, client, "fx runs the effect on both windows", |s| {
-                s.app.runtime.state().fx().declared_transitions() == 2
-            });
+            let under_way = state.fx().declared_transitions();
+            assert_eq!(under_way, 2, "fx runs the effect on both windows");
         }
     };
     let drawn = |s: &Session, key: &DeclareShader| {
         (s.app.runtime.state().effect_uses).times_drawn(&key_of(key).0)
+    };
+    let jumps = |s: &mut Session| s.app.runtime.state_mut().fx_mut().sim_jumps();
+    // The effects draw a frame more than `than`, and whether they started again for it: they
+    // do if the simulation jumped, which had made `seen` jumps at `since`; never because of a
+    // loss, nor of a gap that the simulation steps over.
+    let effect_draws = |s: &mut Session,
+                        client: &mut TestClient,
+                        than: u64,
+                        (mut seen, mut since): (u64, MonoTime)| {
+        for start in 0..STARTS {
+            iterate_until(s, client, "the effect draws, or is at its end", |s| {
+                drawn(s, &solid) > than || s.app.runtime.state().fx().declared_transitions() == 0
+            });
+            if drawn(s, &solid) > than {
+                return start > 0;
+            }
+            let gap = MonotonicClock.now().checked_duration_since(since);
+            let (now, gap) = (jumps(s), gap.expect("the clock goes on"));
+            assert!(now > seen, "a loss does not end the effect: {now} jumps");
+            assert!(gap + AHEAD > MAX_SIM_ADVANCE, "a jump over {gap:?} at most");
+            minimize(s, false);
+            // Before its pipeline is built on the new device, the effect gives way to its
+            // choice's other.
+            iterate_until(s, client, "every pipeline is built again", |s| all_built(s));
+            (seen, since) = (jumps(s), MonotonicClock.now());
+            minimize(s, true);
+        }
+        panic!("in {STARTS} starts the simulation jumped before each frame of the effect");
     };
     let fills = |s: &mut Session| count(s, crate::app::ui::paint::fills::UI_FILL_TEXTURES);
     let pending = |s: &Session| s.app.runtime.pending_ui_fills();
@@ -1014,21 +1113,19 @@ fn a_loss_with_more_fills_than_the_budget_spreads_their_redraws() {
     iterate_until(&mut s, &mut client, "every pipeline is built", |s| {
         all_built(s)
     });
-    minimize(&mut s, &mut client, true);
-    iterate_until(&mut s, &mut client, "the effect draws", |s| {
-        drawn(s, &solid) > 0
-    });
-    minimize(&mut s, &mut client, false);
+    let mut started = (jumps(&mut s), MonotonicClock.now());
+    minimize(&mut s, true);
+    effect_draws(&mut s, &mut client, 0, started);
+    minimize(&mut s, false);
     let ledger = Ledger::new(still_census(&mut s, &mut client));
+    let mut restarted = 0;
     for n in 1..=3 {
-        minimize(&mut s, &mut client, true);
+        started = (jumps(&mut s), MonotonicClock.now());
+        minimize(&mut s, true);
         let before_effect = drawn(&s, &solid);
-        iterate_until(
-            &mut s,
-            &mut client,
-            "the effect draws before the loss",
-            |s| drawn(s, &solid) > before_effect,
-        );
+        effect_draws(&mut s, &mut client, before_effect, started);
+        started = (jumps(&mut s), MonotonicClock.now());
+        std::thread::sleep(stall);
         let before = drawn(&s, &fill);
         let rebuilds = s.app.recovery.rebuilds();
         s.app.inject_gpu_lost();
@@ -1045,13 +1142,9 @@ fn a_loss_with_more_fills_than_the_budget_spreads_their_redraws() {
             s.app.recovery.deadline().is_none()
         });
         assert_eq!(count(&mut s, DEVICES), 1, "loss {n}: one device");
-        iterate_until(
-            &mut s,
-            &mut client,
-            &format!("loss {n}: the effect draws again in the new generation"),
-            |s| drawn(s, &solid) > rebuilt,
-        );
-        minimize(&mut s, &mut client, false);
+        // Again in the new generation.
+        restarted += usize::from(effect_draws(&mut s, &mut client, rebuilt, started));
+        minimize(&mut s, false);
         s.until(&mut client, "the outputs settle", |s, _| s.settled());
         let spread = drawn(&s, &fill) - before;
         assert!(
@@ -1096,11 +1189,12 @@ fn a_loss_with_more_fills_than_the_budget_spreads_their_redraws() {
     s.end();
     drop(helper_device);
     env.finish();
+    restarted
 }
 
-/// A window effect on a plane of ABI v1 (kokewm-core's shader test data): the window's image
-/// times `p[0]`, plus `p[3]` times a sine of the time.
-const ABI_V1: &[u8] = include_bytes!("../../shaders/testdata/abi_v1.frag.spv");
+/// A window effect on a plane of ABI v1 (kokewm-core's shader test data) that draws the
+/// window's image as it is, wherever the window lies.
+const IDENTITY: &[u8] = include_bytes!("../../shaders/testdata/identity.frag.spv");
 /// The declared state effect whose crossfade the user's shader draws (W9's E2).
 const STATE_EFFECT: u32 = 7;
 
@@ -1154,8 +1248,8 @@ fn rounded_decoration() -> Command {
 
 /// The default package's crossfade (the wire fixture `effects-default`'s state effect: the
 /// window's old contents crossfading into its new ones, of input OLD_AND_NEW) declared by the
-/// policy as [`STATE_EFFECT`], drawn with the shader of `key` as the identity (`p[0]` = 1,
-/// `p[3]` = 0: [`ABI_V1`]), reading nothing at binding 1.
+/// policy as [`STATE_EFFECT`], drawn with the shader of `key` ([`IDENTITY`]), reading nothing
+/// at binding 1.
 fn identity_crossfade(key: &[u8]) -> DeclareEffect {
     let mut declare = crate::app::effects::declared::default_package::declarations()
         .into_iter()
@@ -1171,23 +1265,22 @@ fn identity_crossfade(key: &[u8]) -> DeclareEffect {
     let body = declare.body.as_mut().expect("a body");
     body.shader = Some(EffectShader {
         key: key.to_vec(),
-        params: vec![1.0; 4],
+        params: Vec::new(),
         second: None,
     });
     declare
 }
 
 /// UB4-2's rest (J-12056; W9's E2): a rounded decorated window's crossfade under a declared
-/// state effect whose user's shader (ABI v1 drawn as the identity, which does not read the
-/// plane's radii) draws it keeps the client's arc. A white window in the policy's decoration
-/// (opaque red, corners of 16; the client's lower corners 16 about the same centres) rests on
-/// the session's black desktop; the policy's command puts it in its place again with the
-/// declared crossfade (5 s, linear). While the shader draws the crossfade, a pixel of the
-/// client's box outside its lower-left arc (2.5 px in from the corner on each axis) is the
-/// desktop, as in the live frame before, and the client's middle is white (the identity draws
-/// the new contents whole). Expected red before W8's M5 (not seen: no GPU run): that pixel
-/// white (the new contents the square client's layer). The old contents (their masked image)
-/// are not read by this shader: the CPU test
+/// state effect whose user's shader (the identity, which does not read the plane's radii)
+/// draws it keeps the client's arc. A white window in the policy's decoration (opaque red,
+/// corners of 16; the client's lower corners 16 about the same centres) rests on the session's
+/// black desktop; the policy's command puts it in its place again with the declared crossfade
+/// (5 s, linear). While the shader draws the crossfade, a pixel of the client's box outside its
+/// lower-left arc (2.5 px in from the corner on each axis) is the desktop, as in the live frame
+/// before, and the client's middle is white (the identity draws the new contents whole): were
+/// the new contents the square client's layer, that pixel would be white too. The old contents
+/// (their masked image) are not read by this shader: the CPU test
 /// `app::windows::closing::decorated::tests::a_declared_crossfades_old_contents_are_drawn_through_the_clients_corners`
 /// pins them.
 #[test]
@@ -1205,7 +1298,7 @@ fn an_identity_users_shader_keeps_a_rounded_windows_crossfade_round() {
     .expect("the helper's device");
     let helper = Helper::new(helper_device.pipeline_builder());
     let (mut s, mut client) = session(&env);
-    let identity = declaration(WireKind::WindowPlane, ABI_V1);
+    let identity = declaration(WireKind::WindowPlane, IDENTITY);
     let state = s.app.runtime.state_mut();
     // The declared effect's CPU watch never stops it in a debug build on a shared GPU.
     state.fx_mut().set_cpu_meter(std::rc::Rc::new(Untimed));
@@ -1237,6 +1330,16 @@ fn an_identity_users_shader_keeps_a_rounded_windows_crossfade_round() {
         all_built(s)
     });
     s.until(&mut client, "the outputs settle", |s, _| s.settled());
+    assert_eq!(
+        s.app.runtime.state().windows().rect(id),
+        Some(rect),
+        "the premise: the window rests where it was placed"
+    );
+    assert_eq!(
+        (rect.width(), rect.height()),
+        (f64::from(WINDOW.0), f64::from(WINDOW.1) + f64::from(BAR)),
+        "the premise: the frame has the client's size and the bar's"
+    );
 
     let corner = (rect.left() + 2.5, rect.bottom() - 2.5);
     let middle = (
@@ -1247,9 +1350,10 @@ fn an_identity_users_shader_keeps_a_rounded_windows_crossfade_round() {
         |image: &koke_render::reference::Image8, (x, y): (f64, f64)| image.rgba(x as u32, y as u32);
     let live = s.screen(0, &second);
     let desktop = live.rgba(4, 4);
-    assert!(
-        desktop[..3].iter().all(|&c| c < 64),
-        "the premise: the desktop is dark: {desktop:?}"
+    assert_eq!(
+        desktop,
+        [0, 0, 0, 255],
+        "the premise: nothing but the desktop lies there"
     );
     assert_eq!(
         px(&live, corner),
@@ -1361,7 +1465,7 @@ fn zap_after_an_end(env: &GpuTestEnv, stop: Stop, lose_at_the_stop: bool) -> Tri
         ..
     } = s;
     let _ = app.exit(&mut event_loop, true, validation);
-    Trials::<Heavy>::open(place()).state_of(Heavy::Zap)
+    Trials::<Heavy>::reopen(place).state_of(Heavy::Zap)
 }
 
 /// B5 (source A; ADR-027 decision 13's note of 2026-11-15) on the real GPU, through the

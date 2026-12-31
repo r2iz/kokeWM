@@ -95,7 +95,7 @@ impl State {
     }
 
     /// The clients' dmabufs' census at `now` (`app::dmabuf::buffers`), from the idle
-    /// maintenance.
+    /// maintenance and before a census that is compared.
     pub(crate) fn sweep_dmabuf_buffers(&mut self, now: koke_time::MonoTime) {
         self.dmabuf_buffers.sweep(now);
     }

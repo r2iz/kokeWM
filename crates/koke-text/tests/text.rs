@@ -92,7 +92,7 @@ fn named_and_generic_families_map_through_the_library() {
     assert_eq!(face_at(&spans, 1), "NotoSansCJKsc-Regular");
 
     let families = Families {
-        monospace: "Noto Sans CJK JP".into(),
+        monospace: Some("Noto Sans CJK JP".into()),
         ..Families::default()
     };
     let mut t = Typesetter::load(
@@ -102,6 +102,19 @@ fn named_and_generic_families_map_through_the_library() {
     let mono = TextStyle::new(FontFamily::Monospace, 20.0, 400, Overflow::Ellipsis);
     let spans = faces(&mut t, "k", &mono);
     assert_eq!(face_at(&spans, 0), "NotoSansCJKjp-Regular");
+}
+
+/// A paragraph separator is set as a space, as a line break is: cosmic-text panics on a line
+/// whose paragraphs run in both directions, and a window's title is its application's to
+/// choose.
+#[test]
+fn a_paragraph_separator_does_not_stop_the_typesetter() {
+    let mut t = typesetter();
+    for separator in ['\u{2029}', '\u{85}', '\u{1C}', '\u{1D}', '\u{1E}'] {
+        let shape = t.shape(&format!("a{separator}\u{5D0}b"), &title(), f32::INFINITY);
+        let spaced = t.shape("a \u{5D0}b", &title(), f32::INFINITY);
+        assert_eq!(shape.natural_width, spaced.natural_width, "{separator:?}");
+    }
 }
 
 /// A character no bundled font covers does not stop the rest of the run.

@@ -706,7 +706,7 @@ const SKEL_WORKSPACES: &str = "switchWith: \"Ctrl+Mod\"";
 /// ADR-022 decision 15, m4-plan V8 (`nested_policy_reset_bundle`): a hot reload of the
 /// source's policy starts a generation of the host's in the same connection, which opens with
 /// `ResetDeclarations` and its declarations in one batch. The default policy (welcomed in the
-/// seventh stage: kokeWM and the shipped host both speak [2, 7]) has a window on each
+/// eighth stage: kokeWM and the shipped host both speak [2, 8]) has a window on each
 /// of its first two groups, the second shown; edited to switch its workspaces with Alt+Super
 /// instead of Ctrl+Super, its new generation declares its bindings again (one
 /// more declaration, as many bindings, none refused). Kokewm kept the groups through the
@@ -744,7 +744,7 @@ fn nested_policy_reset_bundle() {
         l.contains(ON_TRIAL)
     });
     assert_eq!(
-        p.count(|l| l.contains(HELLO) && l.contains(" version=7")),
+        p.count(|l| l.contains(HELLO) && l.contains(" version=8")),
         1
     );
     let a = p.c.map(WINDOW);
@@ -947,9 +947,9 @@ fn ui_sample_session(name: &str, sample: &str, colour: &str, edited: &str) {
         "the skel's policy is not copied over the sample"
     );
     assert_eq!(
-        p.count(|l| l.contains(HELLO) && l.contains(" version=7")),
+        p.count(|l| l.contains(HELLO) && l.contains(" version=8")),
         1,
-        "kokeWM chose stage 7"
+        "kokeWM chose stage 8"
     );
     p.wait_for_host_line("the nodes of a slot Welcome announced", 1, |l| {
         l.contains(UI_CAPS)
@@ -1016,9 +1016,9 @@ fn nested_policy_ui_default_package() {
         |_| {},
     );
     assert_eq!(
-        p.count(|l| l.contains(HELLO) && l.contains(" version=7")),
+        p.count(|l| l.contains(HELLO) && l.contains(" version=8")),
         1,
-        "kokeWM chose stage 7"
+        "kokeWM chose stage 8"
     );
     p.wait_for("the default package's decoration declared", 1, |l| {
         l.contains(UI_CHANGED)
@@ -1112,10 +1112,14 @@ fn nested_policy_ui_hot_reload() {
     };
     let mut p = CsPolicy::start_set_up(artifacts, &setup, |_| {});
     let source = p.s.artifacts.path("config/policy/Default.cs");
-    let changes = |p: &CsPolicy| p.count(|l| l.contains(UI_CHANGED));
+    // The bindings are the last that a batch says: its change of the UI is in the log by then.
+    let changes = |p: &CsPolicy, batches| {
+        p.wait_for("the batches' bindings", batches, |l| l.contains(DECLARED));
+        p.count(|l| l.contains(UI_CHANGED))
+    };
     let batches = p.reloaded("the copied default policy's trial", 1);
     assert_eq!(
-        changes(&p),
+        changes(&p, batches),
         batches,
         "one change of the UI a generation's batch"
     );
@@ -1134,7 +1138,7 @@ fn nested_policy_ui_hot_reload() {
     .expect("the edit");
     let batches = p.reloaded("the edited policy's trial", 2);
     assert_eq!(
-        changes(&p),
+        changes(&p, batches),
         batches,
         "one change a reload: the Reset and the declaration in one batch"
     );
@@ -1148,7 +1152,7 @@ fn nested_policy_ui_hot_reload() {
     let c = p.c.map(WINDOW);
     p.expect_corner(c, (300.0, 200.0));
     assert_eq!(
-        changes(&p),
+        changes(&p, batches),
         batches,
         "a save that does not compile changes nothing"
     );
@@ -1162,7 +1166,11 @@ fn nested_policy_ui_hot_reload() {
     )
     .expect("a save without decorations");
     let batches = p.reloaded("the undecorated policy's trial", 3);
-    assert_eq!(changes(&p), batches, "kokeWM's own UI, in the one batch");
+    assert_eq!(
+        changes(&p, batches),
+        batches,
+        "kokeWM's own UI, in the one batch"
+    );
     let d = p.c.map(WINDOW);
     p.c.until("the undecorated generation places the next window", |c| {
         shown(c, d)

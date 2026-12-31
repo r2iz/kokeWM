@@ -67,8 +67,10 @@ pub const IME_POPUPS: CensusKey = CensusKey::new("app.ime.popups");
 /// The TTY's driven heads, each from its output's first frame until the head is let go
 /// (M2 B4).
 pub const TTY_OUTPUTS: CensusKey = CensusKey::new("tty.outputs");
-/// The `wl_output` globals of the TTY's heads, from their creation until they are destroyed,
-/// a while after their heads are let go (m2-plan 3.25, O4).
+/// The virtual outputs (ADR-051), each from its making until it goes.
+pub const VIRTUAL_OUTPUTS: CensusKey = CensusKey::new("app.virtual_outputs");
+/// The `wl_output` globals of the TTY's heads and of the virtual outputs, from their creation
+/// until they are destroyed, a while after their heads are let go (m2-plan 3.25, O4).
 pub const OUTPUT_GLOBALS: CensusKey = CensusKey::new("app.output_globals");
 /// The wlr-output-management head objects (one per head and bound manager), from their
 /// announcement until their client releases them or goes (ADR-030 decision 5).
@@ -95,6 +97,9 @@ pub const CAPTURE_WAITS: CensusKey = CensusKey::new("capture.waits");
 /// The offscreens of the captures of windows and of the cursor's own image (count and
 /// bytes), from a session's first frame until its session goes (ADR-010 decision 17).
 pub const CAPTURE_OFFSCREENS: CensusKey = CensusKey::new("capture.offscreens");
+/// The scenes the captures of outputs are encoded from while the rules hide something from them
+/// (count and bytes; ADR-045), until a second after the last capture that needed one.
+pub const CAPTURE_REDACTED_SCENES: CensusKey = CensusKey::new("capture.redacted_scenes");
 /// The images the mirrors show (count and bytes): each its source's scene composed again
 /// (ADR-041), while its output mirrors.
 pub const MIRROR_IMAGES: CensusKey = CensusKey::new("mirror.images");
@@ -152,6 +157,10 @@ pub const SHELL_WORKSPACE_MANAGERS: CensusKey = CensusKey::new("shell.workspace_
 /// `get_output_power` on an output that is there until they are told `failed`, are
 /// destroyed, or their client goes (m6-plan 4.4a; `app::power`).
 pub const SHELL_OUTPUT_POWERS: CensusKey = CensusKey::new("shell.output_powers");
+/// The clients' gamma controls (wlr-gamma-control) that hold an output's gamma, from their
+/// `gamma_size` until they are told `failed`, are destroyed, or their client goes
+/// (`app::gamma_control`; ADR-046).
+pub const SHELL_GAMMA_CONTROLS: CensusKey = CensusKey::new("shell.gamma_controls");
 /// The clients' idle inhibitors (zwp_idle_inhibitor_v1), from `create_inhibitor` until they
 /// are destroyed or their surface's data goes (at once when their client goes;
 /// `app::idle`; judgment-log 138). Whether one holds the idleness back (its surface shown on
@@ -161,6 +170,9 @@ pub const IDLE_INHIBITORS: CensusKey = CensusKey::new("idle.inhibitors");
 /// PowerManagement's `Inhibit`), as koke-dbus last told the main loop (`app::idle`;
 /// judgment-log 138). Not client-scoped: the programs are no Wayland clients.
 pub const IDLE_DBUS_HOLDS: CensusKey = CensusKey::new("idle.dbus_holds");
+/// The overlays the policy shows (`app::osd`; ADR-047), from their first showing until they are
+/// gone. Not client-scoped.
+pub const OSD_OVERLAYS: CensusKey = CensusKey::new("osd.overlays");
 /// The IPC connections that subscribed to the events (m6-plan 4.7), from their subscription
 /// until they or their client go, with the bytes each holds of its own (its line in
 /// mid-send and its queued events; the snapshots they share are not counted). Not

@@ -7,12 +7,12 @@
 //! |---|---|---|
 //! | `UiDeclare` | `revision` 0; past a cap of [`limits`] or against a rule of [`check`]'s table (INVALID); an image not held (UNKNOWN_IMAGE); a second slot of the default package; a 65th slot | the slot is replaced in its place (or added last, or forgotten), without its windows' diffs |
 //! | a slot's `UiPatch` | the slot is not declared, or declared with another `revision` (STALE); an operation against [`patch`]'s table (a tree on the way past a cap, or what the operation brings against [`check`]'s rows, among them), or the tree after the last that [`check`] refuses (INVALID); an image not held (UNKNOWN_IMAGE) | applied whole; its windows' diffs are applied again to the new tree (one that no longer applies is dropped) |
-//! | a window's `UiPatch` (`window`) | as a slot's, and `SetInsets` (INVALID) | dropped, not refused: a slot not declared or of another `revision`, a window not in the world. Else it replaces the window's diff whole (no operations: no diff) |
+//! | a window's `UiPatch` (`window`) | as a slot's, and `SetInsets` (INVALID) | dropped, not refused: a slot not declared or of another `revision`, a window not in the world, an answer to a notice before the last one answered ([`ToldNotices`]). Else it replaces the window's diff whole (no operations: no diff) |
 //! | the batch | the declarations after it pass kokeWM's whole budget ([`limits::BUDGET`]): every UI command of the batch (BUDGET); a `ResetDeclarations` of the batch still stands | |
 //!
 //! A refused command changes nothing; the batch's other commands stand. A window's patch with
 //! a `rebuild_id` whose `revision` is the slot's answers the notice ([`RebuildAnswer`]),
-//! applied or refused.
+//! applied, refused or dropped for a later one's.
 
 pub mod check;
 pub mod limits;
@@ -20,12 +20,14 @@ pub mod patch;
 
 mod declared;
 
-pub use declared::{DroppedPatch, DroppedWhy, RebuildAnswer, UiApplied, UiDeclarations};
+pub use declared::{
+    DroppedPatch, DroppedWhy, PatchedWindow, RebuildAnswer, UiApplied, UiDeclarations,
+};
 
 use crate::contract::ui::{UiBindTarget, UiNodeId, UiProperty};
 use crate::contract::{
-    DeclarationKind, DeclarationRefusal, DeclareImage, RefusedDeclaration, UiDeclare, UiPatch,
-    UiSlotId,
+    DeclarationKind, DeclarationRefusal, DeclareImage, PolicyWindowId, RefusedDeclaration,
+    UiDeclare, UiPatch, UiSlotId,
 };
 
 /// What kokeWM holds of the images the declarations name: an image it does not hold refuses
@@ -38,6 +40,29 @@ pub trait KnownImages {
 impl<F: Fn(&[u8]) -> bool> KnownImages for F {
     fn knows(&self, key: &[u8]) -> bool {
         self(key)
+    }
+}
+
+/// The rebuild notices kokeWM told of its windows, in the order it told them: a window keeps the
+/// tree of the latest one answered, whatever the order the answers come in.
+pub trait ToldNotices {
+    /// Where notice `rebuild_id` of `window` and `slot` is in the order, a later one's place the
+    /// greater; `None`: kokeWM told no such notice, or knows of it no more.
+    fn place_of(&self, slot: UiSlotId, window: PolicyWindowId, rebuild_id: u32) -> Option<u64>;
+
+    /// The place of the last notice of `window` and `slot` whose answer was applied, if one's
+    /// was.
+    fn answered(&self, slot: UiSlotId, window: PolicyWindowId) -> Option<u64>;
+}
+
+/// kokeWM told none.
+impl ToldNotices for () {
+    fn place_of(&self, _: UiSlotId, _: PolicyWindowId, _: u32) -> Option<u64> {
+        None
+    }
+
+    fn answered(&self, _: UiSlotId, _: PolicyWindowId) -> Option<u64> {
+        None
     }
 }
 
@@ -147,6 +172,10 @@ pub enum InvalidUi {
     /// edges, a backdrop), or more nodes than [`limits::MAX_CURSOR_NODES`].
     #[error("a cursor's tree with {0}")]
     NoCursorTree(&'static str),
+    /// An overlay's tree holds what an overlay has not (an input, a window, a backdrop), or
+    /// more nodes than [`limits::MAX_OVERLAY_NODES`]. Version 8.
+    #[error("an overlay's tree with {0}")]
+    NoOverlayTree(&'static str),
     /// A client area, or an ancestor of it, with `present`.
     #[error("node {0:?} holds the client area and has present")]
     PresentOverClientArea(UiNodeId),

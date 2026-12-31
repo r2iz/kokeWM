@@ -66,7 +66,10 @@ public enum BindingRefusal
     InputMethodKey = 5,
 }
 
-/// <summary>A binding kokeWM refused: its keys, why, and kokeWM's words for it.</summary>
+/// <summary>
+/// A binding kokeWM refused: its keys, why, and kokeWM's words for it (empty for the later ones of
+/// very many).
+/// </summary>
 public sealed record RefusedBinding(string Spec, BindingRefusal Reason, string Detail);
 
 /// <summary>Which declaration kokeWM refused part of.</summary>
@@ -96,6 +99,8 @@ public enum DeclarationKind
     Overview = 10,
     /// <summary>A shader the policy sent (stage 4): <see cref="RefusedDeclaration.Shader"/> is its key.</summary>
     Shader = 11,
+    /// <summary>An overlay the policy showed (stage 8): <see cref="RefusedDeclaration.DeclaredId"/> is its <see cref="OverlayId"/>'s value.</summary>
+    Overlay = 12,
 }
 
 /// <summary>Why kokeWM refused a declaration (stage 3).</summary>
@@ -117,7 +122,8 @@ public enum DeclarationRefusal
 
 /// <summary>
 /// A part of a declaration kokeWM refused: which, its place in the declaration's list (a UI
-/// command's place in its commands; an image's, 0), and kokeWM's words for why.
+/// command's place in its commands; an image's, 0), and kokeWM's words for why (empty for the
+/// later ones of very many).
 /// </summary>
 public sealed record RefusedDeclaration(DeclarationKind Kind, uint Index, string Detail)
 {
@@ -209,7 +215,10 @@ public abstract record Event
         public override int GetHashCode() => Bindings.Count;
     }
 
-    /// <summary>kokeWM read a declaration of the policy's and refused these parts of it, taking the others (stage 2).</summary>
+    /// <summary>
+    /// kokeWM read a declaration of the policy's and refused these parts of it, taking the others
+    /// (stage 2). Very many are told in several of these, in order.
+    /// </summary>
     public sealed record DeclarationsRefused(IReadOnlyList<RefusedDeclaration> Declarations) : Event
     {
         /// <summary>Whether <paramref name="other"/> tells the same refusals.</summary>
@@ -298,4 +307,13 @@ public abstract record Event
     /// also while the screen is locked and whether or not it shows the bell itself.
     /// </summary>
     public sealed record Bell(WindowId? Window) : Event;
+
+    /// <summary>
+    /// The user sent the policy a message (<c>kokectl policy message NAME [BODY]</c>; stage 8): a
+    /// <paramref name="Name"/> of 1 to 64 UTF-8 bytes without control characters, and a
+    /// <paramref name="Body"/> of at most 4096, whose meaning is the policy's own. Any program of the
+    /// user's can send one, also while the screen is locked, so the body is input to check, not to
+    /// trust. kokeWM passes at most 64 on a second and waits for no answer.
+    /// </summary>
+    public sealed record Message(string Name, string Body) : Event;
 }

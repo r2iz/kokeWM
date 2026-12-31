@@ -620,6 +620,35 @@ fn a_click_on_a_maximized_window_leaves_it_maximized() {
     assert_eq!(client.configures(toplevel).len(), configures);
 }
 
+/// A held window's rectangle has its size from its edges, which round it at a fraction of a px:
+/// a commit of its client that keeps its size does not put it under the pointer anew.
+#[test]
+fn a_commit_that_keeps_a_held_windows_size_leaves_it_where_it_is() {
+    let (mut fixture, mut client, toplevel) =
+        window_at(Fixture::new().expect("a fixture"), false, (100.0, 100.0));
+    maximize(&mut fixture, &mut client, toplevel);
+    mod_press(&mut fixture, BTN_LEFT, (641.0, 400.0), &[(530.0, 420.0)]);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    take_configure(&mut fixture, &mut client, toplevel);
+    let held_at = |fixture: &Fixture| {
+        let dragging = fixture.state().interactive.drag.expect("a move");
+        dragging.drag.start()
+    };
+    let start = held_at(&fixture);
+    assert_ne!(
+        start.size(),
+        Size::new(64.0, 48.0).expect("a size"),
+        "the premise: the edges round the size"
+    );
+
+    fixture.pointer_at(600.0, 450.0);
+    client.commit(toplevel).expect("a commit");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+
+    assert_eq!(held_at(&fixture), start, "held from where it was");
+    fixture.button(BTN_LEFT, false);
+}
+
 /// A client that does not take its own size within the batch's 100 ms: the window follows
 /// the pointer at the size it has, held as it was held.
 #[test]

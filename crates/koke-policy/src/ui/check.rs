@@ -31,11 +31,11 @@ use std::ops::RangeInclusive;
 use super::InvalidUi;
 use super::limits::{
     MAX_ATOMS, MAX_BACKDROP_NODES, MAX_BINDINGS, MAX_CASES, MAX_CURSOR_NODES, MAX_DEPTH,
-    MAX_EDGE_BAND, MAX_FONT_NAME, MAX_INSET, MAX_INSETS_CASES, MAX_LITERAL, MAX_NODES, MAX_PATTERN,
-    MAX_REBUILD_ATOMS, MAX_REPEAT, MAX_SEGMENT_MS, MAX_SHADOWS, MAX_SLOT_BINDINGS, MAX_SLOT_TEXT,
-    MAX_SLOT_TRACKS, MAX_SPIN_BACK_MS_PER_DEGREE, MAX_STAGES, MAX_TEXT_SHADOW_OFFSET,
-    MAX_TEXT_SHADOW_RADIUS, MAX_TEXT_SHADOW_SPREAD, MAX_TEXT_SHADOWS, MAX_TRACK_MS, MAX_TRACKS,
-    SEGMENTS, STOPS, UiCounts,
+    MAX_EDGE_BAND, MAX_FONT_NAME, MAX_INSET, MAX_INSETS_CASES, MAX_LITERAL, MAX_NODES,
+    MAX_OVERLAY_NODES, MAX_PATTERN, MAX_REBUILD_ATOMS, MAX_REPEAT, MAX_SEGMENT_MS, MAX_SHADOWS,
+    MAX_SLOT_BINDINGS, MAX_SLOT_TEXT, MAX_SLOT_TRACKS, MAX_SPIN_BACK_MS_PER_DEGREE, MAX_STAGES,
+    MAX_TEXT_SHADOW_OFFSET, MAX_TEXT_SHADOW_RADIUS, MAX_TEXT_SHADOW_SPREAD, MAX_TEXT_SHADOWS,
+    MAX_TRACK_MS, MAX_TRACKS, SEGMENTS, STOPS, UiCounts,
 };
 use crate::contract::ui::{
     UiAnimation, UiAtom, UiBackdrop, UiBindTarget, UiBinding, UiCase, UiContent, UiDecoration,
@@ -162,6 +162,57 @@ pub fn cursor_tree(root: UiNode, live: bool) -> Result<(UiNode, Vec<Vec<u8>>), I
     }
     if walk.counts.bindings > MAX_SLOT_BINDINGS {
         return Err(InvalidUi::SlotBindings(walk.counts.bindings));
+    }
+    Ok((root, walk.images))
+}
+
+/// An overlay's tree (version 8; [`crate::overlay`]), checked as a decoration's tree is in a
+/// space of no atoms, with its numbers clamped, and the keys of the images it names. It has at
+/// most [`MAX_OVERLAY_NODES`] nodes, and nothing that reads an input (a role, resize edges, a
+/// hover or pressed style, a binding, a track of another trigger than APPEAR), a window (a client
+/// area, its title, app id or icon) or what lies under it (a backdrop, a shader fill).
+pub fn overlay_tree(root: UiNode) -> Result<(UiNode, Vec<Vec<u8>>), InvalidUi> {
+    fn foreign(node: &UiNode) -> Option<&'static str> {
+        let appears = |motion: &UiMotion| {
+            (motion.tracks.iter()).all(|track| track.trigger == UiTrigger::Appear)
+        };
+        let shaded = |style: &UiStyle| matches!(style.fill, Some(UiFill::Shader(_)));
+        let styles = || node.style.iter().chain(node.cases.iter().map(|c| &c.style));
+        if node.role.is_some() || node.edges.is_some() {
+            Some("a role or resize edges")
+        } else if node.hover.is_some() || node.pressed.is_some() {
+            Some("a hover or pressed style")
+        } else if !node.bindings.is_empty() {
+            Some("a binding")
+        } else if !node.motion.iter().all(appears) {
+            Some("a track of another trigger than APPEAR")
+        } else if styles().any(|style| style.backdrop.is_some()) {
+            Some("a backdrop")
+        } else if styles().any(shaded) {
+            Some("a shader fill")
+        } else {
+            match node.content {
+                UiContent::ClientArea => Some("a client area"),
+                UiContent::WindowAppIcon => Some("a window's app icon"),
+                UiContent::Text(UiText::WindowTitle | UiText::WindowAppId) => {
+                    Some("a window's title or app id")
+                }
+                _ => node.children.iter().find_map(foreign),
+            }
+        }
+    }
+    let space = Space::of(&[]);
+    let mut walk = Walk::new(&space, TreeKind::Overlay);
+    let (root, _) = walk.node(root, 1)?;
+    // Past the walk, whose depth and count bound this one's.
+    if let Some(what) = foreign(&root) {
+        return Err(InvalidUi::NoOverlayTree(what));
+    }
+    if walk.counts.nodes > MAX_OVERLAY_NODES {
+        return Err(InvalidUi::NoOverlayTree("too many nodes"));
+    }
+    if walk.counts.text > MAX_SLOT_TEXT {
+        return Err(InvalidUi::SlotTextTooLong(walk.counts.text));
     }
     Ok((root, walk.images))
 }
@@ -304,6 +355,8 @@ enum TreeKind {
     Cursor,
     /// A live cursor's (version 5).
     LiveCursor,
+    /// An overlay's (version 8).
+    Overlay,
 }
 
 /// Why an angle is refused outside a live cursor's tree (an effect's binding too).
@@ -372,7 +425,9 @@ impl<'a> Walk<'a> {
             UiContent::Text(text) => self.counts.text += literal_bytes(text)?,
             UiContent::ImageKey(key) => self.images.push(key.clone()),
             UiContent::ClientArea => self.client_areas += 1,
-            UiContent::WindowAppIcon if self.kind != TreeKind::Decoration => {
+            UiContent::WindowAppIcon
+                if matches!(self.kind, TreeKind::Cursor | TreeKind::LiveCursor) =>
+            {
                 return Err(InvalidUi::NoCursorTree("a window's app icon"));
             }
             UiContent::Box | UiContent::Icon(_) | UiContent::WindowAppIcon => {}

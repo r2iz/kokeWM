@@ -48,4 +48,5 @@ pub(crate) mod tally;
 pub(crate) mod test_support;
 pub(crate) mod text_cache;
 pub(crate) mod ui_clock;
+pub(crate) mod window_tree;
 pub(crate) mod windows;

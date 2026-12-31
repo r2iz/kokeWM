@@ -18,9 +18,11 @@ use crate::app::client::ClientCaps;
 use crate::app::clock::MonotonicClock;
 use crate::app::focus::{FocusTarget, Hit};
 use crate::app::policy::bridge::Effect;
+use crate::input::touch::{FingerAction, FingerChange, TouchFrame};
+use crate::input::{DeviceId, DeviceInfo, InputEvent};
 use crate::testkit::client::{
     ClientInputPopup, ClientSurface, ClientTextInput, ImEvent, LayerSpec, PreferredScales,
-    ShmContents, TestClient, TextInputRequest,
+    ShmContents, TestClient, TextInputRequest, TouchSaid,
 };
 use crate::testkit::fixture::Fixture;
 use crate::testkit::input_codes::{BTN_LEFT, KEY_LEFTMETA};
@@ -736,4 +738,52 @@ fn a_cursor_far_left_of_its_popup_is_told_as_far_as_an_i32_holds() {
     fixture
         .settle(&mut [&mut app, &mut im])
         .expect("kokeWM goes on");
+}
+
+/// A finger on a popup is told to the input method, not to the window below.
+#[test]
+fn a_finger_on_a_popup_is_the_input_methods() {
+    let (mut fixture, mut app, _ti, mut im, _) = typing();
+    let popup = popup(&mut fixture, &mut app, &mut im);
+    let panel = DeviceInfo {
+        touch: true,
+        ..DeviceInfo::new(DeviceId(5), "a panel")
+    };
+    fixture.inject(InputEvent::DeviceAdded(panel));
+    fixture.settle(&mut [&mut app, &mut im]).expect("settled");
+    im.take_touch().expect("the fingers");
+    app.take_touch().expect("the fingers");
+    fixture.settle(&mut [&mut app, &mut im]).expect("settled");
+
+    let corner = shown(&fixture)[0];
+    let mut time_us = 1_000_000;
+    let mut finger = |fixture: &mut Fixture, action| {
+        time_us += 1_000;
+        fixture.inject(InputEvent::Touch(TouchFrame {
+            screen: DeviceId(5),
+            changes: vec![FingerChange { slot: 0, action }],
+            time_us,
+        }));
+    };
+    let place = [
+        f64::from(corner.x() + 10) / 1280.0,
+        f64::from(corner.y() + 5) / 800.0,
+    ];
+    finger(&mut fixture, FingerAction::Down(place));
+    finger(&mut fixture, FingerAction::Up);
+    fixture.settle(&mut [&mut app, &mut im]).expect("settled");
+
+    let said = im.take_touch_events();
+    let [
+        TouchSaid::Down(id, on, x, y),
+        TouchSaid::Frame,
+        TouchSaid::Up(up),
+        TouchSaid::Frame,
+    ] = said[..]
+    else {
+        panic!("a finger on the popup: {said:?}");
+    };
+    assert_eq!(on, Some(ClientSurface::InputPopup(popup)));
+    assert_eq!((id, x.round(), y.round()), (up, 10.0, 5.0));
+    assert!(app.take_touch_events().is_empty());
 }

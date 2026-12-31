@@ -42,8 +42,8 @@ use super::interactive::CarryEnd;
 use super::policy::bridge::Placement;
 use super::transitions::{TransitionChoice, TransitionTarget};
 use crate::protocols::xdg_toplevel_drag::{ToplevelDragHandler, ToplevelDrags};
-use crate::wm::WindowId;
 use crate::wm::ops::{TiledEdges, WindowMode, WmOp};
+use crate::wm::{Desk, WindowId};
 
 /// How long after its drag ended a new window is placed where that was: its client made it for
 /// the drag. One placed later is a window like any other.
@@ -64,8 +64,9 @@ pub(super) struct ToplevelDrag {
 #[derive(Copy, Clone, Debug)]
 struct Landing {
     held: Held,
-    /// Where the pointer was then.
+    /// Where the pointer was then, and whose outputs it was among.
     at: Point<f64, GlobalLogical>,
+    desk: Desk,
     /// When it is too late to go there, unless the drag placed it before.
     until: MonoTime,
 }
@@ -180,9 +181,15 @@ impl State {
         self.toplevel_drag.taken_up = None;
         let now = self.clock.now();
         if let Some(held) = self.held_by_drag() {
-            if !self.windows.is_mapped(held.window) {
+            let desk = self.pointer_desk();
+            if !self.windows.is_mapped(held.window) && self.may_go_along(held.window, desk) {
                 let until = now.checked_add(LANDS_WITHIN).unwrap_or(now);
-                self.toplevel_drag.landing = Some(Landing { held, at, until });
+                self.toplevel_drag.landing = Some(Landing {
+                    held,
+                    at,
+                    desk,
+                    until,
+                });
             }
             // It may have the pointer again.
             self.mark_pointer_stale();
@@ -193,7 +200,7 @@ impl State {
     /// Where new window `id` goes, which the policy decided as `placement`: under the pointer
     /// if a drag has it, or had it as it ended.
     pub(super) fn placed_by_drag(&mut self, id: WindowId, placement: Placement) -> Placement {
-        let Some((held, pointer)) = self.held_unmapped(id) else {
+        let Some((held, pointer, _)) = self.held_unmapped(id) else {
             return placement;
         };
         let Some(rect) = self.held_at(id, held.offset, pointer) else {
@@ -222,17 +229,20 @@ impl State {
         let drag = &mut self.toplevel_drag;
         drag.placed.take_if(|placed| *placed == id);
         drag.landing.take_if(|landing| landing.held.window == id);
-        let Some((held, pointer)) = held else {
+        let Some((held, pointer, desk)) = held else {
             return false;
         };
         self.forget_restored(id);
+        self.windows.forget_company(id);
         let _known = self.windows.apply(WmOp::SetMinimized(id, false));
         self.transitions
             .choose(TransitionTarget::Open(id), TransitionChoice::AtOnce);
         if self.windows.mode(id) == Some(WindowMode::Normal)
             && let Some(rect) = self.held_at(id, held.offset, pointer)
         {
-            let _known = self.windows.apply(WmOp::Place(id, rect));
+            let rect = self.in_sight(desk, rect);
+            self.held_places_go_to(id, rect.origin(), desk);
+            let _known = self.windows.apply(WmOp::PlaceOn(id, rect, desk));
         }
         // The one the policy named, or it was in before it unmapped, may hide it. A window
         // that maps in none joins the one shown.
@@ -245,21 +255,28 @@ impl State {
         self.held_unmapped(id).is_some()
     }
 
-    /// How the pointer holds window `id`, which has not mapped, and where: with the drag in
-    /// progress, or as its drag ended (if it is not too late, and an output is there still).
-    fn held_unmapped(&self, id: WindowId) -> Option<(Held, Point<f64, GlobalLogical>)> {
+    /// How the pointer holds window `id`, which has not mapped, where, and among whose outputs:
+    /// with the drag in progress, if it [may go](Self::may_go_along) there, or as its drag ended
+    /// (if it is not too late, and an output of those is there still).
+    fn held_unmapped(&self, id: WindowId) -> Option<(Held, Point<f64, GlobalLogical>, Desk)> {
         let ToplevelDrag {
             placed, landing, ..
         } = &self.toplevel_drag;
-        let landing = landing.filter(|Landing { held, at, until }| {
-            let mut outputs = self.outputs.iter();
+        let landing = landing.filter(|landing| {
+            let Landing {
+                held,
+                at,
+                desk,
+                until,
+            } = landing;
+            let mut outputs = self.outputs.on_desk(*desk);
             (*placed == Some(held.window) || self.clock.now() < *until)
                 && outputs.any(|(_, entry)| entry.frame.logical_rect().to_f64().contains_point(*at))
         });
-        self.held_by_drag()
-            .map(|held| (held, self.pointer_location()))
-            .into_iter()
-            .chain(landing.map(|Landing { held, at, .. }| (held, at)))
-            .find(|(held, _)| held.window == id)
+        let dragged = self.held_by_drag();
+        let dragged = dragged.map(|held| (held, self.pointer_location(), self.pointer_desk()));
+        let dragged = dragged.filter(|&(_, _, desk)| self.may_go_along(id, desk));
+        let landed = landing.map(|landing| (landing.held, landing.at, landing.desk));
+        (dragged.into_iter().chain(landed)).find(|(held, ..)| held.window == id)
     }
 }

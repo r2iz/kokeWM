@@ -25,6 +25,7 @@ use crate::app::ui::text_cache::measure::run_style;
 use crate::app::ui::text_cache::{
     TextAsk, TextCache, TextHolder, TextLayer, TextViewer, TextWant, UiTextureStore,
 };
+use crate::capture::{SharedNames, TextUnder};
 #[cfg(test)]
 use crate::elements::effect::EffectRenderer;
 use crate::elements::ui::aero::AeroFrame;
@@ -103,6 +104,9 @@ pub(crate) struct Painter<'a, T, S, I> {
     pub(crate) aero: Option<&'a mut AeroFrame>,
     /// The shader fills' caches (G6; `None`: a shader fill draws nothing).
     pub(crate) fills: Option<FillPaint<'a, 'a, T>>,
+    /// The names that count for the revision drawn now, if it is a window's: its texts are
+    /// drawn under them.
+    pub(crate) under: Option<SharedNames>,
     /// How many of its lookups drew nothing yet: a text's raster or a text shadow's mask, a
     /// declared image, and an app icon the window awaits (`WindowIcons::awaits_icon`). Exact
     /// only for fresh holders (`TextViewer::Shot`): another viewer's holder draws its earlier
@@ -119,6 +123,32 @@ impl<T, S, I> Painter<'_, T, S, I> {
             viewer: self.viewer,
             layer: TextLayer::Glyphs,
         }
+    }
+
+    /// The names that count for a text drawn now, an earlier one asked under `former` if so.
+    fn text_under(&self, former: Option<SharedNames>) -> Option<TextUnder> {
+        let made = self.under.clone()?;
+        Some(TextUnder { made, former })
+    }
+}
+
+/// A run asked for by a revision that goes by the names `under`.
+struct RunUnder<'a> {
+    run: &'a UiTextRun<'a>,
+    under: Option<&'a SharedNames>,
+}
+
+impl TextAsk for RunUnder<'_> {
+    fn is(&self, held: &TextWant) -> bool {
+        self.run.is(held)
+    }
+
+    fn want(&self) -> TextWant {
+        self.run.want()
+    }
+
+    fn under(&self) -> Option<&SharedNames> {
+        self.under
     }
 }
 
@@ -194,7 +224,10 @@ where
     }
 
     fn text(&mut self, run: &UiTextRun<'_>) -> Option<UiTextBands<T>> {
-        let drawn = self.texts.text(self.holder(run), run, self.store);
+        let holder = self.holder(run);
+        let under = self.under.as_ref();
+        let ask = RunUnder { run, under };
+        let drawn = self.texts.text(holder, &ask, self.store);
         self.unready += usize::from(drawn.is_none());
         let drawn = drawn?;
         Some(UiTextBands {
@@ -202,6 +235,7 @@ where
             size: drawn.size,
             bands: drawn.bands,
             alpha: text_alpha(run.paint.color),
+            under: self.text_under(drawn.former),
         })
     }
 
@@ -212,9 +246,10 @@ where
         shadow: &TextShadow,
     ) -> Option<UiShadowMask<T>> {
         let spec = ShadowSpec::new(shadow.radius, shadow.spread);
-        let drawn = self
-            .texts
-            .shadow(self.holder(run), run, index, spec, self.store);
+        let holder = self.holder(run);
+        let under = self.under.as_ref();
+        let ask = RunUnder { run, under };
+        let drawn = self.texts.shadow(holder, &ask, index, spec, self.store);
         self.unready += usize::from(drawn.is_none());
         let drawn = drawn?;
         Some(UiShadowMask {
@@ -222,6 +257,7 @@ where
             size: drawn.size,
             pad: drawn.pad,
             bands: drawn.bands,
+            under: self.text_under(drawn.former),
         })
     }
 

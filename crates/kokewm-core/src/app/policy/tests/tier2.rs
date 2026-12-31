@@ -1073,6 +1073,7 @@ fn a_cube_the_host_refuses_turns_back_to_the_group_shown() {
     use koke_time::Clock as _;
 
     use crate::app::clock::MonotonicClock;
+    use crate::app::clock::pinned::Pin;
     use crate::app::overview::Mode;
     use crate::app::trial::{TrialPlace, Trials};
     use crate::testkit::input_codes::{BTN_LEFT, KEY_LEFTALT};
@@ -1083,6 +1084,8 @@ fn a_cube_the_host_refuses_turns_back_to_the_group_shown() {
             .checked_add(Duration::from_millis(ms))
             .expect("a time")
     };
+    // The frames' times are counted from now: a stalled test must not turn the cube further.
+    let _clock = Pin::at(MonotonicClock.now());
     let mut hosted = Hosted::tier2();
     hosted
         .fixture

@@ -26,8 +26,10 @@ use smithay::wayland::pointer_constraints::{
 use crate::app::State;
 use crate::app::focus::{FocusTarget, Hit};
 use crate::app::windows::root_surface;
-use crate::input::constraint::{Area, Constraint, ConstraintKind, OutputClip, Region, RegionOp};
-use crate::wm::WindowId;
+use crate::input::constraint::{
+    Area, Constraint, ConstraintKind, Motion, OutputClip, Region, RegionOp,
+};
+use crate::wm::{Desk, WindowId};
 
 /// The constraint that may hold the pointer, and its surface.
 pub(super) struct HeldConstraint {
@@ -130,25 +132,19 @@ impl State {
         });
     }
 
-    /// The outputs' rectangles, which the pointer stays on.
-    pub(super) fn desktop(&self) -> DesktopRects {
-        let count = self.outputs.iter().count();
+    pub(super) fn motion_areas(&self, desk: Desk) -> DesktopRects {
+        let count = self.outputs.on_desk(desk).count();
         if count <= 8 {
             let empty = Rect::from_edges(0.0, 0.0, 0.0, 0.0).expect("empty rect");
             let mut rects = [empty; 8];
             let mut len = 0;
-            for (_, entry) in self.outputs.iter() {
+            for (_, entry) in self.outputs.on_desk(desk) {
                 rects[len] = entry.frame.logical_rect().to_f64();
                 len += 1;
             }
             return DesktopRects::Inline { rects, len };
         }
-        DesktopRects::Heap(
-            self.outputs
-                .iter()
-                .map(|(_, entry)| entry.frame.logical_rect().to_f64())
-                .collect(),
-        )
+        DesktopRects::Heap(self.areas_of(desk))
     }
 }
 
@@ -172,6 +168,75 @@ impl std::ops::Deref for DesktopRects {
             Self::Inline { rects, len } => &rects[..*len],
             Self::Heap(vec) => vec.as_slice(),
         }
+    }
+}
+
+impl State {
+    /// The rectangles of the outputs of `desk`.
+    pub(in crate::app) fn areas_of(&self, desk: Desk) -> Vec<Rect<f64, GlobalLogical>> {
+        self.outputs
+            .on_desk(desk)
+            .map(|(_, entry)| entry.frame.logical_rect().to_f64())
+            .collect()
+    }
+
+    /// The desk whose outputs the pointer at `at` on desk `on` stays on as `motion` moves it: the
+    /// monitors', from which no device's motion leads to a virtual output, where the user would
+    /// lose it. What names a point of a virtual output puts it there; it stays on that then,
+    /// until it is pushed over the left edge or the output goes.
+    pub(super) fn desk_for(
+        &self,
+        (at, on): (Point<f64, GlobalLogical>, Desk),
+        motion: Motion,
+    ) -> Desk {
+        let on = self.outputs.still(on);
+        let left = |by: f64| {
+            self.areas_of(on)
+                .iter()
+                .all(|area| at.x() + by < area.left())
+        };
+        match motion {
+            Motion::To(to) => self.outputs.desk_at(to),
+            Motion::By(by) if on != Desk::Monitors && left(by.delta.x()) => Desk::Monitors,
+            Motion::By(_) | Motion::Relative(_) => on,
+        }
+    }
+
+    /// The desk the pointer is on: the virtual output that the last motion of the pointer took
+    /// it to, while that output is there, else the monitors. Where it is says less: another
+    /// output may have come to lie there since. Inside the pointer too.
+    pub(in crate::app) fn pointer_desk(&self) -> Desk {
+        self.outputs.still(self.input.pointer_desk)
+    }
+
+    /// Whether window `id` may go with the pointer onto `desk`, the pointer's, because its
+    /// client says so: it is on that desk already (or goes there, once its client took a size), or
+    /// the user has hold of that very window, or it had not mapped at the press (a tab that was
+    /// just taken out). Any other goes to a virtual output, or off one, only as the user takes it
+    /// there (ADR-051).
+    pub(in crate::app) fn may_go_along(&self, id: WindowId, desk: Desk) -> bool {
+        let pressed = &self.input.pressed;
+        self.desk_bound_for(id) == desk || pressed.on == Some(id) || !pressed.among.contains(&id)
+    }
+
+    /// Window `id` is sent to another desk, by the user or the policy and not by the pointer: its
+    /// client does not take it back with the press from before ([`Self::may_go_along`]).
+    pub(in crate::app) fn press_lets_go(&mut self, id: WindowId) {
+        let pressed = &mut self.input.pressed;
+        pressed.on.take_if(|on| *on == id);
+        if !pressed.among.contains(&id) {
+            pressed.among.push(id);
+        }
+    }
+
+    /// Whether the pointer may have hold of a window: it drags one, or a button is down, with
+    /// which a client can have its window follow the pointer at any time. A program puts the
+    /// pointer nowhere but on its own side meanwhile, the monitors or a virtual output: to take a
+    /// window to one, which shows it to others, is the user's to do (ADR-051).
+    pub(super) fn pointer_may_hold_a_window(&self) -> bool {
+        !self.input.buttons.is_empty()
+            || self.interactive.is_active()
+            || self.dragged_window().is_some()
     }
 }
 

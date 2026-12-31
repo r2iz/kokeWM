@@ -48,7 +48,7 @@ use crate::app::ui::text_cache::{
 };
 use crate::elements::effect::Radii;
 use crate::elements::layer::ClientClip;
-use crate::elements::ui::aero::AeroFrame;
+use crate::elements::ui::aero::{AeroFrame, GlassLie};
 use crate::elements::ui::{UiElementIds, UiOps, UiPiece, UiPlace};
 use crate::input::OutputId;
 use crate::wm::WindowId;
@@ -153,6 +153,8 @@ pub(crate) struct LatestPieces<T> {
     scale: Scale120,
     covers: Rectangle<i32, Physical>,
     geometry: Rectangle<i32, Logical>,
+    /// Where its client's blur lay, if it gave way to the decoration's glasses in the frame.
+    gave_way: Option<GlassLie>,
 }
 
 impl<T> LatestPieces<T> {
@@ -173,7 +175,24 @@ impl<T> LatestPieces<T> {
             scale,
             covers,
             geometry,
+            gave_way: None,
         }
+    }
+
+    /// The same pieces, in place of whose glasses the client's (`gave_way`) is drawn once the
+    /// window is drawn otherwise ([`GlassLie::gives_way`]).
+    pub(crate) fn with_blur_given_way(self, gave_way: Option<GlassLie>) -> Self {
+        Self { gave_way, ..self }
+    }
+
+    /// Where the window's glasses lay on the output, front to back: those the frame drew, and its
+    /// client's though it gave way to them.
+    pub(crate) fn glasses(&self) -> impl Iterator<Item = &GlassLie> {
+        let drawn = self.pieces.iter().filter_map(|piece| match piece {
+            UiPiece::Glass(glass) => Some(glass.lie()),
+            _ => None,
+        });
+        drawn.chain(&self.gave_way)
     }
 
     /// The window's geometry the pieces were drawn around.
@@ -791,7 +810,7 @@ impl<T: Clone> UiPaint<T> {
             .then(|| self.icons.upload(store, &mut budget, &self.census));
         self.icons_first = !self.icons_first;
         let uploaded = self.texts.upload(store, &mut budget);
-        let mut drawn = uploaded.completed > 0 || exchanged.unshown;
+        let mut drawn = uploaded.completed > 0 || uploaded.unshown || exchanged.unshown;
         let mut left = uploaded.left;
         let census = &self.census;
         let mut failed = false;
@@ -975,11 +994,13 @@ impl<T: Clone> UiPaint<T> {
             viewer,
             aero,
             fills,
+            under: None,
             unready: 0,
         };
         let before = ops.cut();
         let mut pieces = Vec::new();
         for (revision, fades) in fading.iter().rev() {
+            painter.under = Some(revision.names().clone());
             if let Some(fills) = painter.fills.as_mut() {
                 fills.state = u32::from(revision.states().fill_bits());
             }
@@ -993,6 +1014,7 @@ impl<T: Clone> UiPaint<T> {
                 emergency,
             ));
         }
+        painter.under = Some(shows.revision().names().clone());
         if let Some(fills) = painter.fills.as_mut() {
             fills.state = u32::from(shows.revision().states().fill_bits());
         }
@@ -1090,10 +1112,23 @@ impl<T: Clone> UiPaint<T> {
         self.service.set_fonts(fonts);
     }
 
+    /// Whether every layout was made with its texts' own measures, for tests: none is made
+    /// again until something else changes.
+    #[cfg(all(test, feature = "gpu-tests"))]
+    pub(crate) fn texts_measured(&self) -> bool {
+        !self.remeasure && self.service.answered()
+    }
+
     /// The text worker, for tests.
     #[cfg(test)]
     pub(crate) fn service(&self) -> &TextService {
         &self.service
+    }
+
+    /// The text worker, for tests.
+    #[cfg(all(test, feature = "gpu-tests"))]
+    pub(crate) fn service_mut(&mut self) -> &mut TextService {
+        &mut self.service
     }
 }
 

@@ -203,7 +203,7 @@ fn check(
 
     let cursor_eligible = match cursor {
         CursorFacts::Hidden => None,
-        CursorFacts::Decorated => unreachable!("no cursor of the policy's in this table"),
+        CursorFacts::Policy { .. } => unreachable!("no cursor of the policy's in this table"),
         CursorFacts::Theme { .. } => Some(ScanoutEligibility::Eligible),
         CursorFacts::Surface { color, .. } => Some(color),
     };

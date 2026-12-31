@@ -3,16 +3,16 @@
 //! the backdrop's glass, the gradient and image fills, and the blends other than normal, in
 //! the scene's order. They are made as pieces with the other pieces, where the app looks
 //! textures up ([`super::scene_pieces`]), and become elements where the output's frame is made
-//! ([`super::ui_elements`]); under an effect their tints and blended shapes and planes are
-//! drawn, mapped with the window, and a glass made mapped for that effect (a fill and any
-//! other glass are left out).
+//! ([`super::ui_elements`]); under an effect their tints, fills and blended pieces are drawn,
+//! mapped with the window and faded, and a glass made mapped for that effect (any other glass
+//! is left out: one drawn through its mask is an element of its own, [`BentGlassElement`]).
 //!
 //! | Item | Elements, back to front |
 //! |---|---|
 //! | a backdrop that blurs | its glass ([`GlassElement`], a framebuffer effect over what its pieces read), then its tint on each piece |
-//! | a backdrop that blurs, of a window fx draws mapped (scaled and moved, at its alpha: faded, in grid's crossfade, or opaque: `SceneWindow::glass_map`; judgment-log 136) | its glass made where fx draws it ([`AeroFrame::glass_map`]: its item's map then fx's, one whole piece, its color's multiply times the window's alpha), drawn under that map, then its tint, whole, mapped likewise; none while fx turns the window or a user's shader draws its plane (its tint alone), nor at an alpha of 0 |
-//! | a backdrop that blurs, of a closed window's ghost (judgment-log 139) | its glass where it lay at the close ([`GlassLie`], moved into the ghost's image), made where the ghost is drawn: under the ghost's map, one whole piece, its color's multiply times the ghost's alpha, its radius at the output's scale (`elements::ghost::GhostGlass`), drawn right behind the ghost, whose image holds its tint; asked after every window's glasses; none when the ghost's image fell back to its surfaces |
-//! | a backdrop that blurs, of a window fx bends with its decoration | its glass on the mesh where its mask covers it ([`BentGlassElement`]), under the bent layer that holds its tint; none while a user's shader draws the mesh (its tint alone, in the layer) |
+//! | a backdrop that blurs, of a window fx draws mapped (scaled, moved, turned or tilted, at its alpha: faded, in grid's crossfade, or opaque: `SceneWindow::glass_map`; judgment-log 136) | its glass made where fx draws it ([`GlassDrawn::Mapped`]: its item's map then fx's, one whole piece (turned or tilted, around the client it leaves out), its color's multiply times the window's alpha), drawn under that map, then its tint, whole, mapped likewise; none at an alpha of 0 |
+//! | a backdrop that blurs, of a closed window's ghost (judgment-log 139) | its glass where it lay at the close ([`GlassLie`], moved into the ghost's image), made where the ghost is drawn: under the ghost's map, one whole piece, its color's multiply times the ghost's alpha, its radius at the output's scale (`elements::ghost::GhostGlass`), drawn right behind the ghost, whose image holds its tint; through its mask where the ghost is bent or drawn by a user's shader; asked after every window's glasses; none when the ghost's image fell back to its surfaces |
+//! | a backdrop that blurs, of a window fx bends with its decoration | its glass on the mesh where its mask covers it ([`BentGlassElement`]), under the bent layer that holds its tint, for the px its part of the mesh may cover ([`MaskReach`]) |
 //! | a backdrop that blurs, past the output's blur area | its glass, which draws only the blur the output kept of each piece (all of them, or none while a piece has none: a new or moved glass, another blur epoch or table; or once it has been stale for too long), never a new one, then its tint on each piece; a stale one blurs again in turn (judgment-log 134) |
 //! | a backdrop that does not blur (a radius of 0, the output's blur fallen back, past the window's glasses) | its tint on each piece |
 //! | a gradient or an image fill | the fill ([`FillElement`]) |
@@ -23,7 +23,9 @@
 //! surely covers it ([`ClientCover`]: the opaque regions of its surfaces' elements this frame)
 //! and, for `under_client: false`, its client area; what is left is cut into rectangles. A
 //! glass moved by its transform, or made mapped with its window, draws its whole box (it is
-//! not cut: whatever is not sure is drawn), and so do its tints.
+//! not cut: whatever is not sure is drawn), and so do its tints. What was cut where it lies
+//! and is drawn under an effect (a fill around the client, the tints of a glass not made
+//! mapped) keeps its cuts there, which meet each other and the client ([`Cuts`]).
 //!
 //! **What a glass reads**: its element's geometry is its pieces' read regions (each piece
 //! grown by the blur's reach), so that Smithay's damage tracker does what m6-plan 4.12 wants
@@ -47,8 +49,8 @@
 //! (judgment-log 134, J-10098: no glass reads where a plane showed a client buffer).
 //!
 //! **Per frame** ([`AeroFrame`]): whether the output's glasses blur (its `BlurGuard`), what
-//! each window's content surely covers and whether fx draws its glasses mapped with it, under
-//! which map (both told before its pieces are made; judgment-log 136), what is left of its blur
+//! each window's content surely covers and how its glasses are drawn ([`GlassDrawn`]; both told
+//! before its pieces are made; judgment-log 136), what is left of its blur
 //! area (4.11: twice the output's pixels, the frontmost windows' first: judgment-log 131), the
 //! window's glasses (4.11: [`MAX_BACKDROP_NODES`]) and the output's kept blurs that are stale
 //! ([`KeptView`]). The pieces are made front to back (the draw operations go to the front
@@ -78,9 +80,12 @@
 
 mod bent;
 mod blend;
+mod cuts;
+mod drawn;
 mod fill;
 mod frame;
 mod glass;
+mod over;
 mod pieces;
 mod region;
 
@@ -90,18 +95,22 @@ use smithay::backend::renderer::element::{Element, Id, RenderElement};
 use smithay::backend::renderer::utils::{CommitCounter, OpaqueRegions};
 use smithay::utils::{Buffer, Physical, Rectangle, Scale, user_data::UserDataMap};
 
-pub(crate) use self::bent::BentGlassElement;
+pub(crate) use self::bent::{BentGlassElement, MaskDraw};
 pub(crate) use self::blend::BlendedElement;
-pub(crate) use self::fill::FillElement;
+pub(crate) use self::cuts::{Cut, Cuts};
+pub(crate) use self::drawn::{BentPicture, GlassDrawn, GlassMap, MaskReach};
+pub(crate) use self::fill::{FillElement, LyingImage};
 pub(crate) use self::frame::{
-    Admission, AeroFrame, BackdropTable, ClientBlur, ClientCover, GlassArea, GlassHolder, GlassMap,
+    Admission, AeroFrame, BackdropTable, ClientBlur, ClientCover, GlassArea, GlassHolder,
     KeptReport, KeptView, MAX_CLIENT_GLASSES, MadeGlass, PastArea, Wait,
 };
 #[cfg(test)]
 pub(crate) use self::glass::GlassRights;
 pub(crate) use self::glass::{ClientGlass, GlassElement, GlassLie};
 pub(crate) use self::pieces::mapped_client_hole;
-pub(crate) use self::region::{GlassRegion, MAX_HOLES, cut, largest};
+#[cfg(test)]
+pub(crate) use self::pieces::{area, reach, read_region};
+pub(crate) use self::region::{GlassRegion, MAX_HOLES, cut, cut_all, largest};
 use super::{UiDraw, UiElement, UiElementIds, UiPiece, UiPlace};
 use smithay::backend::renderer::Renderer;
 
@@ -208,7 +217,7 @@ pub(crate) struct FrameWindow<'a, T> {
     pub(crate) holder: GlassHolder,
     /// Whether the scene draws the window's glasses: where they lie, bent, or mapped with the
     /// window (`SceneWindow::glass_is_drawn`; judgment-log 136); not while fx draws the window
-    /// otherwise mapped, turned for one (J-9087).
+    /// at an alpha of 0.
     pub(crate) drawn: bool,
     /// Its pieces, front to back.
     pub(crate) pieces: &'a mut Vec<UiPiece<T>>,
@@ -223,7 +232,7 @@ struct Asked {
     /// Its place among its window's glasses, the lowest node's first.
     rank: usize,
     read: u64,
-    /// How many rectangles of a client's region it draws on.
+    /// How many rectangles of a client's region it draws.
     rects: usize,
     wait: Option<Wait>,
     /// Whether it is one of the frontmost window's glasses, or of the surfaces' over it.
@@ -286,11 +295,11 @@ pub(crate) fn admit_frame<T>(frame: &mut AeroFrame, windows: &mut [FrameWindow<'
                 piece,
                 rank,
                 read: glass.read_area(),
-                rects: glass.shown().count(),
+                rects: glass.rects_drawn(),
                 wait: frame.kept().wait(glass.glass_ids()),
                 front: false,
                 client: glass.is_clients(),
-                moving: glass.made_under().is_some()
+                moving: glass.drawn().mapped().is_some()
                     && frame.kept().look_changed(key, glass.look()),
                 admission: None,
             });
@@ -367,7 +376,7 @@ pub(crate) fn admit_frame<T>(frame: &mut AeroFrame, windows: &mut [FrameWindow<'
                 if let Some(window) = decorated {
                     frame.blurs_regions(window, glass.regions());
                 }
-                if glass.made_under().is_some() {
+                if glass.drawn().mapped().is_some() {
                     frame.blurs_mapped();
                 }
             }
@@ -433,6 +442,16 @@ impl<R: Renderer> AeroElement<R> {
         match self {
             Self::Glass(_) | Self::BentGlass(_) | Self::Blended(_) => true,
             Self::Fill(e) => e.reads_scene(),
+        }
+    }
+
+    /// Whether its draw writes a texture that lives past the frame, from what the scene holds
+    /// under it: a live shader fill's, one for all the scenes it is drawn in.
+    pub(crate) fn writes_shared(&self) -> bool {
+        match self {
+            Self::Glass(_) | Self::BentGlass(_) => false,
+            Self::Fill(e) => e.reads_scene(),
+            Self::Blended(e) => e.writes_shared(),
         }
     }
 

@@ -275,6 +275,30 @@ fn a_move_and_a_raise_without_a_new_size_apply_at_once() {
     assert_eq!(fixture.state().txn_deadline(), None);
 }
 
+/// A place on a third of a px (a px of an output at scale 1.5) keeps the window's size though
+/// its rectangle's edges round it (64 there is 64.00000000000001): the client is asked for
+/// nothing and the window goes there at once.
+#[test]
+fn a_move_to_a_fraction_of_a_px_is_no_new_size() {
+    let (mut fixture, mut client, [back, _], [back_id, _]) = two_windows();
+    let there = rect(100.0 / 1.5, 100.0 / 1.5, 64.0, 48.0);
+    assert_ne!(
+        there.size(),
+        Size::new(64.0, 48.0).expect("a size"),
+        "the premise: the edges round the size"
+    );
+    let asked = client.configures(back).len();
+
+    fixture
+        .state_mut()
+        .apply_effect(Effect::Wm(WmOp::Place(back_id, there)));
+
+    assert_eq!(rect_of(&fixture, back_id).origin(), there.origin());
+    assert_eq!(fixture.state().txn_deadline(), None);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(client.configures(back).len(), asked);
+}
+
 #[test]
 fn a_clients_maximize_request_goes_the_policys_way() {
     let (mut fixture, mut client, [_, toplevel], [_, id]) = two_windows();

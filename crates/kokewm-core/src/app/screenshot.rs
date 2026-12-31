@@ -78,7 +78,7 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use koke_dbus::Answer;
-use koke_dbus::mutter::{ShotError, ShotKind, ShotName, ShotRequest, ShotResult};
+use koke_dbus::mutter::{ShotArea, ShotError, ShotKind, ShotName, ShotRequest, ShotResult};
 use koke_geom::{Framebuffer, GlobalLogical, OutputFrame, Point, Rect, Size};
 
 use self::compose::{OutputPicture, compose, region_shown};
@@ -86,13 +86,14 @@ use self::limits::{Held, InFlight, PictureSize, readback_bytes};
 use self::memory::{Drawn, PictureReply, Witness};
 use self::op::{PictureAnswer, PictureFacts, ScreenshotOp};
 use super::State;
+use super::outputs::OutputEntry;
 use super::windows::geometry_size;
 use crate::input::OutputId;
 use crate::output::capture::{
     CaptureDelivery, CaptureDest, CaptureEncode, CaptureImageKey, CaptureOutcome, CaptureReceipt,
     CaptureTone, HostFormat, HostPixels, Receipt, capture_ticket,
 };
-use crate::wm::WindowId;
+use crate::wm::{Desk, WindowId};
 
 /// Why a shot whose window a click took fails once that window is hidden before it is read
 /// back.
@@ -252,21 +253,28 @@ enum Progress {
     Failed(String),
 }
 
+/// What a shot shows: `area`, as the outputs of `desk` show it.
+#[derive(Copy, Clone, Debug)]
+struct Framed {
+    area: Rect<i32, GlobalLogical>,
+    desk: Desk,
+}
+
 impl State {
     /// Takes the shot `request` asks for, answered through `answer` once written (or at
     /// once if it cannot be taken).
     pub(crate) fn take_screenshot(&mut self, request: ShotRequest, answer: Answer<ShotResult>) {
-        let area = match self.shot_area(request.kind) {
-            Ok(area) => area,
+        let framed = match self.framed(request.kind) {
+            Ok(framed) => framed,
             Err(e) => {
                 tracing::info!(%e, kind = ?request.kind, "a screenshot cannot be taken");
                 answer.send(Err(e));
                 return;
             }
         };
-        tracing::info!(kind = ?request.kind, ?area, "taking a screenshot");
+        tracing::info!(kind = ?request.kind, area = ?framed.area, "taking a screenshot");
         if let Err((e, answer)) = self.start_shot(
-            area,
+            framed,
             request.include_cursor,
             request.name,
             None,
@@ -276,20 +284,21 @@ impl State {
         }
     }
 
-    /// Starts the shot of `area` (of the desktop) into a new file of `name`, with the cursor
-    /// if `cursor`, for `answer`: each output under it draws its part at the largest scale
+    /// Starts the shot of what is `framed` into a new file of `name`, with the cursor if
+    /// `cursor`, for `answer`: each output that shows it draws its part at the largest scale
     /// of them that the picture's limits allow ([`PictureSize::fit`]). The going of
     /// `window` (the one a pick's click took) before it is read back fails it. Without an
     /// output under it, or past the limits, the error and the answer back.
     fn start_shot(
         &mut self,
-        area: Rect<i32, GlobalLogical>,
+        framed: Framed,
         cursor: bool,
         name: ShotName,
         window: Option<WindowId>,
         answer: ShotTo,
     ) -> Result<(), (ShotError, ShotTo)> {
-        let scales = self.scales_under(area);
+        let area = framed.area;
+        let scales = self.scales_of(framed);
         if scales.is_empty() {
             return Err((ShotError("no output shows that area".into()), answer));
         }
@@ -298,9 +307,7 @@ impl State {
             Err(e) => return Err((ShotError(e.to_string()), answer)),
         };
         let parts: Vec<Part> = self
-            .outputs
-            .iter()
-            .filter(|(_, entry)| entry.frame.logical_rect().intersection(&area).is_some())
+            .outputs_showing(framed)
             .map(|(output, entry)| Part {
                 output,
                 frame: entry.frame,
@@ -345,39 +352,55 @@ impl State {
         Ok(())
     }
 
-    /// The scales a shot of `area` may be taken at: the outputs' under it.
-    fn scales_under(&self, area: Rect<i32, GlobalLogical>) -> Vec<f64> {
-        self.outputs
-            .iter()
-            .filter(|(_, entry)| entry.frame.logical_rect().intersection(&area).is_some())
+    /// The outputs that show a part of what is `framed`.
+    fn outputs_showing(&self, framed: Framed) -> impl Iterator<Item = (OutputId, &OutputEntry)> {
+        let Framed { area, desk } = framed;
+        (self.outputs.on_desk(desk))
+            .filter(move |(_, entry)| entry.frame.logical_rect().intersects(&area))
+    }
+
+    /// The scales a shot of what is `framed` may be taken at: those of the outputs showing it.
+    fn scales_of(&self, framed: Framed) -> Vec<f64> {
+        self.outputs_showing(framed)
             .map(|(_, entry)| entry.frame.scale().as_f64())
             .collect()
     }
 
-    /// The desktop's area a shot of `kind` shows, within the outputs' bounding box.
-    fn shot_area(&self, kind: ShotKind) -> Result<Rect<i32, GlobalLogical>, ShotError> {
-        let bounds = self
-            .outputs
-            .iter()
+    /// What a shot of `kind` shows, within the bounding box of the outputs it is of: the
+    /// screen's are the monitors, a window's those of its desk, and an area's the monitors if
+    /// it reaches one, else the virtual output it reaches.
+    fn framed(&self, kind: ShotKind) -> Result<Framed, ShotError> {
+        let desk = match kind {
+            ShotKind::Screen => Desk::Monitors,
+            ShotKind::Window { .. } => {
+                (self.windows.focus()).map_or(Desk::Monitors, |focus| self.windows.desk(focus))
+            }
+            ShotKind::Area(area) => framed_area(area).map_or(Desk::Monitors, |area| {
+                let reaches =
+                    |(_, entry): &(_, &OutputEntry)| entry.frame.logical_rect().intersects(&area);
+                let virtual_one = || self.outputs.iter().find(reaches).map(|(id, _)| id);
+                match self.outputs.monitors().find(reaches) {
+                    Some(_) => Desk::Monitors,
+                    None => virtual_one().map_or(Desk::Monitors, |id| self.outputs.desk_of(id)),
+                }
+            }),
+        };
+        let bounds = (self.outputs.on_desk(desk))
             .map(|(_, entry)| entry.frame.logical_rect())
             .reduce(|a, b| bounding(&a, &b))
             .ok_or_else(|| ShotError("there is no output".into()))?;
         let wanted = match kind {
             ShotKind::Screen => bounds,
-            ShotKind::Area(area) => {
-                let size = Size::new(
-                    i32::try_from(area.width).unwrap_or(i32::MAX),
-                    i32::try_from(area.height).unwrap_or(i32::MAX),
-                );
-                size.ok()
-                    .and_then(|size| Rect::new(Point::new(area.x, area.y), size).ok())
-                    .ok_or_else(|| ShotError("the area is past the desktop's coordinates".into()))?
+            ShotKind::Area(area) => framed_area(area)
+                .ok_or_else(|| ShotError("the area is past the desktop's coordinates".into()))?,
+            ShotKind::Window { .. } if self.session_locked() => {
+                return Err(ShotError("the session is locked".into()));
             }
             ShotKind::Window { include_frame } => self.focused_window_rect(include_frame)?,
         };
-        wanted
-            .intersection(&bounds)
-            .ok_or_else(|| ShotError("no output shows that area".into()))
+        let area = (wanted.intersection(&bounds))
+            .ok_or_else(|| ShotError("no output shows that area".into()))?;
+        Ok(Framed { area, desk })
     }
 
     /// The focused window's frame (`include_frame`) or geometry, its edges rounded out.
@@ -687,6 +710,21 @@ impl State {
         }
     }
 
+    /// The session begins to lock: every shot not read back whole fails (its picture would be
+    /// the desktop's, or part of it the lock's), as the window shots do; one read back is
+    /// written. A shot asked for from now on shows the lock.
+    pub(super) fn screenshots_locked(&mut self) {
+        self.window_shots_locked();
+        for shot in std::mem::take(&mut self.screenshots.pending) {
+            if shot.answer.is_abandoned() {
+                continue;
+            }
+            let why = "the session locked before the screen was drawn";
+            tracing::warn!(why, "a screenshot failed");
+            shot.answer.send(Err(ShotError(why.into())));
+        }
+    }
+
     /// The device was lost (ADR-010 decision 14): a pick ends ([`Abort::Rebuilt`]: the
     /// picture it makes is dropped, and the color pick's readback drawn on the lost device is
     /// let go), and the shots' parts drawn on it ride again on the new device; the window shots
@@ -730,6 +768,15 @@ impl State {
         self.screenshots.writer_gate = Some(gate.clone());
         gate
     }
+}
+
+/// `area` on the desktop, if its coordinates are there.
+fn framed_area(area: ShotArea) -> Option<Rect<i32, GlobalLogical>> {
+    let size = Size::new(
+        i32::try_from(area.width).unwrap_or(i32::MAX),
+        i32::try_from(area.height).unwrap_or(i32::MAX),
+    );
+    Rect::new(Point::new(area.x, area.y), size.ok()?).ok()
 }
 
 /// Where the writers of shots stop before they answer, until it opens (tests).

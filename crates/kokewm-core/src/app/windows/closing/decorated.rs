@@ -8,8 +8,9 @@
 //! | Step | When | What |
 //! |---|---|---|
 //! | dress ([`dress`], [`dressed_area`]) | the closing commit, as the ghost starts ([`GhostDecoration::of`]) | the output's latest pieces of the window ([`LatestPieces`]); the seed grown to their box (what they draw, as the bent layer sizes its image, and at least the decorated box grown by the decoration's reach); its area on the output's pixel grid where the window's frame lay |
-//! | compose ([`draw`], [`dressed_image`]) | after the loop's copies are queued ([`seeds_imaged`]), before any submission | a layer of the snapshot's size: the snapshot whole, the pieces behind it moved by whole px into the image ([`bent_elements`]: a glass left out, its tint drawn); the image carries the glasses the frame admitted, where they lay, moved into it ([`GhostGlass`]); none is composed for a client's blur alone (ADR-040), which the grown snapshot carries |
+//! | compose ([`draw`], [`dressed_image`]) | after the loop's copies are queued ([`seeds_imaged`]), before any submission | a layer of the snapshot's size: the snapshot whole, the pieces behind it moved by whole px into the image ([`bent_elements`]: a glass left out, its tint drawn); the image carries the glasses the frame admitted, where they lay, moved into it ([`GhostGlass`]); none is composed for glasses alone (a client's blur, ADR-040; a decoration's without a tint), which the grown snapshot carries |
 //! | blur | each output's frame while the ghost is drawn | the glasses made under the ghost's map at its alpha, behind it (`elements::scene::SceneGhostGlass`, `app::ui::paint::frames`; judgment-log 139's 139.3) |
+//! | mask ([`glass_mask`]) | the first output's frame that draws the ghost bent on a mesh, or by a user's shader ([`State::draw_ghost_masks`]) | a layer of the image's size for each glass: its shape but the client it leaves out, in its place, opaque. What the mesh or the shader draws as it does the image, so that the blur shows there ([`GhostMask`](crate::elements::ghost::GhostMask)). It counts among the rectangles of the clients' regions that the frame draws (ADR-040); past them, refused by the pool or lost: that glass's tint alone, to the ghost's end |
 //! | fall back | either step | not dressed: the ghost as before (surfaces alone; one DEBUG line for a window decorated now); a composition refused: the grown snapshot (surfaces alone, the same area, no glass; one DEBUG line) |
 //!
 //! A ghost is dressed only when what its output's latest frame drew of the window is there, at
@@ -17,7 +18,8 @@
 //! frame drew, of a buffer or of the geometry alone, may have changed it), of a window whose
 //! surfaces need no adaptation (`RootColor::is_plain`, the bent layer's rule: one image cannot
 //! be adapted for its surfaces and not for its decoration), draws something in a layer or blurs
-//! for the window's client (ADR-040), and fits the coordinates ([`Undressed`]).
+//! behind the window (its own glasses, or its client's: ADR-040), and fits the coordinates
+//! ([`Undressed`]).
 //!
 //! The ghost holds one image, the composed layer (counted as a layer: only a layer's image is
 //! drawn through the layer view), until fx lets it go at the ghost's end; the grown snapshot it
@@ -42,11 +44,13 @@ use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Size, Transfor
 
 use super::WaitingSeed;
 use crate::app::ui::paint::decorations::LatestPieces;
+use crate::capture::AllNames;
 use crate::elements::effect::{EffectRenderer, PlaneEffect, Radii, RoundedArea};
 use crate::elements::ghost::{GhostElement, GhostGlass};
 use crate::elements::layer::{ClientClip, bounding_rect, client_geometry};
 use crate::elements::plane::PlaneElement;
-use crate::elements::ui::{UiElement, UiPiece, bent_elements};
+use crate::elements::ui::aero::{GlassLie, LyingImage};
+use crate::elements::ui::{UiElement, UiPiece, bent_elements, text_names};
 use crate::geom_bridge::{rect_from_smithay, render_scale_to_smithay};
 use crate::vk_smithay::renderer::layers::{LayerRenderer, LayerTarget};
 use crate::vk_smithay::renderer::snapshots::{Snapshot, SnapshotSeed};
@@ -98,7 +102,7 @@ pub(crate) enum Undressed {
     Resized,
     /// Its surfaces need adaptation (a managed decode).
     ManagedColor,
-    /// Its pieces draw nothing in an image (none, or the decoration's glasses alone).
+    /// Its pieces draw nothing, and none blurs.
     NothingDrawn,
     /// The image's box, or the pieces' move from the output into it, does not fit the
     /// coordinates (judgment-log 145: a client places its subsurfaces, and its window's
@@ -119,11 +123,11 @@ impl std::fmt::Display for Undressed {
     }
 }
 
-/// Whether a ghost is dressed for `piece`: it draws something in the ghost's image, or is the
-/// blur the window's client asked for (ADR-040), which goes with the ghost whatever the
-/// decoration draws.
+/// Whether a ghost is dressed for `piece`: it draws something in the ghost's image, or blurs
+/// behind it (a glass of the decoration, clear or not, or the one the window's client asked for:
+/// ADR-040).
 fn dresses_a_ghost<T>(piece: &UiPiece<T>) -> bool {
-    piece.draws_in_an_image() || matches!(piece, UiPiece::Glass(glass) if glass.is_clients())
+    piece.draws_in_an_image() || matches!(piece, UiPiece::Glass(_))
 }
 
 impl<T> GhostDecoration<T> {
@@ -141,8 +145,8 @@ impl<T: Clone> GhostDecoration<T> {
     /// one `latest` was drawn around, its surfaces are `plain` (need no adaptation), one of its
     /// pieces dresses a ghost ([`dresses_a_ghost`]), and the image's box and the pieces' move
     /// into it fit the coordinates; else why not. The image's box holds the surfaces, the box
-    /// the pieces were kept within (`LatestPieces::covers`) and every piece's element as `R`
-    /// draws it moved into the image.
+    /// the pieces were kept within (`LatestPieces::covers`), every piece's element as `R`
+    /// draws it moved into the image, and every glass whole (its mask is an image of that size).
     pub(crate) fn of<R>(
         window: WindowId,
         latest: Option<&LatestPieces<T>>,
@@ -175,27 +179,26 @@ impl<T: Clone> GhostDecoration<T> {
         // elements' own geometry, a shadow still springing from a larger one among them
         // (judgment-log 139.5); `covers`, the box the shown revision's reach gives, is the floor.
         let drawn = bent_elements::<R>(latest.pieces(), to_tree);
-        let rect = bounding_rect(
-            [surfaces, covers].into_iter().chain(
-                drawn
-                    .iter()
-                    .map(|e| e.geometry(render_scale_to_smithay(scale))),
-            ),
-        )
-        .ok_or(Undressed::Unplaceable)?;
+        let drawn = (drawn.iter()).map(|e| e.geometry(render_scale_to_smithay(scale)));
+        let glasses: Option<Vec<_>> = (latest.glasses())
+            .filter_map(GlassLie::whole)
+            .map(|whole| {
+                let x = whole.loc.x.checked_add(to_tree.0)?;
+                let y = whole.loc.y.checked_add(to_tree.1)?;
+                Some(Rectangle::new((x, y).into(), whole.size))
+            })
+            .collect();
+        let glasses = glasses.ok_or(Undressed::Unplaceable)?;
+        let rect = bounding_rect([surfaces, covers].into_iter().chain(drawn).chain(glasses))
+            .ok_or(Undressed::Unplaceable)?;
         // From the output into the image: minus the tree's origin and the box's corner.
         let into_image = |origin: i32, corner: i32| origin.checked_add(corner)?.checked_neg();
         let by = into_image(tree.x, rect.loc.x).zip(into_image(tree.y, rect.loc.y));
         let by = by.ok_or(Undressed::Unplaceable)?;
         // The glasses the frame admitted (it left the others out): blurred under the ghost.
-        let glasses = latest
-            .pieces()
-            .iter()
-            .filter_map(|piece| match piece {
-                UiPiece::Glass(glass) => GhostGlass::of(glass, by, scale),
-                _ => None,
-            })
-            .collect();
+        let glasses = latest.glasses();
+        let glasses = glasses.filter_map(|lie| GhostGlass::of(lie, by, scale));
+        let glasses = glasses.collect();
         // The client's clip as the frame drew it (square where it fell back to its rectangle),
         // moved from the output into the image as the pieces are.
         let client = latest
@@ -218,6 +221,11 @@ impl<T: Clone> GhostDecoration<T> {
             glasses,
             client,
         })
+    }
+
+    /// The names that count for the texts it draws.
+    pub(crate) fn text_names(&self) -> AllNames {
+        text_names(&self.pieces)
     }
 
     /// The image's box: physical px from the window's surface tree's origin, at its scale.
@@ -321,7 +329,13 @@ pub(crate) fn seeds_imaged<V, W, I, T, E: std::fmt::Display>(
         .into_iter()
         .map(|waiting| {
             let copied = copy(renderer, &waiting.what, waiting.seed);
-            (waiting.what, copied, waiting.decoration, waiting.clip)
+            let WaitingSeed {
+                what,
+                decoration,
+                clip,
+                ..
+            } = waiting;
+            (what, copied, decoration, clip)
         })
         .collect();
     copied
@@ -479,6 +493,59 @@ pub(crate) fn draw(
         )?
     };
     Ok(vk.name_drawn(image, draw, snapshot.decodes().to_vec()))
+}
+
+/// The mask of `glass` in the ghost image `image`: a layer of its size that shows it in the
+/// glass's shape, opaque, and nothing elsewhere, as a live bent window's mask shows its layer
+/// (`app::window_layers::bent`), so that a user's shader finds in it the colors it draws the
+/// ghost by. Its draw is queued after the image's, which it samples, and it is dropped with it
+/// ([`VkRenderer::name_drawn`]). `None` if the glass covers nothing, or if the mask cannot be
+/// drawn (as [`draw`]), with one DEBUG line: the glass shows its tint alone, which the image
+/// holds.
+pub(super) fn glass_mask(
+    vk: &mut VkRenderer,
+    image: &Snapshot,
+    glass: &GhostGlass,
+) -> Option<Snapshot> {
+    drawn_mask(vk, image, glass).unwrap_or_else(|e| {
+        tracing::debug!(
+            window = ?glass.window(),
+            %e,
+            "a glass of a closing window's ghost cannot be masked: its tint alone"
+        );
+        None
+    })
+}
+
+fn drawn_mask(
+    vk: &mut VkRenderer,
+    image: &Snapshot,
+    glass: &GhostGlass,
+) -> Result<Option<Snapshot>, VkSmithayError> {
+    let size = image.content();
+    let extent = koke_geom::Size::new(f64::from(size.w), f64::from(size.h));
+    let lying = LyingImage {
+        texture: image.texture().clone(),
+        size: (size.w.unsigned_abs(), size.h.unsigned_abs()),
+        at: Rect::from_size(extent.map_err(|_| VkSmithayError::InvalidSize)?),
+        identity: image.key().0,
+    };
+    let coverage = glass.coverage_showing(&lying);
+    if coverage.is_empty() {
+        return Ok(None);
+    }
+    let mask = vk.create_offscreen(koke_render::OffscreenKind::Layer, size)?;
+    let draw = {
+        let mut lr = vk.layer_view();
+        let elements: Vec<UiElement<LayerRenderer<'_>>> = bent_elements(&coverage, (0, 0));
+        lr.draw_whole(
+            LayerTarget::new(mask.clone(), Vec::new()),
+            Point::from((0, 0)),
+            smithay::utils::Scale::from(1.0),
+            &elements,
+        )?
+    };
+    Ok(Some(vk.name_drawn(mask, draw, Vec::new())))
 }
 
 /// A crossfade's old contents as [`masked_old_contents`] gives them: the image, the part of

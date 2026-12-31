@@ -19,10 +19,11 @@
 |---|---|---|
 | `OutputFacts.encode.code_values_pass_through` | bool | `EncodePlan::code_values_pass_through()`。SDR の clamp では真、PQ と BT.2020 への変換では偽 |
 | `OutputFacts.encode.blends_in_code_space` | bool | `EncodePlan::blends_in_code_space()`。SDR の clamp では真 |
+| `OutputFacts.lut` | `Option<Arc<Lut3>>` | `OutputScene::corrected_by()`。出力のフレームにかけている 3D LUT（ADR-048）。HDR の間は `None` |
 | `OutputFacts.depth` | `Bits8` / `Bits10` | `ScanoutChain::depth()` |
 | `OutputFacts.transform` | Wayland の 8 種類の変換 | 出力の変換 |
 | `OutputFacts.capture` | `None` / `NoCursor` / `Embedded` | 出力や領域を取得するキャプチャの `CursorMode`。専用レイヤーから取得するウィンドウ共有は除く（J-1333） |
-| `OutputFacts.indicator` | bool | キャプチャのバッジや対象選択時の覆いが出力に見えるか |
+| `OutputFacts.indicator` | bool | 画面にだけ描くものが出力に見えるか。キャプチャのバッジ、対象選択時の覆い、エージェントのパネル、ポリシーのオーバーレイ（ADR-047）。パネルが見える間は `cursor_plane` も `None` にする |
 | `OutputFacts.locked` | bool | `app::lock` |
 | `OutputFacts.cursor_plane` | `Option<Size<i32, OutputPhysical>>` | `ScanoutChain::cursor_plane()` が返す最大寸法。プレーンがなければ `None` |
 | `OutputFacts.cursor_rest` | `Option<NotTakenAt>` | `CursorRest` が記録した休止中の失敗箇所（2.1） |
@@ -30,8 +31,9 @@
 | `OutputFacts.settings` | `PlaneSettings` | `[scanout] direct`、`[scanout] overlay`、`[cursor] plane`。デフォルトではすべて有効。再読み込みの次のフレームから反映する（J-2163、J-2164） |
 | `FrameFacts.framebuffer_effect` | bool | 背景を読み取る要素の `is_framebuffer_effect()` |
 | `FrameFacts.post_pass` | bool | `elements::scene::ScenePost` によるズームや魚眼効果 |
-| `FrameFacts.cursor` | `Hidden` / `Theme` / `Surface` / `Decorated` | `app::cursor::facts::scene_cursor_facts`（2.2） |
-| `FrameFacts.cursor_decoration` | bool | ポリシーが追加したカーソルの装飾が見えるか |
+| `FrameFacts.cursor` | `Hidden` / `Theme` / `Surface` / `Policy`（ポリシーの置き換え画像か、通常のカーソルが別の出力にあり装飾だけが見えるときのその画像） | `app::cursor::facts::scene_cursor_facts`（2.2） |
+| `FrameFacts.cursor_corrected` | bool | カーソルプレーン用の画素に出力の LUT をかけ終えたか（`app::cursor::encoded`） |
+| `FrameFacts.cursor_decoration` | `DecorationFacts { joined_size }`（なければ `None`） | ポリシーが、この出力に見える通常のカーソルに付けた装飾と、2 つを 1 枚にまとめた画像の大きさ。まとめられない装飾では `joined_size` が `None` |
 | `FrameFacts.primary_candidate` | `Option<SourceFacts>` | 全画面の候補（1.3） |
 | `FrameFacts.overlay_candidates` | `Vec<SourceFacts>` | 動画の候補。面積の大きい順に並べる（1.3） |
 | `SourceFacts.buffer` | `NotDmabuf` / `Dmabuf(ScanoutEligibility)` | fourcc、色の表現、α、デコードの条件 |
@@ -50,10 +52,11 @@
 | 2' | `indicator` | 無効 | 無効 | `Indicator` |
 | 3 | `locked` | ロック画面だけを候補に残して次の行へ | 無効 | `Locked` |
 | 4 | `code_values_pass_through` が偽(HDR) | 無効 | 無効 | `Encode(Hdr)` |
+| 4a | `lut` がある（ADR-048） | 無効 | 無効 | `Encode(Corrected)` |
 | 5 | `depth` が `Bits10` | 無効 | 無効 | `Encode(Depth10)` |
 | 6 | `framebuffer_effect` | 無効 | 無効 | `FramebufferEffect` |
 | 7 | `post_pass` | 無効 | 無効 | `PostPass` |
-| 7a | `cursor_decoration` が真、または `cursor == Decorated` | 無効 | 次の行へ | `CursorDecoration`（primary のみ） |
+| 7a | `cursor_decoration` があり通常のカーソルとまとめない（2.1 の後）、または `cursor` が `Policy` でカーソルを合成する | 無効 | 次の行へ | `CursorDecoration`（primary のみ） |
 | 7b | `[scanout] overlay = false` | 次の行へ | 無効 | `OverlayDisabled`（overlay のみ） |
 | 8 | そのプレーンの候補がない | 無効 | `ALLOW_OVERLAY_PLANE_SCANOUT` | `NoCandidate` |
 | 9 | その他 | 候補が `Try` の場合のみ `ALLOW_PRIMARY_PLANE_SCANOUT` | `ALLOW_OVERLAY_PLANE_SCANOUT` | `Allowed` |
@@ -85,15 +88,15 @@ primary の候補はツリー内の最も手前に見えるサーフェスで、
 |---|---|
 | I1 | `capture != None` ⇒ primary と overlay のフラグは無効 |
 | I2 | `locked` ⇒ ウィンドウのサーフェスは候補から除外する（ロック画面は対象）、overlay のフラグは無効 |
-| I3 | `code_values_pass_through` が偽か `depth == Bits10` ⇒ primary と overlay のフラグは無効 |
+| I3 | `code_values_pass_through` が偽か、`lut` があるか、`depth == Bits10` ⇒ primary と overlay のフラグは無効 |
 | I4 | `ScanoutEligibility::Ineligible(_)` ⇒ その候補は `Kind::Unspecified` |
 | I5 | `blends_in_code_space` が偽 ⇒ カーソルはプレーンを要求しない |
 | I6 | `framebuffer_effect` か `post_pass` ⇒ カーソル以外のフラグは無効 |
 | I7 | `SKIP_CURSOR_ONLY_UPDATES` ⇒ カーソルがプレーンを使う設定で、`cursor_throttled` |
 | I8 | どの決定にも理由が 1 つある(primary、overlay、カーソルのそれぞれ) |
-| I9 | カーソルの装飾か置き換え画像が見える ⇒ primary のフラグは無効(行 1–7 に当たらなければ理由は `CursorDecoration`) |
+| I9 | 通常のカーソルとまとめない装飾か、合成する置き換え画像が見える ⇒ primary のフラグは無効(行 1–7 に当たらなければ理由は `CursorDecoration`)。まとめた装飾か置き換え画像がプレーンを要求する ⇒ primary の判定は通常のカーソルと同じ |
 | I10 | デコレーションカーソルは overlay の決定と候補の判定を変えない |
-| I11 | 装飾（DECORATE）はカーソルの判定に影響しない。置き換え画像（REPLACE）が見える ⇒ プレーンを要求せずにカーソルを合成する。理由は行 2、3 のいずれか、または `Decorated` |
+| I11 | 装飾（DECORATE）はカーソルの判定に影響しない。置き換え画像（REPLACE）の判定は、同じ大きさのテーマ画像と SDR では同じ。HDR ではプレーンを要求しない |
 
 I8 では理由とフラグの組み合わせも検査する。primary が有効になる条件は `primary_candidate == Some(Candidate::Try)`、overlay が有効になる条件は `Allowed` または `NoCandidate` である。装飾の有無で 1.2 の判定が変わるのは primary だけである（J-4351）。
 
@@ -108,15 +111,15 @@ I8 では理由とフラグの組み合わせも検査する。primary が有効
 | 1 | カーソルが隠れている | なし | 描かない | `Hidden` |
 | 2 | `[cursor] plane = false` | 合成 | 描く | `Disabled` |
 | 3 | `capture == Embedded` | 合成 | 描く | `EmbeddedCapture` |
-| 3a | ポリシーの置き換え画像が見える（`CursorFacts::Decorated`） | 合成 | 置き換え画像を描く | `Decorated` |
-| 4 | `blends_in_code_space` が偽(HDR) | 合成 | 描く | `HdrOutput` |
+| 4 | `blends_in_code_space` が偽(HDR)。例外は [10 ビットの直接表示と HDR カーソル](deep-scanout.md) の条件を満たす通常のカーソルだけで、ポリシーの置き換え画像には例外がない | 合成 | 描く | `HdrOutput` |
 | 5 | `transform != Normal` | 合成 | 描く | `Transform` |
 | 6 | `cursor_plane` がない | 合成 | 描く | `NoPlane` |
 | 7 | 直近 10 フレームのうち 2 回 `NotTaken` になった後の 10 フレーム | 合成 | 描く | `Resting(点)` |
 | 8 | 2.2 の条件を満たさない | 合成 | 描く | `Misfit` に 2.2 の理由を入れる |
+| 8a | 出力に LUT があり、補正した画素がない（ADR-048） | 合成 | 描く | `Corrected` |
 | 9 | ほか | `ALLOW_CURSOR_PLANE_SCANOUT` を指定し、`cursor_throttled` なら `SKIP_CURSOR_ONLY_UPDATES` も指定する | 割り当てに失敗した場合だけ同じフレームで描画する | `Plane` / `NotTaken(点)` |
 
-休止期間はキューに入ったフレームで数え、失敗箇所が同じかどうかは問わない。`SessionResumed`、`PowerOn`、`Woke`、モードやスケール、変換の変更で休止を解除する。描画エラー、再構築、色やプレーンの切り替えだけでは解除しない。装飾を加えただけなら行 3a には該当しない。
+休止期間はキューに入ったフレームで数え、失敗箇所が同じかどうかは問わない。`SessionResumed`、`PowerOn`、`Woke`、モードやスケール、変換の変更で休止を解除する。描画エラー、再構築、色やプレーンの切り替えだけでは解除しない。装飾（DECORATE）を加えても、この表の判定は変わらない。装飾をまとめるか（`PlaneWish.joined`）は、判定の後で決める。カーソルがプレーンを要求し、`blends_in_code_space` が真で、`joined_size` がプレーンの最大寸法に収まるときにまとめる。
 
 ### 2.2 カーソル画像の適合条件
 
@@ -126,6 +129,9 @@ I8 では理由とフラグの組み合わせも検査する。primary が有効
 |---|---|---|
 | テーマの画像 | 出力ごとに 1 テクセルを 1 物理画素に対応させた画像がプレーンの最大寸法に収まる（ADR-009 決定 1） | `Memory` の ARGB8888 として使用可能 |
 | テーマの画像 | プレーンの上限を超える。`[cursor] size` の上限は 256 だが、DP-2 のスケール 1.5 では 171 でも 256 物理画素を超える | `TooLarge` |
+| ポリシーの置き換え画像 | 絵の画素数と、出力で見せる物理画素数が異なる（宣言したスケールが違う画像、256 px で止めたツリー） | `Scaled` |
+| ポリシーの置き換え画像 | プレーンの最大寸法を超える | `TooLarge` |
+| ポリシーの置き換え画像 | ほか | `Memory` の ARGB8888 として使用可能 |
 | クライアントのサーフェス | subsurface がある | `SurfaceTree` |
 | クライアントのサーフェス | dmabuf | `Dmabuf` |
 | クライアントのサーフェス | shm で ARGB8888 でない(XRGB8888 を含む) | `Format` |

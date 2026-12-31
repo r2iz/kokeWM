@@ -211,7 +211,8 @@ impl KeyRouter {
             (Release::Swallow, KeyRoute::Swallow)
         } else if let Some(binding) = binding {
             let action = binding.action.clone();
-            if binding.spec.flags.repeat {
+            // A repeat goes on whoever moves the focus meanwhile.
+            if binding.spec.flags.repeat && !action.widens_a_share() {
                 self.repeat.start(k.code, binding.clone(), k.time);
             }
             (Release::Swallow, KeyRoute::Action(action))

@@ -10,10 +10,12 @@ use super::{
 };
 use crate::app::arrange::Batch;
 use crate::app::policy::bridge::Effect;
+use crate::app::virtual_outputs;
 use crate::config::{Config, SessionConfig};
+use crate::input::OutputId;
 use crate::output::configure::HeadId;
 use crate::testkit::client::{SessionReason, ToplevelConfigure};
-use crate::testkit::fixture::Fixture;
+use crate::testkit::fixture::{Fixture, OutputSpec};
 use crate::wm::ops::{TiledEdges, WindowMode, WmOp};
 
 const RESTORE: SessionReason = SessionReason::SessionRestore;
@@ -215,7 +217,7 @@ fn a_snapped_window_goes_back_from_its_snap() {
         let usable = rect(0.0, 0.0, 1280.0, 800.0);
         let mut batch = Batch::default();
         let state = fixture.state_mut();
-        state.snap_to(win.id, half, usable, own, &mut batch);
+        state.snap_to(win.id, half, (OutputId(0), usable), own, &mut batch);
         state.commit_batch(batch);
         app.roundtrip(fixture);
         take_size(&mut app.client, win.toplevel);
@@ -232,6 +234,40 @@ fn a_snapped_window_goes_back_from_its_snap() {
     };
     assert_eq!(windows.snapped(win.id), Some(edges));
     assert_eq!(windows.restore(win.id), Some(own));
+}
+
+/// The monitor a window was on is away as it comes back, and a virtual output, which is shown to
+/// others, is nearer to its place than the monitor there is: it is on that monitor.
+#[test]
+fn a_window_does_not_come_back_onto_a_virtual_output() {
+    let state = state_dir();
+    let wide = |width| OutputSpec {
+        mode: (width, 800),
+        scale: 120,
+    };
+    let outputs = [wide(1280), wide(4000)];
+    let fixture = Fixture::with_outputs(&outputs).expect("a fixture");
+    let mut fixture = started(fixture, state.path());
+    let mut app = App::new(&mut fixture);
+    let win = app.open(&mut fixture, "w");
+    let was = rect(4600.0, 100.0, 500.0, 300.0);
+    place(&mut fixture, &mut app, &win, was);
+    let id = app.id.clone();
+    ended(fixture, vec![app]);
+
+    let mut fixture = started(Fixture::new().expect("a fixture"), state.path());
+    let mode = virtual_outputs::mode(1280, 720, 60).expect("a mode");
+    let wanted = fixture.state_mut().want_virtual_output(mode);
+    assert!(wanted.is_ok());
+    let made = fixture.follow_virtual_outputs();
+    let frame = fixture.state().output_frame(made[0]).expect("it");
+    let left = f64::from(frame.logical_rect().left());
+    assert!(left - was.right() < was.left() - 1280.0, "it is nearer");
+    let mut app = App::again(&mut fixture, RESTORE, &id);
+    let win = app.reopen(&mut fixture, "w");
+    assert!(app.is_window_restored(&win));
+    let monitor = fixture.output_id();
+    assert_eq!(fixture.state().windows().output_of(win.id), Some(monitor));
 }
 
 /// The monitor a window was on is away as it comes back: it is on another one, and goes home

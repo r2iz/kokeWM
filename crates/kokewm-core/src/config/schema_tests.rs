@@ -98,6 +98,19 @@ fn all_numeric_options_reject_nonfinite_values() {
             );
         }
     }
+    for setting in [
+        "pointer = { accel_speed = nan }",
+        "touchpad = { accel_speed = inf }",
+        "pointer = { accel_profile = { custom = { motion = { step = nan, points = [0, 1] } } } }",
+        "touchpad = { accel_profile = { custom = { motion = { step = 1, points = [0, inf] } } } }",
+        "tablet = { area = [nan, 0, 1, 1] }",
+    ] {
+        let text = format!("[[input.device]]\nname = 'x'\n{setting}");
+        assert!(
+            matches!(parse(&text), Err(ConfigError::Invalid(_))),
+            "{text}"
+        );
+    }
 }
 
 pub(super) fn check_example(text: &str) {
@@ -134,6 +147,247 @@ fn policy_path_matches_the_editor_schema() {
     }
 }
 
+/// Whether the editor's schema lets `text` through, and kokeWM takes it.
+fn both(validator: &jsonschema::Validator, text: &str) -> (bool, bool) {
+    let table: toml::Table = text.parse().unwrap_or_else(|e| panic!("{text}: {e}"));
+    let document = serde_json::to_value(table).unwrap();
+    (validator.is_valid(&document), parse(text).is_ok())
+}
+
+fn config_validator() -> jsonschema::Validator {
+    let schema =
+        serde_json::from_str(include_str!("../../../../data/schemas/config.schema.json")).unwrap();
+    jsonschema::validator_for(&schema).unwrap()
+}
+
+#[test]
+fn what_a_kind_of_device_takes_matches_the_editor_schema() {
+    let validator = config_validator();
+    let settings = [
+        "pointer = { accel_speed = 0.5 }",
+        "pointer = { natural_scroll = true, left_handed = true }",
+        "touchpad = { tap = true }",
+        "tablet = { left_handed = true }",
+        "touch = { enabled = false }",
+        "calibration = [0, -1, 1, 1, 0, 0]",
+        "pointer = {}\ntouchpad = {}\ntablet = {}\ntouch = {}",
+    ];
+    for (device, takes) in [
+        ("name = 'x'", [true, true, true, true, true, true, true]),
+        (
+            "kind = 'mouse'",
+            [true, true, false, false, false, false, true],
+        ),
+        (
+            "kind = 'touchpad'",
+            [true, false, true, false, false, false, true],
+        ),
+        (
+            "kind = 'keyboard'",
+            [true, true, true, false, false, false, true],
+        ),
+        (
+            "kind = 'tablet'",
+            [false, false, false, true, false, true, true],
+        ),
+        (
+            "kind = 'touchscreen'",
+            [false, false, false, false, true, true, true],
+        ),
+        ("", [false; 7]),
+    ] {
+        for (setting, valid) in settings.iter().zip(takes) {
+            let text = format!("[[input.device]]\n{device}\n{setting}");
+            assert_eq!(both(&validator, &text), (valid, valid), "{text}");
+        }
+    }
+}
+
+#[test]
+fn gestures_match_the_editor_schema() {
+    let validator = config_validator();
+    let sections = ["input.gestures", "input.touch.gestures"];
+    for (gesture, [touchpad, screen]) in [
+        ("swipe-left", [Some(3), Some(3)]),
+        ("swipe-right", [Some(3), Some(3)]),
+        ("swipe-up", [Some(3), Some(3)]),
+        ("swipe-down", [Some(3), Some(3)]),
+        ("pinch-in", [Some(2), Some(3)]),
+        ("pinch-out", [Some(2), Some(3)]),
+        ("hold", [Some(3), None]),
+        ("tap", [None, None]),
+    ] {
+        for (section, least) in sections.into_iter().zip([touchpad, screen]) {
+            for fingers in 0..=12 {
+                for does in ["spawn = ['a']", "action = 'expo'", "action = 'cube'"] {
+                    let text = format!(
+                        "[[{section}.bindings]]\nfingers = {fingers}\ngesture = '{gesture}'\n{does}"
+                    );
+                    let valid = least.is_some_and(|least| (least..=10).contains(&fingers))
+                        && (gesture, does) != ("hold", "action = 'cube'");
+                    assert_eq!(both(&validator, &text), (valid, valid), "{text}");
+                }
+            }
+        }
+    }
+    for (key, valid, invalid) in [
+        ("distance", ["40", "2000"], ["39", "2001"]),
+        ("inertia_ms", ["0", "300"], ["-1", "301"]),
+        ("scroll_factor", ["0.1", "10.0"], ["0.09", "10.1"]),
+    ] {
+        for section in sections {
+            let has = section == "input.gestures" || key != "scroll_factor";
+            for (value, valid) in valid
+                .map(|v| (v, has))
+                .into_iter()
+                .chain(invalid.map(|v| (v, false)))
+            {
+                let text = format!("[{section}]\n{key} = {value}");
+                assert_eq!(both(&validator, &text), (valid, valid), "{text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn commands_match_the_editor_schema() {
+    let validator = config_validator();
+    for (command, valid) in [
+        ("['a']", true),
+        ("['a', '']", true),
+        ("[]", false),
+        ("['']", false),
+        ("['', 'a']", false),
+        ("[\"a\\u0000\"]", false),
+        ("['a', \"b\\u0000c\"]", false),
+    ] {
+        for section in ["input.gestures", "input.touch.gestures"] {
+            let text = format!(
+                "[[{section}.bindings]]\nfingers = 3\ngesture = 'swipe-up'\nspawn = {command}"
+            );
+            assert_eq!(both(&validator, &text), (valid, valid), "{text}");
+        }
+        let text = format!("[bindings]\n'Super+a' = {{ spawn = {command} }}");
+        assert_eq!(both(&validator, &text), (valid, valid), "{text}");
+    }
+}
+
+/// The actions of shares and virtual outputs are keys' alone: a gesture that names one is told
+/// where it is and what a gesture takes.
+#[test]
+fn a_gesture_with_an_action_of_shares_is_told_what_it_takes() {
+    for action in [
+        "share-focused-window",
+        "share-focused-output",
+        "share-nothing",
+        "send-to-virtual-output",
+        "pointer-to-virtual-output",
+    ] {
+        let key = format!("[bindings]\n'Super+A' = '{action}'");
+        assert!(parse(&key).is_ok(), "{key}");
+        for section in ["input.gestures", "input.touch.gestures"] {
+            let text = format!(
+                "[[{section}.bindings]]\ngesture = 'swipe-up'\nfingers = 3\naction = '{action}'"
+            );
+            let Err(ConfigError::Invalid(problems)) = parse(&text) else {
+                panic!("{text}: it was taken");
+            };
+            let [problem] = &problems[..] else {
+                panic!("{text}: {problems:?}");
+            };
+            assert_eq!(problem.path, format!("{section}.bindings[0].action"));
+            let told = format!("\"{action}\" is not one of \"previous-group\", ");
+            assert!(problem.message.starts_with(&told), "{problem}");
+        }
+    }
+}
+
+/// A document that cannot be read is looked through with the schema: what a kind of device does
+/// not take is told in words.
+#[test]
+fn what_does_not_go_with_another_key_is_told_beside_other_mistakes() {
+    let text = "[[input.device]]\nkind = 'mouse'\ntouchpad = { tap = true }\n\
+                calibration = [1, 0, 0, 0, 1, 0]\n[power]\ndpms_timeout = 'never'";
+    let Err(ConfigError::Invalid(problems)) = parse(text) else {
+        panic!("it was taken");
+    };
+    let told: Vec<_> = problems.iter().map(Problem::to_string).collect();
+    assert_eq!(
+        told[..2],
+        [
+            "input.device[0].calibration: cannot be set beside the other keys here",
+            "input.device[0].touchpad: cannot be set beside the other keys here",
+        ],
+        "{told:?}"
+    );
+}
+
+/// So is a command, once and as a whole.
+#[test]
+fn a_command_that_cannot_be_is_told_once_beside_other_mistakes() {
+    for (command, words) in [
+        ("['']", "the program is an empty string"),
+        (
+            "['a', \"b\\u0000c\"]",
+            "an argument: a NUL character cannot be used",
+        ),
+    ] {
+        let gesture = "fingers = 3\ngesture = 'swipe-up'";
+        for (path, text) in [
+            (
+                "input.gestures.bindings[0].spawn",
+                format!("[[input.gestures.bindings]]\n{gesture}\nspawn = {command}"),
+            ),
+            (
+                "input.touch.gestures.bindings[0].spawn",
+                format!("[[input.touch.gestures.bindings]]\n{gesture}\nspawn = {command}"),
+            ),
+            (
+                "bindings.\"Super+a\".spawn",
+                format!("[bindings]\n'Super+a' = {{ spawn = {command} }}"),
+            ),
+        ] {
+            let text = format!("{text}\n[power]\ndpms_timeout = 'never'");
+            let Err(ConfigError::Invalid(problems)) = parse(&text) else {
+                panic!("it was taken: {text}");
+            };
+            let told: Vec<_> = problems.iter().map(Problem::to_string).collect();
+            let of_command = told.iter().filter(|told| told.contains("spawn"));
+            assert_eq!(
+                of_command.collect::<Vec<_>>(),
+                [&format!("{path}: {words}")],
+                "{told:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_skydomes_path_matches_the_editor_schema() {
+    let schema =
+        serde_json::from_str(include_str!("../../../../data/schemas/config.schema.json")).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    for (path, valid) in [
+        ("", true),
+        ("/srv/sky.png", true),
+        ("~/sky.png", true),
+        ("Pictures/sky.png", false),
+        ("sky.png", false),
+        ("./sky.png", false),
+        ("~sky.png", false),
+        ("~", false),
+        ("a\n/sky.png", false),
+    ] {
+        let config = serde_json::json!({ "effects": { "cube": { "skydome_texture": path } } });
+        assert_eq!(validator.is_valid(&config), valid, "{path:?}");
+        assert_eq!(
+            parse(&toml::to_string(&config).unwrap()).is_ok(),
+            valid,
+            "{path:?}"
+        );
+    }
+}
+
 #[test]
 fn editor_suggests_only_toml_values_and_local_references() {
     for schema in [
@@ -159,6 +413,7 @@ fn a_table_cannot_be_given_as_an_ordered_list_or_a_word_as_a_table() {
         "[policy]\nsource = { none = {} }",
         "[bindings]\nmod = 0",
         "[vrr]\nrule = [['a','b','on']]",
+        "[capture]\nhide = [['a','b']]",
         "[effects]\nzoom = []",
     ];
     let accepted: Vec<_> = bad.into_iter().filter(|text| parse(text).is_ok()).collect();

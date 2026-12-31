@@ -20,7 +20,9 @@ layout(push_constant) uniform Mesh {
     vec2 uv_s;
     vec2 uv_t;
     vec4 points_b[4]; // control points 8-15; a squeeze's map onto the framebuffer, as the
-                      // rows (a, b, tx, 0) and (c, d, ty, 0)
+                      // rows (a, b, tx, top) and (c, d, ty, 0); top: 1 if its top rows go
+                      // first, 0 if its bottom ones do (not worked out here: in floats the
+                      // target may come out on the other side of the window's middle)
     uint kind;        // 0: the Bézier patch, 1: the squeeze
     float t;          // the squeeze's progress, in [0, 1]
     float margin;     // pixels the boundary vertices reach past the surface
@@ -71,7 +73,7 @@ vec2 squeeze(vec2 st) {
     vec4 part = pc.points_a[2];
     vec2 uv = mix(part.xy, part.zw, st);
     // Past the unit square a row leads no further than the edge (CP-M4-4 R1-2).
-    float lead = clamp(to.y + to.w >= from.y + from.w ? uv.y : 1.0 - uv.y, 0.0, 1.0);
+    float lead = clamp(pc.points_b[0].w == 0.0 ? uv.y : 1.0 - uv.y, 0.0, 1.0);
     float p = clamp(2.0 * pc.t - (1.0 - lead), 0.0, 1.0);
     float across = smooth01(min(1.6 * p, 1.0));
     float down = smooth01(clamp(1.25 * p - 0.25, 0.0, 1.0));

@@ -6,6 +6,7 @@ use crate::wm::turn::{Tilt, WindowTurn};
 use koke_anim::{VectorSpace, WobblyMesh};
 use koke_geom::{Affine2, GlobalLogical, Homography, Point, Rect, Size};
 
+use super::crossfade;
 use super::declared::LookChannel;
 use super::transition::{EffectKind, EffectParams, TransitionSpec};
 
@@ -117,9 +118,15 @@ impl VisualState {
         self.drawn == self.rest
             && self.alpha == 1.0
             && self.in_place == 1.0
-            && self.mesh.is_none()
-            && self.squeeze.is_none()
             && self.crossfade.is_none()
+            && self.is_upright()
+    }
+
+    /// Whether the window is moved, scaled and faded at most: on no mesh, neither turned nor
+    /// tilted, drawn by no user's shader.
+    pub(crate) fn is_upright(&self) -> bool {
+        self.mesh.is_none()
+            && self.squeeze.is_none()
             && self.rotation == 0.0
             && self.tilt.is_flat()
             && self.shader.is_none()
@@ -146,6 +153,21 @@ impl VisualState {
             .then(&turn.projection(self.drawn))
     }
 
+    /// The look of a window that is itself turned by `turn` (wrot: ADR-027 decision 4) while an
+    /// effect draws it as `self` does: where the effect puts its frame, turned about the middle
+    /// of that, the effect's own rotation added in the plane.
+    pub(super) fn turned_by(mut self, turn: WindowTurn) -> Self {
+        self.rotation = added(self.rotation, turn.rotation);
+        self.tilt = turn.tilt;
+        // The mesh renderer is affine. Keep the tilted plane intact as it minimizes.
+        if !self.tilt.is_flat()
+            && let Some(squeeze) = self.squeeze.take()
+        {
+            self.drawn = crossfade::between(self.drawn, squeeze.into, squeeze.t);
+        }
+        self
+    }
+
     fn placed(&self, rotation: f64) -> Affine2<GlobalLogical> {
         let middle = |r: Rect<f64, GlobalLogical>| {
             Point::<f64, GlobalLogical>::new(r.left() + r.width() / 2.0, r.top() + r.height() / 2.0)
@@ -161,6 +183,21 @@ impl VisualState {
         .then(&Affine2::translation(to.x() - from.x(), to.y() - from.y()))
         .then(&Affine2::rotation(rotation).about(to))
     }
+}
+
+/// A declared effect's rotation `effect` added to a window's own `own`, kept in (−π, π] (the
+/// own one alone as it is).
+fn added(effect: f64, own: f64) -> f64 {
+    if effect == 0.0 {
+        return own;
+    }
+    let sum = effect + own;
+    let (pi, tau) = (std::f64::consts::PI, std::f64::consts::TAU);
+    if sum > -pi && sum <= pi {
+        return sum;
+    }
+    let kept = sum - (sum / tau).round() * tau;
+    if kept <= -pi { kept + tau } else { kept }
 }
 
 /// The values a window's transition moves through: the frame's size relative to its rest

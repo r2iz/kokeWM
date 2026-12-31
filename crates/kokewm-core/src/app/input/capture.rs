@@ -9,7 +9,7 @@
 //! - While it goes on, the user's keys, buttons, motions and scrolls go to its client and
 //!   nowhere else ([`intercept`]). What programs inject goes nowhere: it is not the user's
 //!   to send away, and two programs that capture and inject would feed each other. The user's
-//!   pens do nothing meanwhile: the protocol of the capture has none.
+//!   pens and fingers do nothing meanwhile: the protocol of the capture has none.
 //! - Ctrl+Alt+F1 to F12 end it and switch the VT; Mod+Shift+F12 ends it
 //!   (`super::remote::take_back`). The other emergency combinations are the client's.
 
@@ -24,6 +24,7 @@ use crate::app::input_capture::{CaptureEnd, Captured};
 use crate::ei::Scroll;
 use crate::input::binding::{Action, EmergencyAction};
 use crate::input::{AxisFrame, InputEvent, KeySource};
+use crate::wm::Desk;
 
 /// What the user's own devices hold down, wherever each press went.
 #[derive(Default)]
@@ -92,6 +93,7 @@ fn free(state: &State) -> bool {
         && input.user_down.buttons.is_empty()
         && input.gesture.is_none()
         && !input.tablets.touches()
+        && !input.touches.touches()
         && !state.seat.pointer.is_grabbed()
         && !state.pointer_constrained()
         && state.drag.is_none()
@@ -109,7 +111,7 @@ pub(super) fn start(state: &mut State, crossing: Crossing) {
         && let Some(over) = state.barrier_crossed(crossing.from, crossing.to, landed)
     {
         // The capture takes the pens' events and tells its client none of them.
-        tablet::reset(state);
+        tablet::forget(state);
         state.start_capture(over, crossing.to);
     }
 }
@@ -168,7 +170,9 @@ pub(super) fn intercept(state: &mut State, event: &InputEvent, origin: Origin) -
             state.end_capture(CaptureEnd::Interrupted);
             return false;
         }
-        InputEvent::DeviceAdded(_) | InputEvent::DeviceRemoved(_) => return false,
+        InputEvent::DeviceAdded(_) | InputEvent::DeviceRemoved(_) | InputEvent::Switch(_) => {
+            return false;
+        }
         _ => {}
     }
     true
@@ -194,11 +198,11 @@ fn scroll(frame: &AxisFrame) -> Scroll {
 }
 
 impl State {
-    /// The pointer goes to `at`, or the nearest point an output shows: the program that had
+    /// The pointer goes to `at`, or the nearest point a monitor shows: the program that had
     /// the input says where the user comes back. The user's own hand did not put it there: it
     /// confirms nothing to an agent until it moves again.
     pub(in crate::app) fn warp_after_capture(&mut self, at: Point<f64, GlobalLogical>) {
-        if let Some(motion) = self.motion_to(at) {
+        if let Some(motion) = self.motion_to(at, &self.areas_of(Desk::Monitors)) {
             super::handle_from(self, motion, Origin::Backend);
             self.input.control.synthetic_motion();
         }

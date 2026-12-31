@@ -416,12 +416,14 @@ fn what_the_loop_releases_is_dropped_on_the_worker_s_thread() {
         decoration.built.clone(),
         Arc::clone(&decoration.motion),
         &facts,
+        &[],
     );
     let second = UiSceneRevision::built(
         Arc::clone(&tree),
         decoration.built,
         decoration.motion,
         &facts,
+        &[],
     );
     let (id, other) = (revision.id(), second.id());
     drop_hook::watch(id);
@@ -483,6 +485,7 @@ fn what_an_ended_worker_held_is_dropped_on_the_worker_that_replaces_it() {
             decoration.built.clone(),
             Arc::clone(&decoration.motion),
             &facts,
+            &[],
         )
     };
     let (waiting, let_go) = (revision(&decoration), revision(&decoration));

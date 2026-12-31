@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! L2: Wayfire's cube without its skydome (m4-plan E12) against the headless fixture: Alt,
+//! L2: Wayfire's cube (m4-plan E12) against the headless fixture: Alt,
 //! Ctrl and the left button open it on the output under the pointer, the groups of the row
 //! on its faces; the drag turns it, the wheel moves it back; the release turns it to the
 //! nearest face and asks the policy to show that face's group (no slide under the cube);
@@ -7,6 +7,8 @@
 //! loss ends it; its frames prove its trial. On the product path (O4's stage 3: the default
 //! package's declared cube, `Cube.cs`, through its pointer entry); today's Rust cube stays as
 //! the parity tool's reference (`parity::cube_tests`).
+
+mod bent;
 
 use std::time::Duration;
 
@@ -408,6 +410,36 @@ fn moving_faces_project_each_windows_own_turn_before_the_face() {
     let drawn = planes[0].map(Point::new(point.x(), point.y())).unwrap();
     assert!((drawn.x() - expected.x()).hypot(drawn.y() - expected.y()) < 1e-6);
     assert_eq!(planes[1], faces[1].map);
+}
+
+/// The black of a flat face ends where the face does, its edge smoothed once: smoothed by the
+/// face's clip as well, two faces that meet would let twice as much of the background through.
+#[test]
+fn the_black_of_a_flat_face_is_cut_once() {
+    let mut c = Cubed::new();
+    c.press();
+    c.scene(later(400));
+    c.fixture.pointer_by(-30.0, 0.0);
+    let scene = c.scene(later(450));
+    let faces = faces(c.fixture.state(), &scene);
+    let frame = c.fixture.state().output_frame(c.output).expect("a frame");
+    let placed = output_elements(
+        &mut RecordingRenderer::new(),
+        &scene,
+        &frame,
+        &mut OverlayCache::new(),
+    )
+    .expect("the elements");
+    let blacks: Vec<_> = (placed.elements.iter())
+        .filter_map(|e| match e {
+            OutputElement::Shape(shape) => Some(shape.place()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(blacks.len(), 2, "one for each face");
+    for (black, face) in blacks.iter().zip(&faces) {
+        assert_eq!((black.map, black.clip), (face.map, None));
+    }
 }
 
 /// m4-plan E12: let go, the cube turns to the face nearest the front (a drag of 60 pixels

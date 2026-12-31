@@ -108,13 +108,15 @@ impl State {
     pub(super) fn hover_held(&self) -> bool {
         !self.input.buttons.is_empty()
             || self.input.tablets.touches()
+            || self.input.touches.hold_pointer()
             || self.interactive.is_active()
             || self.popup_grab_focus().is_some()
     }
 
-    /// The window under the pointer now (`None` while the pointer is outside the outputs).
+    /// The window under the pointer now (`None` while the pointer is outside the outputs, or
+    /// where a finger left it).
     fn hovered_now(&self) -> Option<WindowId> {
-        if !self.input.pointer_inside {
+        if !self.input.pointer_inside || self.input.touches.pointer_rests() {
             return None;
         }
         self.on_outputs(self.hit(self.pointer_location()).and_then(window_of))

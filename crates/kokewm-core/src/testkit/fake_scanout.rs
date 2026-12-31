@@ -318,6 +318,8 @@ struct ShownPlanes {
     primary: Option<ShownElement>,
     overlays: Vec<ShownElement>,
     cursor: Option<ShownElement>,
+    /// What the cursor plane's buffer holds, on a chain that copies the cursor.
+    cursor_copy: Option<CursorCopy>,
     scanned_out: Vec<ScannedOut>,
 }
 
@@ -345,6 +347,15 @@ impl ShownPlanes {
             || self.overlays != other.overlays
             || self.cursor != other.cursor
     }
+}
+
+/// What the cursor plane's buffer was copied from.
+#[derive(Clone, Debug)]
+enum CursorCopy {
+    /// These pixels in memory.
+    Memory(Rc<[u8]>),
+    /// A client's shm buffer, whose pixels the fake does not read.
+    Shm,
 }
 
 /// An element on a plane of its own, as Smithay compares it with the previous frame's: a new
@@ -399,7 +410,7 @@ pub(crate) struct FakeScanout<A: Allocator<Buffer = Dmabuf>> {
     /// ([`FakeScanout::script_set_formats`]).
     set_format_script: VecDeque<Option<CommitFailure>>,
     fail_next_turn_off: Option<CommitFailure>,
-    fail_next_resume: bool,
+    fail_resumes: u32,
     planes: FakePlanes,
     /// The cursor plane takes only what Smithay's fast path copies, at most this size.
     cursor_copy: Option<Size<i32, Physical>>,
@@ -544,7 +555,7 @@ impl<A: Allocator<Buffer = Dmabuf>> FakeScanout<A> {
             fail_next_set_format: None,
             set_format_script: VecDeque::new(),
             fail_next_turn_off: None,
-            fail_next_resume: false,
+            fail_resumes: 0,
             planes: FakePlanes::default(),
             cursor_copy: None,
             stand_in_ids: Vec::new(),
@@ -671,7 +682,12 @@ impl<A: Allocator<Buffer = Dmabuf>> FakeScanout<A> {
     /// Makes the next `resume` fail (as Smithay's `reset_state` fails), changing nothing but
     /// a VRR value no flip carried yet, which any resume drops.
     pub(crate) fn fail_next_resume(&mut self) {
-        self.fail_next_resume = true;
+        self.fail_next_resumes(1);
+    }
+
+    /// Makes the next `n` `resume`s fail as [`Self::fail_next_resume`] does the next one.
+    pub(crate) fn fail_next_resumes(&mut self, n: u32) {
+        self.fail_resumes = n;
     }
 
     /// From now on the CRTC's planes besides the primary plane's swapchain buffer can take
@@ -717,6 +733,16 @@ impl<A: Allocator<Buffer = Dmabuf>> FakeScanout<A> {
             .as_ref()
             .and_then(|frame| frame.planes.cursor.as_ref())
             .map(|cursor| cursor.geometry)
+    }
+
+    /// The pixels the cursor plane shows in the frame on screen (premultiplied ARGB8888, rows
+    /// top-down with no padding, of [`Self::on_screen_cursor`]'s size), on a chain that copies
+    /// the cursor ([`Self::copy_cursor_like_smithay`]) from memory.
+    pub(crate) fn on_screen_cursor_pixels(&self) -> Option<&[u8]> {
+        match self.current.as_ref()?.planes.cursor_copy.as_ref()? {
+            CursorCopy::Memory(pixels) => Some(pixels),
+            CursorCopy::Shm => None,
+        }
     }
 
     /// The client buffers the frame on screen scans out, the primary plane's first.
@@ -849,6 +875,7 @@ impl<A: Allocator<Buffer = Dmabuf>> FakeScanout<A> {
                 output,
                 scale,
                 cursor_copy: self.cursor_copy.filter(|_| transform == Transform::Normal),
+                shown: (self.pending.as_ref().or(self.current.as_ref())).map(|frame| &frame.planes),
                 swapchain,
             },
         );
@@ -1048,11 +1075,25 @@ struct AssignmentRules<'a> {
     output: Rectangle<i32, Physical>,
     scale: Scale<f64>,
     cursor_copy: Option<Size<i32, Physical>>,
+    /// What the planes show before the draw.
+    shown: Option<&'a ShownPlanes>,
     /// The format and modifier of the swapchain's buffers.
     swapchain: Format,
 }
 
 impl AssignmentRules<'_> {
+    /// What the cursor plane's buffer holds now, if that is `element` as it is: as Smithay
+    /// does, it is not copied again.
+    fn shown_copy_of(&self, element: &ShownElement) -> Option<CursorCopy> {
+        let shown = self.shown?;
+        let same = shown.cursor.as_ref().is_some_and(|then| {
+            then.id == element.id
+                && then.commit == element.commit
+                && then.geometry.size == element.geometry.size
+        });
+        shown.cursor_copy.clone().filter(|_| same)
+    }
+
     fn cursor_refusal(&self) -> Option<NotTakenAt> {
         self.refusals.iter().find_map(|refusal| match refusal {
             PlaneRefusal::Cursor(at) => Some(*at),
@@ -1113,17 +1154,21 @@ impl Assignment {
         if let Some(i) = cursor
             && rules.flags.cursor
         {
-            let copied = rules
-                .cursor_copy
-                .is_none_or(|plane| copies_into_cursor_buffer(r, &elements[i], rules.scale, plane));
+            let element = ShownElement::of(&elements[i], rules.scale);
+            let copy = rules.cursor_copy.map(|plane| {
+                rules
+                    .shown_copy_of(&element)
+                    .or_else(|| copy_into_cursor_buffer(r, &elements[i], rules.scale, plane))
+            });
             match (rules.planes.cursor, rules.cursor_refusal()) {
-                (true, None) if !copied => {
+                (true, None) if matches!(copy, Some(None)) => {
                     this.outcome.cursor = CursorOutcome::NotTaken(NotTakenAt::Copy);
                 }
                 (true, None) => {
                     cursor_on_plane = Some(i);
                     this.outcome.cursor = CursorOutcome::OnPlane;
-                    this.shown.cursor = Some(ShownElement::of(&elements[i], rules.scale));
+                    this.shown.cursor = Some(element);
+                    this.shown.cursor_copy = copy.flatten();
                 }
                 (true, Some(at)) => this.outcome.cursor = CursorOutcome::NotTaken(at),
                 (false, _) => this.outcome.cursor = CursorOutcome::NotTaken(NotTakenAt::Claim),
@@ -1332,38 +1377,41 @@ enum Plane {
     Overlay,
 }
 
-/// Whether Smithay's fast path copies `e` into a cursor plane's buffer of `plane` (ARGB8888,
-/// `copy_element_to_cursor_bo`): `e` fits the plane, shows its source upright and unscaled
-/// from its origin, and its storage is ARGB8888 memory or an ARGB8888 shm buffer of its own
-/// size whose rows are packed (Smithay copies `stride` bytes a row, unchecked).
-fn copies_into_cursor_buffer<R: PresentRenderer, E: RenderElement<R>>(
+/// What Smithay's fast path copies of `e` into a cursor plane's buffer of `plane` (ARGB8888,
+/// `copy_element_to_cursor_bo`), if it does: `e` fits the plane, shows its source upright and
+/// unscaled from its origin, and its storage is ARGB8888 memory or an ARGB8888 shm buffer of
+/// its own size whose rows are packed (Smithay copies `stride` bytes a row, unchecked).
+fn copy_into_cursor_buffer<R: PresentRenderer, E: RenderElement<R>>(
     r: &mut R,
     e: &E,
     scale: Scale<f64>,
     plane: Size<i32, Physical>,
-) -> bool {
+) -> Option<CursorCopy> {
     let size = e.geometry(scale).size;
     let src = e.src();
     let upright = src.loc == Point::default()
         && src.size == (f64::from(size.w), f64::from(size.h)).into()
         && e.transform() == Transform::Normal;
     let fits = size.w <= plane.w && size.h <= plane.h;
+    if !(upright && fits) {
+        return None;
+    }
     let own_size = |w: i32, h: i32| (w, h) == (size.w, size.h);
-    let storage = match e.underlying_storage(r) {
-        Some(UnderlyingStorage::Memory(memory)) => {
-            memory.format() == Fourcc::Argb8888 && own_size(memory.size().w, memory.size().h)
+    match e.underlying_storage(r)? {
+        UnderlyingStorage::Memory(memory) => {
+            let argb = memory.format() == Fourcc::Argb8888;
+            (argb && own_size(memory.size().w, memory.size().h))
+                .then(|| CursorCopy::Memory(Rc::from(&memory[..])))
         }
-        Some(UnderlyingStorage::Wayland(buffer)) => {
-            shm::with_buffer_contents(buffer, |_, _, data| {
+        UnderlyingStorage::Wayland(buffer) => {
+            let packed = shm::with_buffer_contents(buffer, |_, _, data| {
                 shm::shm_format_to_fourcc(data.format) == Some(Fourcc::Argb8888)
                     && own_size(data.width, data.height)
                     && data.width.checked_mul(4) == Some(data.stride)
-            })
-            .unwrap_or(false)
+            });
+            packed.unwrap_or(false).then_some(CursorCopy::Shm)
         }
-        None => false,
-    };
-    upright && fits && storage
+    }
 }
 
 /// Whether the primary plane, its swapchain's buffers in `swapchain`, takes `buffer` as
@@ -1530,7 +1578,8 @@ impl<A: Allocator<Buffer = Dmabuf>> ScanoutChain for FakeScanout<A> {
     fn resume(&mut self) -> Result<(), ScanoutError> {
         self.journal.record(TtyEntry::ChainResume);
         self.vrr.settle(false);
-        if std::mem::take(&mut self.fail_next_resume) {
+        if self.fail_resumes > 0 {
+            self.fail_resumes -= 1;
             return Err(ScanoutError::Kms("injected resume failure".into()));
         }
         self.vrr.current = self.device.vrr_enabled(self.crtc).unwrap_or(false);

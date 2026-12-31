@@ -55,7 +55,7 @@ use crate::app::focus::{FocusTarget, Hit};
 use crate::app::overview::{ModeKey, Phase as OverviewPhase};
 use crate::elements::scene::{ScanoutShape, SceneLayer, SceneScanoutShape};
 use crate::input::OutputId;
-use crate::wm::WindowId;
+use crate::wm::{Desk, WindowId};
 
 /// The right button (evdev's `BTN_RIGHT`).
 const BTN_RIGHT: u32 = 0x111;
@@ -85,9 +85,9 @@ impl State {
             Some(PickError::Busy)
         } else if self.session_locked() {
             Some(PickError::Failed("the session is locked".into()))
-        } else if self.outputs.iter().next().is_none() {
+        } else if self.outputs.monitors().next().is_none() {
             Some(PickError::Failed("there is no output".into()))
-        } else if self.outputs.lit().next().is_none() {
+        } else if !self.outputs.monitors().any(|(_, entry)| entry.lit) {
             Some(PickError::Failed(
                 "no output shows anything (kokeWM's VT is away, or every output is off)".into(),
             ))
@@ -182,7 +182,7 @@ impl State {
             self.end_pick_with(Ending::Cancelled);
             return;
         }
-        if !first || !self.active_pick() {
+        if !first || !self.active_pick() || !self.picks_at(self.pointer_location()) {
             return;
         }
         if button == BTN_LEFT {
@@ -206,6 +206,14 @@ impl State {
         let candidate = self.pick_candidate(at);
         let framed = std::mem::replace(&mut self.screenshots.candidate, candidate) != candidate;
         if dragged || framed {
+            self.redraw_moved();
+        }
+    }
+
+    /// The left button's press is taken back: it selects nothing.
+    pub(crate) fn screenshot_press_forgotten(&mut self) {
+        self.screenshots.selection.forget_press();
+        if self.active_pick() {
             self.redraw_moved();
         }
     }
@@ -238,9 +246,15 @@ impl State {
         }
     }
 
-    /// The cover output `id` shows: the pick's while it is active, else none.
+    /// Whether a pick takes what is at `at`: on the monitors, where the user sees its cover.
+    fn picks_at(&self, at: Point<f64, GlobalLogical>) -> bool {
+        self.outputs.desk_at(at) == Desk::Monitors
+    }
+
+    /// The cover output `id` shows: the pick's while it is active and that is a monitor, else
+    /// none.
     pub(crate) fn screenshot_cover(&mut self, id: OutputId) -> Vec<SceneScanoutShape> {
-        if !self.active_pick() {
+        if !self.active_pick() || self.outputs.desk_of(id) != Desk::Monitors {
             return Vec::new();
         }
         let shapes = if self.active_pick_of(PickKind::Color) {
@@ -278,7 +292,7 @@ impl State {
         };
         let desktop = self
             .outputs
-            .iter()
+            .monitors()
             .map(|(_, entry)| entry.frame.logical_rect().to_f64())
             .collect();
         let cover = Cover {
@@ -306,7 +320,7 @@ impl State {
             .selection
             .area()
             .is_some_and(|area| area.intersects(&gone));
-        if on_it || self.outputs.iter().next().is_none() {
+        if on_it || self.outputs.monitors().next().is_none() {
             tracing::info!(output = ?id, "the output under the pick went");
             self.end_pick(Abort::OutputGone);
         } else {
@@ -356,7 +370,10 @@ impl State {
 
     /// The window a click at `at` would take (a picture's pick with no area selected).
     fn pick_candidate(&self, at: Point<f64, GlobalLogical>) -> Option<WindowId> {
-        if !self.active_pick_of(PickKind::Screenshot) || self.screenshots.selection.has_area() {
+        if !self.active_pick_of(PickKind::Screenshot)
+            || self.screenshots.selection.has_area()
+            || !self.picks_at(at)
+        {
             return None;
         }
         self.pick_window_at(at)
@@ -367,37 +384,40 @@ impl State {
     /// fullscreen window, none under a top layer surface, else the first shown window whose
     /// frame holds it. A layer surface counts where its input region takes the pointer.
     fn pick_window_at(&self, at: Point<f64, GlobalLogical>) -> Option<WindowId> {
-        if self.layer_hit(SceneLayer::Overlay, at).is_some() {
+        let desk = self.outputs.desk_at(at);
+        if self.layer_hit(SceneLayer::Overlay, desk, at).is_some() {
             return None;
         }
         if let Some(Hit::Surface {
             target: FocusTarget::Window(id),
             ..
-        }) = self.fullscreen_hit(at)
+        }) = self.fullscreen_hit(desk, at)
         {
             return Some(id);
         }
-        if self.layer_hit(SceneLayer::Top, at).is_some() {
+        if self.layer_hit(SceneLayer::Top, desk, at).is_some() {
             return None;
         }
         self.windows.shown().map(|(id, _, _)| id).find(|&id| {
-            self.window_shot_rect(id, true)
-                .is_some_and(|r| r.to_f64().contains_point(at))
+            self.windows.desk(id) == desk
+                && self
+                    .window_shot_rect(id, true)
+                    .is_some_and(|r| r.to_f64().contains_point(at))
         })
     }
 
-    /// The output's rectangle under `at`.
+    /// The monitor's rectangle under `at`.
     fn output_rect_at(&self, at: Point<f64, GlobalLogical>) -> Option<Rect<i32, GlobalLogical>> {
         self.outputs
-            .iter()
+            .monitors()
             .map(|(_, entry)| entry.frame.logical_rect())
             .find(|r| r.to_f64().contains_point(at))
     }
 
     /// The size in pixels of the picture `area` makes (the label's), within the limits.
     fn pick_picture_size(&self, area: Rect<i32, GlobalLogical>) -> Option<(u32, u32)> {
-        let shot = self.shot_area(ShotKind::Area(shot_area(area)?)).ok()?;
-        PictureSize::fit(shot, self.scales_under(shot))
+        let framed = self.framed(ShotKind::Area(shot_area(area)?)).ok()?;
+        PictureSize::fit(framed.area, self.scales_of(framed))
             .ok()
             .map(|(_, size)| (size.width, size.height))
     }
@@ -484,10 +504,10 @@ impl State {
             Target::Area(area) => (shot_area(area).map(ShotKind::Area), None),
             Target::Window { id, area } => (shot_area(area).map(ShotKind::Area), Some(id)),
         };
-        let started = match kind.map(|kind| self.shot_area(kind)) {
-            Some(Ok(area)) => {
+        let started = match kind.map(|kind| self.framed(kind)) {
+            Some(Ok(framed)) => {
                 let name = ShotName::parse("Screenshot").expect("a bare file name");
-                self.start_shot(area, false, name, window, to)
+                self.start_shot(framed, false, name, window, to)
             }
             Some(Err(e)) => Err((e, to)),
             None => Err((

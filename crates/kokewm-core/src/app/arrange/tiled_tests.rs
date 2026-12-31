@@ -7,6 +7,7 @@ use koke_geom::{GlobalLogical, Point, Rect, Size};
 
 use super::Batch;
 use crate::app::policy::bridge::Effect;
+use crate::input::OutputId;
 use crate::testkit::client::{ClientToplevel, ShmContents, TestClient, ToplevelConfigure};
 use crate::testkit::fixture::Fixture;
 use crate::wm::WindowId;
@@ -223,7 +224,7 @@ fn a_snap_tells_its_edges_until_it_ends() {
     fixture.state_mut().snap_to(
         id,
         rect(0.0, 0.0, 640.0, 800.0),
-        rect(0.0, 0.0, 1280.0, 800.0),
+        (OutputId(0), rect(0.0, 0.0, 1280.0, 800.0)),
         rect(100.0, 100.0, 64.0, 48.0),
         &mut batch,
     );
@@ -261,7 +262,7 @@ fn a_place_of_a_snapped_window_tells_the_edges_of_its_batch() {
         fixture.state_mut().snap_to(
             id,
             rect(0.0, 0.0, 640.0, 800.0),
-            rect(0.0, 0.0, 1280.0, 800.0),
+            (OutputId(0), rect(0.0, 0.0, 1280.0, 800.0)),
             rect(100.0, 100.0, 64.0, 48.0),
             &mut batch,
         );
@@ -309,7 +310,7 @@ fn snap_left(
     fixture.state_mut().snap_to(
         id,
         rect(0.0, 0.0, 640.0, 800.0),
-        rect(0.0, 0.0, 1280.0, 800.0),
+        (OutputId(0), rect(0.0, 0.0, 1280.0, 800.0)),
         rect(100.0, 100.0, 64.0, 48.0),
         &mut batch,
     );

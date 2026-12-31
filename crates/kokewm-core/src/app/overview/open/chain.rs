@@ -89,12 +89,7 @@ impl State {
         let Some(id) = self.declared_for_action(action) else {
             return false;
         };
-        let output = self.pointer_output().or_else(|| {
-            self.windows
-                .focus()
-                .and_then(|id| self.windows.output_of(id))
-        });
-        if let Some(output) = output {
+        if let Some(output) = self.overview_monitor() {
             self.open_declared_mode(id, output, opening);
         }
         true
@@ -125,7 +120,7 @@ impl State {
             );
             return false;
         }
-        let Some(output) = self.pointer_output() else {
+        let Some(output) = self.pointer_monitor() else {
             return false;
         };
         if !self.declared_mode_has_items(id, output) {

@@ -691,6 +691,7 @@ fn snapshots_are_adapted_from_the_decodes_they_were_taken_with() {
         decodes,
         glass: Default::default(),
         clip: None,
+        look: None,
     };
     with_ghosts.ghosts = vec![ghost(old, vec![decode]), ghost(new, Vec::new())];
     let elements = elements_at(&fixture, &mut renderer, &with_ghosts, AdaptTarget::sdr());
@@ -774,6 +775,7 @@ fn on_a_cube(scene: &mut SceneSnapshot) {
         faces: vec![SceneFace {
             part: 0,
             map: koke_geom::Homography::identity(),
+            fold: None,
             brightness: 1.0,
             fill: Id::new(),
             windows: vec![window],
@@ -1201,6 +1203,7 @@ fn a_thumbnail_is_adapted_from_the_decodes_it_copied() {
                     rest: Rect::new(loc, Size::new(64.0, 48.0).expect("a size")).expect("a rect"),
                     revision: 1,
                     decodes,
+                    names: crate::capture::AllNames::default(),
                 }),
             }],
         });

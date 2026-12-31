@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The bent layers' test rig: a framed decoration (the theme's insets, so that the window
 //! manager's frame and the decoration's box are the same; with a shadow for a closing
-//! window's ghost: judgment-log 139), a kokeWM-decorated window, and a wobbly fling.
+//! window's ghost: judgment-log 139), a kokeWM-decorated window, the pieces of a decoration
+//! whose glasses blur, and a wobbly fling.
 
 use std::sync::Arc;
 
@@ -14,8 +15,13 @@ use koke_ui::{
 };
 
 use crate::app::ui::revision::UiSceneRevision;
+use crate::elements::ui::aero::{AeroFrame, ClientCover, GlassDrawn};
+use crate::elements::ui::{
+    UiDraw, UiElementIds, UiImage, UiOps, UiPiece, UiPlace, UiTextBands, UiTextRun, scene_pieces,
+};
 use crate::testkit::client::{ClientToplevel, DecorationMode, TestClient};
 use crate::testkit::fixture::Fixture;
+use crate::testkit::recording::RecordingTexture;
 use crate::wm::WindowId;
 
 /// The theme's insets (the emergency frame's: m6-plan 4.5), which the window manager frames a
@@ -100,6 +106,65 @@ pub(crate) fn framed_looking(size: (u32, u32), look: Style, bar: Option<Style>) 
     );
     let laid = layout(&input);
     UiSceneRevision::new(tree, selection, laid, &facts)
+}
+
+/// The colors of a test's pieces (premultiplied, untinted) and an output's Aero frame whose
+/// glasses blur, of no texture.
+struct AeroDraw(AeroFrame);
+
+impl UiDraw<RecordingTexture> for AeroDraw {
+    fn shape_color(
+        &self,
+        color: Color,
+        opacity: f32,
+        _tint: Color,
+    ) -> smithay::backend::renderer::Color32F {
+        let [r, g, b, a] = color.rgba().map(|c| f32::from(c) / 255.0);
+        let a = a * opacity;
+        smithay::backend::renderer::Color32F::new(r * a, g * a, b * a, a)
+    }
+
+    fn texture_tint(&self, opacity: f32, _tint: Color) -> [f32; 4] {
+        [opacity; 4]
+    }
+
+    fn text(&mut self, _run: &UiTextRun<'_>) -> Option<UiTextBands<RecordingTexture>> {
+        None
+    }
+
+    fn image(&mut self, _key: &[u8]) -> Option<UiImage<RecordingTexture>> {
+        None
+    }
+
+    fn aero(&mut self) -> Option<&mut AeroFrame> {
+        Some(&mut self.0)
+    }
+}
+
+/// The pieces of `revision`, its decorated box's corner at `origin`, on an output of 400 × 300
+/// at scale 1 whose glasses blur, drawn as `glasses` says.
+pub(crate) fn aero_pieces(
+    revision: &UiSceneRevision,
+    origin: (f64, f64),
+    glasses: GlassDrawn,
+) -> Vec<UiPiece<RecordingTexture>> {
+    let window = WindowId::from_parts(1, 1);
+    let mut frame = AeroFrame::new((400, 300).into(), true);
+    frame.window(window, ClientCover::none());
+    frame.draws(window, glasses);
+    let place = UiPlace {
+        window,
+        origin: Point::new(origin.0, origin.1),
+        scale: Scale120::ONE,
+    };
+    scene_pieces(
+        revision.scene(),
+        &place,
+        &mut AeroDraw(frame),
+        &mut UiElementIds::default(),
+        &mut UiOps::per_frame(),
+        false,
+    )
 }
 
 /// A white toplevel of `size` that kokeWM decorates (server-side), mapped; its id.

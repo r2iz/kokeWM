@@ -124,7 +124,21 @@ fn a_throttled_cursor_waits_until_its_longest_wait_after_the_last_flip() {
     let mut client = s.connect();
     let toplevel = s.map_window(&mut client);
     client.set_fullscreen(toplevel).expect("a request");
+    s.until(
+        &mut client,
+        "the toplevel is configured fullscreen",
+        |_, c| c.last_configure(toplevel).is_some_and(|c| c.fullscreen),
+    );
+    let (width, height) = MODE;
+    client
+        .ack_configure_and_attach_shm(toplevel, ShmContents::White { width, height })
+        .expect("the fullscreen buffer");
     s.settle(&mut client);
+    assert_eq!(
+        s.app.runtime.state().txn_deadline(),
+        None,
+        "no arrangement waits for the client: its end would draw a frame"
+    );
     s.app.runtime.state_mut().use_config(Config {
         vrr: VrrConfig {
             cursor_max_interval: Some(Duration::from_millis(150)),

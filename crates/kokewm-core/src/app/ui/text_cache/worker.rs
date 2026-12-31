@@ -21,6 +21,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Arc;
 
 use calloop::LoopHandle;
 use calloop::ping::make_ping;
@@ -31,6 +32,7 @@ use koke_text::{
 
 use super::measure::{LayoutMeasure, MeasureCopy, MeasureFeed, MeasureNote, ShapeMeasures};
 use super::{TextCache, slot_owner};
+use crate::app::fontconfig::Fontconfig;
 use crate::wm::WindowId;
 
 /// The owner of the layouts' shape requests: no window's ([`slot_owner`] of a window has a
@@ -51,7 +53,8 @@ pub(crate) struct Exchanged {
     /// (`koke_text::Accounts::shadow_work`; m8-plan 3.1).
     pub(crate) shadow_work: usize,
     /// A holder no longer draws what it drew ([`TextCache::take_results`]: a mask past one
-    /// raster's bounds let go of the mask before it): the outputs are to draw again.
+    /// raster's bounds let go of the mask before it; an earlier text, once nothing comes in its
+    /// place): the outputs are to draw again.
     pub(crate) unshown: bool,
 }
 
@@ -66,6 +69,8 @@ pub(crate) struct TextService {
     gone: bool,
     feed: MeasureFeed,
     notes: Vec<MeasureNote>,
+    #[cfg(all(test, feature = "gpu-tests"))]
+    answers_held: bool,
 }
 
 impl std::fmt::Debug for TextService {
@@ -163,6 +168,8 @@ impl TextService {
             gone: false,
             feed: MeasureFeed::default(),
             notes: Vec::new(),
+            #[cfg(all(test, feature = "gpu-tests"))]
+            answers_held: false,
         }
     }
 
@@ -201,7 +208,10 @@ impl TextService {
         self.start();
         let Some(worker) = &mut self.worker else {
             drop(self.estimated.drain());
-            return Exchanged::default();
+            return Exchanged {
+                unshown: cache.unanswered(),
+                ..Exchanged::default()
+            };
         };
         let asked = requests.len() + self.estimated.len();
         for (slot, request) in requests {
@@ -215,6 +225,13 @@ impl TextService {
             self.next_run = self.next_run.wrapping_add(1);
             worker.request(slot, request);
         }
+        #[cfg(all(test, feature = "gpu-tests"))]
+        if self.answers_held {
+            return Exchanged {
+                asked,
+                ..Exchanged::default()
+            };
+        }
         let polled: Polled = worker.poll();
         self.notes.extend(self.feed.note(worker.last_learned()));
         if !self.gone && !worker.is_alive() {
@@ -225,12 +242,16 @@ impl TextService {
         let remeasure =
             polled.fonts.is_some() || polled.results.iter().any(|r| r.slot.owner == LAYOUTS);
         let shadow_work = worker.accounts().shadow_work.bytes;
+        let mut unshown = cache.take_results(polled);
+        if self.gone {
+            unshown |= cache.unanswered();
+        }
         Exchanged {
             asked,
             results,
             remeasure,
             shadow_work,
-            unshown: cache.take_results(polled),
+            unshown,
         }
     }
 
@@ -299,6 +320,27 @@ impl TextService {
         }
     }
 
+    /// Whether the worker's answers wait for a later exchange, as if it were slow, for tests.
+    #[cfg(all(test, feature = "gpu-tests"))]
+    pub(crate) fn hold_answers(&mut self, held: bool) {
+        self.answers_held = held;
+    }
+
+    /// Whether every request was answered, and every answer taken that is not held.
+    #[cfg(all(test, feature = "gpu-tests"))]
+    pub(crate) fn idle(&self) -> bool {
+        self.worker.as_ref().is_none_or(|worker| {
+            // A request counts until its answer is taken.
+            let accounts = worker.accounts();
+            let held = if self.answers_held {
+                accounts.results.count
+            } else {
+                0
+            };
+            accounts.requests.count == held
+        })
+    }
+
     /// Whether the worker runs.
     #[cfg(test)]
     pub(crate) fn started(&self) -> bool {
@@ -309,6 +351,21 @@ impl TextService {
     #[cfg(test)]
     pub(crate) fn accounts(&self) -> Option<koke_text::Accounts> {
         self.worker.as_ref().map(TextWorker::accounts)
+    }
+
+    /// Whether nothing the layouts asked for is still to come, for the tests that put a
+    /// decoration of their own over the emergency frame: the worker's fonts are loaded and
+    /// every request made of it was answered.
+    #[cfg(all(test, feature = "gpu-tests"))]
+    pub(crate) fn answered(&self) -> bool {
+        self.estimated.is_empty()
+            && self.worker.as_ref().is_some_and(|worker| {
+                let accounts = worker.accounts();
+                worker.learned_measures().epoch() != koke_text::FontEpoch::NONE
+                    && [accounts.requests, accounts.in_flight, accounts.results]
+                        .iter()
+                        .all(|usage| usage.count == 0)
+            })
     }
 
     fn start(&mut self) {
@@ -336,14 +393,13 @@ pub(crate) fn loop_wake<D: 'static>(
     handle
         .insert_source(source, |(), (), _| {})
         .map_err(|e| e.error)?;
-    Ok(std::sync::Arc::new(move || ping.ping()))
+    Ok(Arc::new(move || ping.ping()))
 }
 
 /// The fonts of the session's decorations (ADR-031 decision 20; m6-plan 3 の 37), the
 /// generic names mapped to `families` (`[ui]`): the fonts of `dir` alone when given
-/// (`--font-dir`: the e2e's bundled test fonts), else the system's fontconfig directories,
-/// for the locale of `LC_ALL`, `LC_CTYPE` or `LANG`; in this crate's tests the bundled test
-/// fonts only.
+/// (`--font-dir`: the e2e's bundled test fonts), else those fontconfig chooses for the locale
+/// of `LC_ALL`, `LC_CTYPE` or `LANG`; in this crate's tests the bundled test fonts only.
 pub(crate) fn session_fonts(families: Families, dir: Option<&Path>) -> FontLibrary {
     session_fonts_in(
         &session_locale(|name| std::env::var(name).ok()),
@@ -364,7 +420,7 @@ pub(crate) fn session_fonts_in(
             let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../koke-text/tests/fonts");
             FontLibrary::from_dirs([bundled], locale)
         }
-        None => FontLibrary::system(locale),
+        None => FontLibrary::matched(Arc::new(Fontconfig), locale),
     };
     library.with_families(families)
 }

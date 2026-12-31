@@ -67,6 +67,7 @@ impl CompositorHandler for State {
         // Before Smithay lets go of the buffer that a closing window shows.
         self.closing_commit(surface);
         self.rate_committed(surface);
+        self.capture_contents_committed(surface);
         on_commit_buffer_handler::<Self>(surface);
         super::presentation::feedback_committed(surface);
         self.cursor_committed(surface);

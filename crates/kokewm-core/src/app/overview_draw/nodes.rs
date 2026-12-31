@@ -15,6 +15,7 @@
 //! nearest first (the frame is far to near: a painter's algorithm, no depth buffer).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use koke_geom::{Homography, OutputPhysical, Rect};
 
@@ -22,6 +23,7 @@ use crate::app::overview::declared::facts::{DrawPath, draw_path};
 use crate::app::overview::declared::mode::{ItemId, Source, View};
 use crate::app::overview::declared::scene::{Node, Tint};
 use crate::app::policy::bridge::{policy_window, window};
+use crate::elements::fold::Fold;
 use crate::fx::InPlace;
 use crate::wm::WindowId;
 use crate::wm::groups::GroupId;
@@ -80,13 +82,15 @@ pub(crate) enum Shows {
 }
 
 /// One node the output draws.
-#[derive(Copy, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Planned {
     pub(crate) key: NodeKey,
     pub(crate) path: DrawPath,
     pub(crate) shows: Shows,
     /// Its map onto the output.
     pub(crate) map: Homography<OutputPhysical, OutputPhysical>,
+    /// The bent face of the cube it is, in place of the map.
+    pub(crate) fold: Option<Rc<Fold>>,
     /// Its clip on the output.
     pub(crate) clip: Rect<f64, OutputPhysical>,
     /// `[b·a, b·a, b·a, a]`.
@@ -115,6 +119,7 @@ fn carried(carried: &Carried, source: Source) -> Option<Planned> {
         path,
         shows: Shows::Window(carried.window),
         map: carried.map,
+        fold: None,
         clip: carried.clip,
         tint: premultiplied(carried.tint),
         panels: false,
@@ -151,6 +156,7 @@ fn planned(node: &Node, source: Source) -> Option<Planned> {
         path,
         shows,
         map: node.map,
+        fold: node.fold.clone(),
         clip: node.clip,
         tint: premultiplied(node.tint),
         panels: node.panels,

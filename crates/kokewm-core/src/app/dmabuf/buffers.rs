@@ -516,7 +516,7 @@ impl DmabufBuffers {
 
     /// At `now`: forgets the dmabufs that are gone, counts the destroyed ones alive for
     /// [`DESTROYED_ALIVE_AFTER`] or longer, and each live one by its release state. Call
-    /// about every second.
+    /// about every second, and before a census whose split is to be of its moment.
     pub(crate) fn sweep(&mut self, now: MonoTime) {
         self.sweep_gone();
         for (d, entry) in &mut self.entries {

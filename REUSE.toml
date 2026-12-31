@@ -48,6 +48,15 @@ SPDX-License-Identifier = "GPL-3.0-or-later"
 path = "crates/koke-policy/src/wire/kokewm.policy.v1.rs"
 SPDX-License-Identifier = "GPL-3.0-or-later"
 
+# The ICC profiles of monitors that do not exist and the code values LittleCMS gives for them,
+# all written by crates/koke-correction/tests/profiles.py: no profile of a vendor is among them.
+[[annotations]]
+path = [
+  "crates/koke-correction/tests/profiles/*.icc",
+  "crates/koke-correction/tests/profiles/expected.txt",
+]
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
 # The policy author's side, MIT (ADR-001's 2026-12-10 addendum), with its copyright line, which
 # its files do not carry (but the 14 that users copy out: the shader ABI's GLSL heads, the
 # shader and UI samples, the skel's policy and Wobbly.cs). It licenses what cannot carry a tag:
@@ -130,6 +139,11 @@ SPDX-License-Identifier = "HPND-sell-variant"
 path = "docs/research/evidence/drm-lease/drm-lease-v1.xml"
 SPDX-FileCopyrightText = ["2018 NXP", "2019 Status Research & Development GmbH.", "2021 Xaver Hugl"]
 SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "docs/research/evidence/gamma-control/wlr-gamma-control-unstable-v1.xml"
+SPDX-FileCopyrightText = ["2015 Giulio camuffo", "2018 Simon Ser"]
+SPDX-License-Identifier = "HPND-sell-variant"
 
 # The same for the copies of wayland-protocols' color protocols the M5b tests read, and the
 # repository's COPYING beside them (docs/research/evidence/m5b-cm/README.md), each with the

@@ -204,7 +204,7 @@ impl State {
                     target: FocusTarget::Window(id),
                     surface,
                     origin,
-                }) = self.scene_hit(at)
+                }) = self.scene_hit(self.outputs.desk_at(at), at)
                 else {
                     return Err("outside application");
                 };

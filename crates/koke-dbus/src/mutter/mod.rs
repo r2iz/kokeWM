@@ -72,6 +72,12 @@ pub trait MutterBackend: Send + Sync {
     /// (`ServiceChannel.OpenWaylandServiceConnection`). Dropping the answer refuses it.
     fn open_service_connection(&self) -> Reply<OwnedFd>;
 
+    /// Lets a cast have a monitor made for it (`ScreenCast.Session.RecordVirtual`). Dropping
+    /// the answer refuses it, as a compositor that makes none does.
+    fn record_virtual(&self) -> Reply<()> {
+        Reply::channel().1
+    }
+
     /// Starts the screen cast `request` (`ScreenCast.Session.Start`): answered once its
     /// PipeWire node is there. Dropping the answer refuses it (the session closes).
     fn start_cast(&self, request: CastRequest) -> Reply<CastStarted>;
@@ -142,12 +148,18 @@ pub enum CastSource {
     Monitor {
         /// Its connector (`DP-2`), as `DisplayConfig` names it.
         connector: String,
+        /// [`Monitor::instance`] as it was recorded: another one on the connector when the
+        /// cast starts is not shown in its place.
+        instance: u64,
     },
     /// The window of this id (`RecordWindow`), as `Introspect.GetWindows` names it.
     Window {
         /// Its id.
         id: u64,
     },
+    /// A monitor made for the cast, which goes with it (`RecordVirtual`): of the size its
+    /// consumer takes.
+    Virtual,
 }
 
 /// How a cast shows the cursor (`cursor-mode`).
@@ -229,6 +241,9 @@ pub struct DisplayState {
 pub struct Monitor {
     /// Which monitor it is.
     pub id: MonitorId,
+    /// Its presence, never the same for two: one that went and came, or another one put on its
+    /// connector, has a new one. It is not told on the bus.
+    pub instance: u64,
     /// Its name for people.
     pub display_name: String,
     /// It is part of the machine (a laptop's panel).

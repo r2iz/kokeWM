@@ -17,6 +17,7 @@ use super::program::{
     Channel, ConfigTable, DeclaredEffect, FrameSymbol, Kind, LookChannel, Motion, Output, Source,
 };
 use super::start::StartContext;
+use crate::fx::EffectKind;
 use crate::fx::look::{ShaderLook, Squeeze, VisualState};
 
 /// Why a declared effect did not start.
@@ -67,6 +68,8 @@ pub(crate) struct Run {
     bounds: Rect<f64, GlobalLogical>,
     /// Where a squeeze goes.
     target: Rect<f64, GlobalLogical>,
+    /// Whether it took a squeeze over from what it interrupted.
+    goes_on_squeezed: bool,
     /// The trigger it started on, and its window's output then.
     kind: Kind,
     output: Rect<f64, GlobalLogical>,
@@ -81,12 +84,16 @@ pub(crate) struct Run {
 impl Run {
     /// Starts `effect` from `context` at `now`: the case of the atoms that hold, its start
     /// program once, and its driven values, each Carried from what `taken` gives for its
-    /// channel and precision (the transition it interrupts), else Fresh.
+    /// channel and precision (the transition it interrupts), else Fresh. `squeezed_into`: what
+    /// that transition is squeezing the window into, where a squeeze that is Carried goes on to:
+    /// its own target goes before it, but as the window closes, which is drawn on from where it
+    /// was.
     pub(crate) fn start(
         effect: Rc<DeclaredEffect>,
         context: &StartContext,
         config: &ConfigTable,
         taken: impl Fn(Channel, Precision) -> Option<Taken>,
+        squeezed_into: Option<Rect<f64, GlobalLogical>>,
         now: MonoTime,
         solver: &mut Solver,
     ) -> Result<Run, StartError> {
@@ -160,6 +167,11 @@ impl Run {
                 }
             })
             .collect();
+        let squeeze = (case.values.iter())
+            .find(|v| v.channel == Channel::Look(LookChannel::Squeeze))
+            .and_then(|v| taken(v.channel, v.precision))
+            .filter(|squeeze| squeeze.value != 0.0 || squeeze.velocity != 0.0);
+        let squeezed_into = squeezed_into.filter(|_| squeeze.is_some());
         let frame_config = case
             .frame_inputs
             .iter()
@@ -192,7 +204,12 @@ impl Run {
             rest: context.rest,
             old: context.old.unwrap_or(context.rest),
             bounds,
-            target: context.target(),
+            target: match context.kind {
+                Kind::Close => squeezed_into,
+                _ => squeezed_into.filter(|_| context.target_hint.is_none()),
+            }
+            .unwrap_or_else(|| context.target()),
+            goes_on_squeezed: squeezed_into.is_some(),
             kind: context.kind,
             output: context.output,
             showing: context.showing,
@@ -211,6 +228,34 @@ impl Run {
     /// Where a squeeze in it goes.
     pub(crate) fn target(&self) -> Rect<f64, GlobalLogical> {
         self.target
+    }
+
+    /// Whether it took a squeeze over from the transition it interrupted.
+    pub(crate) fn goes_on_squeezed(&self) -> bool {
+        self.goes_on_squeezed
+    }
+
+    /// Whether it gives where its window is drawn: the edges, a turn or a squeeze.
+    fn places(&self) -> bool {
+        self.effect.cases[self.case].outputs.iter().any(|output| {
+            use Output::*;
+            match output {
+                DrawnLeft | DrawnTop | DrawnRight | DrawnBottom | Rotation | Squeeze => true,
+                Alpha | Crossfade | ShaderParam => false,
+            }
+        })
+    }
+
+    /// Whether it leaves its window (a close's ghost) where it rests, faded or scaled about its
+    /// middle there and no more, as is told ahead: by what a policy's own effect declares. The
+    /// default package's declare every output (J-6170), and move it by a squeeze alone: one they
+    /// go on with, or squeezimize's own, which a ghost is not drawn in.
+    pub(crate) fn stays(&self) -> bool {
+        match self.effect.stands_for {
+            None => !self.places(),
+            Some(EffectKind::Squeezimize) if self.kind != Kind::Close => false,
+            Some(_) => !self.goes_on_squeezed,
+        }
     }
 
     /// The trigger it started on.

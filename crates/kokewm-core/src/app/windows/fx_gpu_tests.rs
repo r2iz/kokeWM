@@ -43,8 +43,8 @@ use crate::testkit::recording::{RecordingFramebuffer, RecordingRenderer};
 use crate::vk_smithay::frame_ops::{TextureFilters, replay};
 use crate::vk_smithay::renderer::snapshots::Snapshot;
 use crate::vk_smithay::testing;
-use crate::wm::WindowId;
 use crate::wm::ops::{WindowMode, WmOp};
+use crate::wm::{Desk, WindowId};
 
 /// The window: white, 64x48.
 const WINDOW: (i32, i32) = (64, 48);
@@ -379,7 +379,7 @@ fn a_ghost_whose_copy_was_dropped_ends_on_the_gpu() {
         let state = gpu.fixture().state_mut();
         let fx = state.fx_mut();
         fx.begin_frame(output, after(start, 30));
-        let ghosts = fx.ghosts(output, &area, after(start, 30));
+        let ghosts = fx.ghosts(output, Desk::Monitors, &area, after(start, 30), true);
         ghosts[0].image.snapshot.draw().expect("a copied snapshot")
     };
     gpu.fixture().state_mut().offscreen_dropped(&[draw]);

@@ -24,6 +24,7 @@ use super::Session;
 use crate::app::clock::MonotonicClock;
 use crate::app::control::{BackendControl as _, ControlError};
 use crate::app::ipc;
+use crate::config;
 use crate::input::InputEvent;
 use crate::output::configure::{
     ColorOverrides, ConfigureError, DesiredColor, DesiredOutputs, HeadId, Power,
@@ -52,6 +53,12 @@ impl Session {
             .get(id)
             .expect("the head's output");
         (entry.lit, entry.powered)
+    }
+
+    /// The heads go off after a second without input from now on, however long the start took.
+    fn times_out_after_a_second(&mut self) {
+        let config = config::parse("[power]\ndpms_timeout = 1\n").expect("valid");
+        self.app.runtime.state_mut().use_config(config);
     }
 
     /// Whether the journal since it was last taken has a draw or a commit.
@@ -366,15 +373,9 @@ fn a_head_is_not_powered_off_while_a_color_switch_holds_it() {
 #[test]
 fn the_dpms_timeout_powers_the_head_off_and_input_powers_it_on() {
     let _slot = GpuSlot::acquire();
-    let dir = tempfile::tempdir().expect("a configuration directory");
-    std::fs::write(
-        dir.path().join("config.toml"),
-        "[power]\ndpms_timeout = 1\n",
-    )
-    .expect("the configuration");
-    let dir_arg = dir.path().to_str().expect("a UTF-8 path").to_owned();
-    let mut s = Session::start(&["--config-dir", &dir_arg]);
+    let mut s = Session::start(&[]);
     s.first_frame();
+    s.times_out_after_a_second();
 
     s.until_app("the timeout turns the head off", |s| {
         s.journal.entries().contains(&TtyEntry::TurnOff)
@@ -395,21 +396,16 @@ fn the_dpms_timeout_powers_the_head_off_and_input_powers_it_on() {
 }
 
 /// J-4017 (a), CP-M6-3 G1-1: KMS refusing the power on of the input's wake leaves the head
-/// the input's to wake (held off for the idleness, not as if from outside): the next input
-/// asks it again and it comes on. A head asked off from outside stays off through input, and
-/// so does one whose explicit on KMS refused (J-3613 (a)), until it is asked on again.
+/// the input's to wake (held off for the idleness, not as if from outside): it is asked again a
+/// second later (ADR-049 decision 10), and the next input's then. So is one whose explicit on KMS
+/// refused, as no other head shows the desktop. A head asked off from outside stays off through
+/// input.
 #[test]
 fn a_wake_kms_refused_is_asked_again_by_the_next_input() {
     let _slot = GpuSlot::acquire();
-    let dir = tempfile::tempdir().expect("a configuration directory");
-    std::fs::write(
-        dir.path().join("config.toml"),
-        "[power]\ndpms_timeout = 1\n",
-    )
-    .expect("the configuration");
-    let dir_arg = dir.path().to_str().expect("a UTF-8 path").to_owned();
-    let mut s = Session::start(&["--config-dir", &dir_arg]);
+    let mut s = Session::start(&[]);
     s.first_frame();
+    s.times_out_after_a_second();
     let motion = |s: &mut Session| {
         s.app.on_input(InputEvent::PointerMotion {
             delta: Point::new(1.0, 0.0),
@@ -420,17 +416,21 @@ fn a_wake_kms_refused_is_asked_again_by_the_next_input() {
     s.until_app("the timeout turns the head off", |s| {
         s.journal.entries().contains(&TtyEntry::TurnOff)
     });
-    s.chain().fail_next_resume();
+    let tries = |s: &Session| {
+        let entries = s.journal.entries();
+        let resumes = entries.iter().filter(|e| **e == TtyEntry::ChainResume);
+        resumes.count()
+    };
+    s.chain().fail_next_resumes(1);
     s.journal.take();
 
     motion(&mut s);
-    s.until_app("the wake is tried", |s| {
-        s.journal.entries().contains(&TtyEntry::ChainResume)
-    });
+    s.until_app("the wake is tried", |s| tries(s) > 0);
     for _ in 0..5 {
         s.iterate(None);
     }
     assert!(!s.app.head_on(DP2), "KMS refused the power on");
+    assert_eq!(tries(&s), 1, "it is left alone for a second");
     assert_eq!(s.lit_and_powered(), (false, false));
     let queued = s.queued();
     motion(&mut s);
@@ -448,7 +448,8 @@ fn a_wake_kms_refused_is_asked_again_by_the_next_input() {
         s.iterate(None);
     }
     assert!(!s.app.head_on(DP2), "input leaves the outside's off");
-    s.chain().fail_next_resume();
+    s.chain().fail_next_resumes(1);
+    s.journal.take();
     let refused = ipc::answer(
         &mut s.app,
         Request::OutputPower {
@@ -457,20 +458,65 @@ fn a_wake_kms_refused_is_asked_again_by_the_next_input() {
         },
     );
     assert!(matches!(refused, Response::Error { .. }), "{refused:?}");
-    motion(&mut s);
     for _ in 0..20 {
         s.iterate(None);
     }
-    assert!(
-        !s.app.head_on(DP2),
-        "input leaves a refused explicit on to the explicit on"
-    );
-    s.power_all(true);
-    s.until_app("the explicit on turns it on", |s| s.app.head_on(DP2));
+    assert!(!s.app.head_on(DP2), "KMS refused the explicit on");
+    assert_eq!(tries(&s), 1, "it is not asked time and again");
+    s.until_app("it is on a second later", |s| s.app.head_on(DP2));
     assert_eq!(
         s.shown_and_wanted_power(),
         (Some(Power::On), Some(Power::On))
     );
+    s.end();
+}
+
+/// KMS refuses the explicit on, and more after it. A mouse that moves on has the head on, though it
+/// moves again before a second passed.
+#[test]
+fn a_mouse_that_moves_on_wakes_a_head_kms_refused() {
+    let _slot = GpuSlot::acquire();
+    let mut s = Session::start(&[]);
+    s.first_frame();
+    s.power_all(false);
+    s.until_app("kokectl turns the head off", |s| {
+        s.lit_and_powered() == (false, false)
+    });
+    s.chain().fail_next_resumes(3);
+    let on = Request::OutputPower {
+        output: OutputSelector::All,
+        on: true,
+    };
+    let refused = ipc::answer(&mut s.app, on);
+    assert!(matches!(refused, Response::Error { .. }), "{refused:?}");
+    s.iterate(None);
+    s.until_app("the head is on", |s| {
+        s.app.runtime.state_mut().user_activity();
+        s.app.head_on(DP2)
+    });
+    s.end();
+}
+
+/// One movement of the mouse just after KMS refused the wake is enough: nobody has to move it again
+/// once KMS may be asked. It is asked once then.
+#[test]
+fn an_input_just_after_a_refusal_counts_a_second_later() {
+    let _slot = GpuSlot::acquire();
+    let mut s = Session::start(&[]);
+    s.first_frame();
+    s.app.runtime.state_mut().dpms_idle();
+    s.until_app("the head is off", |s| s.lit_and_powered() == (false, false));
+    s.chain().fail_next_resumes(2);
+    s.journal.take();
+    s.app.runtime.state_mut().user_activity();
+    s.run_for(Duration::from_millis(100));
+    s.app.runtime.state_mut().user_activity();
+    s.run_for(Duration::from_millis(100));
+    assert!(!s.app.head_on(DP2));
+    s.until_app("the head is on", |s| s.app.head_on(DP2));
+    let entries = s.journal.take();
+    let resumes = entries.iter().filter(|e| **e == TtyEntry::ChainResume);
+    assert_eq!(resumes.count(), 2, "{entries:?}");
     s.end();
 }
 
@@ -480,15 +526,9 @@ fn a_wake_kms_refused_is_asked_again_by_the_next_input() {
 #[test]
 fn the_dpms_timeout_does_not_count_while_the_session_is_paused() {
     let _slot = GpuSlot::acquire();
-    let dir = tempfile::tempdir().expect("a configuration directory");
-    std::fs::write(
-        dir.path().join("config.toml"),
-        "[power]\ndpms_timeout = 1\n",
-    )
-    .expect("the configuration");
-    let dir_arg = dir.path().to_str().expect("a UTF-8 path").to_owned();
-    let mut s = Session::start(&["--config-dir", &dir_arg]);
+    let mut s = Session::start(&[]);
     s.first_frame();
+    s.times_out_after_a_second();
 
     s.pause();
     s.run_for(Duration::from_millis(1500));
@@ -608,7 +648,7 @@ fn a_head_that_loses_master_while_turning_off_stays_off() {
 fn kokectl_powers_the_heads_off_and_on() {
     let _slot = GpuSlot::acquire();
     let mut s = Session::start(&[]);
-    s.first_frame();
+    s.first_frame_alone();
     s.power_all(false);
     assert!(s.journal.take().contains(&TtyEntry::TurnOff));
     assert_eq!(s.lit_and_powered(), (false, false));
@@ -759,14 +799,7 @@ fn output_power_kms_refusing_the_off_tells_on() {
 #[test]
 fn output_power_external_off_is_not_woken_by_input_but_the_idle_off_is() {
     let _slot = GpuSlot::acquire();
-    let dir = tempfile::tempdir().expect("a configuration directory");
-    std::fs::write(
-        dir.path().join("config.toml"),
-        "[power]\ndpms_timeout = 1\n",
-    )
-    .expect("the configuration");
-    let dir_arg = dir.path().to_str().expect("a UTF-8 path").to_owned();
-    let mut s = Session::start(&["--config-dir", &dir_arg]);
+    let mut s = Session::start(&[]);
     s.first_frame();
     let mut client = s.connect();
     let control = s.power_control(&mut client);
@@ -792,6 +825,7 @@ fn output_power_external_off_is_not_woken_by_input_but_the_idle_off_is() {
     s.until(&mut client, "the client's on", |s, c| {
         s.app.head_on(DP2) && c.output_power_events(control).len() == 3
     });
+    s.times_out_after_a_second();
     s.until(&mut client, "the timeout turns the head off", |_, c| {
         c.output_power_events(control).len() == 4
     });

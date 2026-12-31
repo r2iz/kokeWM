@@ -275,7 +275,10 @@ fn jobs_for_a_frame(
         .fixture
         .settle(&mut [client, lister])
         .expect("settled");
-    let jobs = hosted.fixture.state_mut().offscreen_captures();
+    let jobs = hosted
+        .fixture
+        .state_mut()
+        .offscreen_captures(&mut |_, _, _| false);
     let made = jobs.len();
     for job in jobs {
         drawer.frame(EncodeDamage::Full);
@@ -432,7 +435,10 @@ fn a_moving_decoration_redraws_only_its_own_windows_shares() {
             .fixture
             .settle(&mut [client, lister])
             .expect("settled");
-        let jobs = hosted.fixture.state_mut().offscreen_captures();
+        let jobs = hosted
+            .fixture
+            .state_mut()
+            .offscreen_captures(&mut |_, _, _| false);
         let framed: Vec<bool> = jobs.iter().map(|job| job.frame.is_some()).collect();
         for job in jobs {
             drawer.frame(EncodeDamage::Full);

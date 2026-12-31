@@ -61,6 +61,7 @@ pub(crate) mod open;
 pub(crate) mod parity;
 #[cfg(all(test, feature = "testkit"))]
 pub(crate) mod product_tests;
+pub(crate) mod sky;
 mod switcher;
 #[cfg(all(test, feature = "testkit"))]
 mod switcher_tests;
@@ -86,6 +87,7 @@ use crate::elements::scene::{SceneCover, SceneMiniature, SceneOverview};
 use crate::input::binding::{BindingSpec, Mods};
 use crate::input::table::matches;
 use crate::input::{KeyInput, OutputId};
+use crate::vk_smithay::texture::VkTexture;
 use crate::wm::WindowId;
 use crate::wm::groups::GroupId;
 
@@ -136,6 +138,8 @@ pub(super) struct Overview {
     cube: Option<cube::Cube>,
     /// The gesture that owns this cube, through the end of its snap.
     pad_cube: Option<cube::PadCube>,
+    /// The sky behind the cube, the built-in one or a declared mode's.
+    sky: sky::Sky<VkTexture>,
     /// The choice asked of the policy, until it answers or the mode is inactive.
     asked: Option<Choice>,
     /// The ids of the windows' thumbnails' elements while a mode shows them.
@@ -174,6 +178,7 @@ impl Default for Overview {
             switcher: None,
             cube: None,
             pad_cube: None,
+            sky: sky::Sky::default(),
             asked: None,
             ids: HashMap::new(),
             backdrop: Id::new(),

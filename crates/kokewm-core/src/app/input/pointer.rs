@@ -14,9 +14,10 @@
 //! window under the pointer after a motion goes to the policy's hover notices
 //! (`app::input::hover`).
 
-use koke_geom::{GlobalLogical, OutputLogical, Point, Rect};
+use koke_geom::{GlobalLogical, OutputLogical, Point, Rect, Size};
 use koke_time::Clock;
 use smithay::backend::input::{Axis, AxisSource as SmithayAxisSource, ButtonState, InputTime};
+use smithay::desktop::PopupPointerGrab;
 use smithay::input::pointer::{
     AxisFrame as SmithayAxisFrame, ButtonEvent, ClickGrab, CursorIcon, GestureHoldBeginEvent,
     GestureHoldEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
@@ -27,7 +28,8 @@ use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::SERIAL_COUNTER;
 
-use super::{Origin, State, micros, tablet};
+use super::{Origin, Pressed, State, micros, tablet, touch, users_own};
+use crate::app::activation::PressKind;
 use crate::app::client::{self, UserAction};
 use crate::app::decoration::part_cursor;
 use crate::app::focus::{FocusTarget, Hit};
@@ -39,8 +41,8 @@ use crate::elements::scene::SceneLayer;
 use crate::geom_bridge::global_point_f64_to_smithay;
 use crate::input::constraint::{ConstraintGate, Gated, Motion, RelativeMotion, onto_desktop};
 use crate::input::{AxisFrame, AxisSource, GestureEvent, OutputId};
-use crate::wm::WindowId;
 use crate::wm::ops::WmOp;
+use crate::wm::{Desk, WindowId};
 
 mod warp;
 #[cfg(all(test, feature = "testkit"))]
@@ -60,20 +62,43 @@ pub(super) fn motion_absolute(
     };
     let origin = frame.origin().to_f64();
     let to = Point::new(origin.x() + at.x(), origin.y() + at.y());
-    motion(source, state, Motion::To(to), time_us);
+    let desk = state.outputs.desk_of(output);
+    moved(source, state, (Motion::To(to), desk), time_us);
 }
 
 /// The pointer moved (see the module documentation).
 pub(super) fn motion(source: Origin, state: &mut State, motion: Motion, time_us: u64) {
+    let desk = state.desk_for((state.pointer_location(), state.pointer_desk()), motion);
+    moved(source, state, (motion, desk), time_us);
+}
+
+/// The pointer moved on `desk`, or onto it.
+pub(super) fn moved(
+    source: Origin,
+    state: &mut State,
+    (motion, desk): (Motion, Desk),
+    time_us: u64,
+) {
     let at = state.pointer_location();
+    let on = state.pointer_desk();
     let held = state.settle_constraint(at);
-    let desktop = state.desktop();
+    let (motion, desk) = match motion {
+        Motion::To(to) if source == Origin::VirtualPointer && state.pointer_may_hold_a_window() => {
+            let to = onto_desktop(to, &state.motion_areas(on)).unwrap_or(at);
+            (Motion::To(to), on)
+        }
+        _ => (motion, desk),
+    };
+    let desktop = state.motion_areas(desk);
     let gate = ConstraintGate {
         constraint: held.as_ref().map(|held| &held.constraint),
         desktop: &desktop,
     };
     let mut gated = gate.pass(at, motion);
-    track_motion(state, source, at, motion, &desktop, &mut gated);
+    // One that is confined stays where it was.
+    let there = |to| motion == Motion::To(to) || onto_desktop(to, &desktop) == Some(to);
+    let desk = if gated.to.is_none_or(there) { desk } else { on };
+    let desk = track_motion(state, source, at, (motion, desk), &mut gated);
     if gated.activate
         && let Some(held) = &held
     {
@@ -87,7 +112,7 @@ pub(super) fn motion(source: Origin, state: &mut State, motion: Motion, time_us:
     match gated.to {
         Some(to) => {
             state.input.pointer_inside = true;
-            let under = move_to(state, to, time_us);
+            let under = move_to(state, (to, desk), time_us);
             state.hover_moved(under);
         }
         None if gated.relative.is_some() => {
@@ -98,41 +123,58 @@ pub(super) fn motion(source: Origin, state: &mut State, motion: Motion, time_us:
     }
 }
 
+/// Keeps where the user's own hand has the pointer, as `motion` takes it on `desk`, and has it go
+/// there while an agent's is elsewhere. Returns the desk it goes on.
 pub(super) fn track_motion(
     state: &mut State,
     source: Origin,
     at: Point<f64, GlobalLogical>,
-    motion: Motion,
-    desktop: &[Rect<f64, GlobalLogical>],
+    (motion, desk): (Motion, Desk),
     gated: &mut Gated,
-) {
+) -> Desk {
     #[cfg(test)]
     if state.input.control.bypass_motion_hooks {
-        return;
+        return desk;
     }
     if source == Origin::VirtualPointer {
         state.input.control.synthetic_motion();
     } else if let Some(to) = gated.to {
         let control = &state.input.control;
+        let hand = (state.outputs).still(control.physical_desk.unwrap_or(Desk::Monitors));
         // A physical delta resumes at the physical cursor, never at a remote warp.
-        let physical = match motion {
-            Motion::By(relative)
-                if control.synthetic || control.physical.is_some_and(|p| p != at) =>
-            {
+        let resumes = matches!(motion, Motion::By(_))
+            && (control.synthetic || control.physical.is_some_and(|p| p != at));
+        // What the pointer may have hold of goes to no other desk with that: it was taken hold
+        // of on this one.
+        let crosses = resumes && hand != state.pointer_desk() && state.pointer_may_hold_a_window();
+        let mut sources = state.input.button_sources.iter();
+        let own = sources.len() == 0 || sources.any(|&(source, _)| users_own(source));
+        if crosses && !own && hand != Desk::Monitors {
+            // Where a program has it pressed is not where the user has the hand.
+            return desk;
+        }
+        let (physical, on) = match motion {
+            // A program's hold does not keep the user off the monitors.
+            Motion::By(relative) if resumes && !(crosses && own) => {
                 let base = control.physical.unwrap_or(Point::new(0., 0.));
-                onto_desktop(
+                let on = state.desk_for((base, hand), motion);
+                let to = onto_desktop(
                     Point::new(base.x() + relative.delta.x(), base.y() + relative.delta.y()),
-                    desktop,
-                )
+                    &state.motion_areas(on),
+                );
+                (to, on)
             }
-            _ => Some(to),
+            _ => (Some(to), desk),
         };
+        let control = &mut state.input.control;
+        (control.physical, control.physical_desk) = (physical, Some(on));
+        control.synthetic = false;
         if state.agent_controls() && !state.session_locked() {
             gated.to = physical;
+            return on;
         }
-        state.input.control.physical = physical;
-        state.input.control.synthetic = false;
     }
+    desk
 }
 
 /// Tells the surface the pointer is on at `at` how the device moved.
@@ -145,6 +187,7 @@ fn relative_motion(
     let focus = if state.can_cache_motion_focus()
         && let Some(cached) = &state.input.cached_motion_focus
         && cached.at == at
+        && cached.desk == state.pointer_desk()
         && cached.windows_gen == state.windows.generation()
         && cached.outputs_gen == state.outputs.generation()
         && cached.locked == state.session_locked()
@@ -245,18 +288,23 @@ pub(super) fn gesture(state: &mut State, event: GestureEvent) {
     }
 }
 
-/// Moves the pointer to `at` on the desktop: the surface there gets its events. Returns the
+/// Moves the pointer to `at`, on the desk there: the surface there gets its events. Returns the
 /// window under the pointer, from the hit at the top. The calls after the motion (the end of
 /// a move or resize, of an effect's drag, the overview's and the screenshot's) change what is
 /// under the pointer only at a release or while a mode owns the pointer, so no look within
 /// them changes the window under an unheld motion; a change there must look again.
-fn move_to(state: &mut State, at: Point<f64, GlobalLogical>, time_us: u64) -> Option<WindowId> {
-    let hit = state.hit(at);
+fn move_to(
+    state: &mut State,
+    to: (Point<f64, GlobalLogical>, Desk),
+    time_us: u64,
+) -> Option<WindowId> {
+    let hit = state.hit_on(to.1, to.0);
     state.input.cached_motion_focus =
         state
             .can_cache_motion_focus()
             .then(|| super::CachedMotionFocus {
-                at,
+                desk: to.1,
+                at: to.0,
                 windows_gen: state.windows.generation(),
                 outputs_gen: state.outputs.generation(),
                 locked: state.session_locked(),
@@ -268,18 +316,19 @@ fn move_to(state: &mut State, at: Point<f64, GlobalLogical>, time_us: u64) -> Op
                     })
                 }),
             });
-    dispatch_motion(state, at, time_us, hit)
+    dispatch_motion(state, to, time_us, hit)
 }
 
 fn dispatch_motion(
     state: &mut State,
-    at: Point<f64, GlobalLogical>,
+    (at, desk): (Point<f64, GlobalLogical>, Desk),
     time_us: u64,
     hit: Option<Hit<WlSurface>>,
 ) -> Option<WindowId> {
+    state.input.pointer_desk = desk;
     // A window crossing a sibling must not displace that client's agent seat; what a tool's
-    // stroke crosses is the stroke's client's still.
-    let stroke = state.input.tablets.held_by_client();
+    // stroke crosses is the stroke's client's still, and so is what a finger does.
+    let stroke = state.input.tablets.held_by_client() || state.input.touches.keep_pointer_off();
     let hit = hit.filter(|_| state.input.control.moving.is_none() && !stroke);
     let under = hit.clone().and_then(window_of);
     let held = state.turned_click_target(hit.as_ref());
@@ -387,8 +436,16 @@ pub(super) fn button(
     let mut mode_press = false;
     if pressed {
         let first = !moving && state.input.buttons.is_empty();
+        if state.input.buttons.is_empty() {
+            state.input.first_press = Some((source, button));
+        }
         state.input.buttons.push(button);
         if first {
+            let mapped = |&(id, _): &(WindowId, _)| state.windows.is_mapped(id);
+            state.input.pressed = Pressed {
+                on: hit.clone().and_then(window_of),
+                among: (state.windows.iter().filter(mapped).map(|(id, _)| id)).collect(),
+            };
             state.layers_pressed(hit.as_ref());
         }
         if matches!(hit, Some(Hit::Cover)) {
@@ -414,6 +471,7 @@ pub(super) fn button(
     } else {
         state.input.buttons.retain(|&b| b != button);
         if state.input.buttons.is_empty() {
+            state.input.first_press = None;
             state.overview_released();
             state.drag_released();
             pick_release = true;
@@ -449,7 +507,8 @@ pub(super) fn button(
         if let Some(focus) = &focus {
             client::note_user_action(focus, UserAction::ButtonPress, event.serial);
         }
-        state.activation_pressed(focus.as_ref(), event.serial);
+        let at = state.pointer_location();
+        state.activation_pressed(focus.as_ref(), event.serial, PressKind::Pointer, at);
     }
     if state.take_drop()
         && let Some(window) = hit.clone().and_then(window_of)
@@ -552,6 +611,71 @@ pub(super) fn reset(state: &mut State) {
     state.hover_settle();
 }
 
+/// Takes the press of `button` by `source` back: the pointer goes off what it is on, and the
+/// button up on nothing, so that nobody has a click or a drop of it. What the press began of a
+/// mode or a pick ends with it, whatever else is still down. A client's own popups' grab stays.
+/// Where another source has the same button down, what the press does is that source's; if
+/// `source` pressed first, all it does is its own, and the other's press ends with it.
+pub(super) fn take_back(state: &mut State, source: Option<u64>, button: u32, time_us: u64) {
+    if !state.input.button_sources.remove(&(source, button)) {
+        return;
+    }
+    let first = state.input.first_press == Some((source, button));
+    if first {
+        state.input.first_press = None;
+    }
+    let mut sources = state.input.button_sources.iter();
+    if !first && sources.any(|&(_, held)| held == button) {
+        return;
+    }
+    (state.input.button_sources).retain(|&(_, held)| held != button);
+    state.cancel_toplevel_drag();
+    state.input.control.moving = None;
+    state.input.pointer_given = None;
+    state.input.turned_origin = None;
+    let pointer = state.seat.pointer.clone();
+    let time = InputTime::from_micros(time_us);
+    let nowhere = MotionEvent {
+        location: pointer.current_location(),
+        serial: SERIAL_COUNTER.next_serial(),
+        time,
+    };
+    pointer.motion(state, None, &nowhere);
+    let menus = pointer.with_grab(|_, grab| grab.is::<PopupPointerGrab<State>>());
+    if menus == Some(false) {
+        // The focus goes to what the motion before said: none.
+        pointer.unset_grab(state, SERIAL_COUNTER.next_serial(), time);
+    }
+    state.input.buttons.retain(|&b| b != button);
+    let release = ButtonEvent {
+        serial: SERIAL_COUNTER.next_serial(),
+        time,
+        button,
+        state: ButtonState::Released,
+    };
+    pointer.button(state, &release);
+    pointer.frame(state);
+    state.take_drop();
+    state.decoration_button(None, button, false);
+    state.decorations_cancelled();
+    state.live_cursors_cancelled();
+    if state.input.buttons.is_empty() {
+        state.input.first_press = None;
+    }
+    if first || state.input.buttons.is_empty() {
+        forget_first_press(state);
+    }
+    state.interactive.forget_snap();
+    state.finish_interactive();
+    state.finish_effect_drag();
+}
+
+/// The press that began something of a mode or a pick is taken back.
+fn forget_first_press(state: &mut State) {
+    state.overview_press_forgotten();
+    state.screenshot_press_forgotten();
+}
+
 /// The pointer left every output: the buttons down go up, then it leaves its surface.
 pub(super) fn left(state: &mut State) {
     state.input.pointer_inside = false;
@@ -578,12 +702,15 @@ pub(super) fn left(state: &mut State) {
 }
 
 /// Lets the buttons down go up, in the order they went down, without their own releases:
-/// the surface that has the pointer sees them go up, and a decoration's button they pressed
-/// does nothing (as when it is released off the button), nor does a move's snap.
+/// the surface that has the pointer sees them go up, a drag is cancelled, not dropped, and a
+/// decoration's button they pressed does nothing (as when it is released off the button), nor
+/// does a move's snap, the area of a pick or what turned a mode.
 fn release_buttons(state: &mut State) {
-    state.cancel_toplevel_drag();
+    state.cancel_drag();
+    forget_first_press(state);
     state.input.control.moving = None;
     state.input.button_sources.clear();
+    state.input.first_press = None;
     let pointer = state.seat.pointer.clone();
     let time = InputTime::from_micros(micros(state.clock.now()));
     for button in std::mem::take(&mut state.input.buttons) {
@@ -596,8 +723,6 @@ fn release_buttons(state: &mut State) {
         pointer.button(state, &event);
         state.decoration_button(None, button, false);
     }
-    // A drop these releases make is not the user's: no focus follows it.
-    state.take_drop();
     state.interactive.forget_snap();
 }
 
@@ -718,20 +843,40 @@ impl State {
         })
     }
 
+    /// The user takes the pointer to `target` by their own key, from where a finger left it too:
+    /// it is shown there, and their mouse goes on from there. One that cannot go is shown where it
+    /// is, over what is there.
+    pub(in crate::app) fn take_cursor(&mut self, target: (Point<f64, GlobalLogical>, Desk)) {
+        let rested = touch::gives_lead(self);
+        let from = self.pointer_location();
+        self.warp_onto(target);
+        let at = self.pointer_location();
+        if at != from {
+            self.input.control.taken_to((at, self.pointer_desk()));
+        } else if rested {
+            self.refresh_pointer();
+        }
+    }
+
     /// Warp the seat without device activity or relative motion. The batch's final
     /// refresh reports a scene change, so focus-follows-mouse can wait for real motion.
     pub(in crate::app) fn warp_cursor(&mut self, target: Point<f64, GlobalLogical>) {
+        self.warp_onto((target, self.outputs.desk_at(target)));
+    }
+
+    fn warp_onto(&mut self, (target, desk): (Point<f64, GlobalLogical>, Desk)) {
         if !self.input.pointer_inside
             || self.session_locked()
             || self.mode_owns_pointer()
             || self.hover_held()
+            || self.input.touches.pointer_rests()
             || self.drag.is_some()
             || self.seat.pointer.is_grabbed()
         {
             return;
         }
         let from = self.pointer_location();
-        let Some(at) = onto_desktop(target, &self.desktop()) else {
+        let Some(at) = onto_desktop(target, &self.areas_of(desk)) else {
             return;
         };
         if at == from {
@@ -743,26 +888,59 @@ impl State {
             return;
         }
         if self.agent_desktop()
-            || (self.agent_controls() && matches!(self.hit(at), Some(Hit::Cover)))
+            || (self.agent_controls() && matches!(self.hit_on(desk, at), Some(Hit::Cover)))
         {
             return;
         }
         tablet::gives_lead(self);
         self.input.control.synthetic_motion();
-        let under = move_to(self, at, micros(self.clock.now()));
+        let under = move_to(self, (at, desk), micros(self.clock.now()));
         self.hover_looked(under);
     }
 
-    /// What `at` on the desktop is on: the first layer of the scene's order with something
-    /// there.
+    /// The output of `desk` went or moved, and what was on it is where `goes` says, on `now`: so
+    /// is the pointer if it was there, and a move or resize goes on from there.
+    pub(in crate::app) fn pointer_goes_along(
+        &mut self,
+        (desk, now): (Desk, Desk),
+        goes: impl FnOnce(Rect<f64, GlobalLogical>) -> Point<f64, GlobalLogical>,
+    ) {
+        let from = self.pointer_location();
+        let pixel = Size::new(1.0, 1.0).and_then(|size| Rect::new(from, size));
+        let there = self.input.pointer_inside && self.input.pointer_desk == desk;
+        let Some(to) = pixel.ok().filter(|_| there).map(goes) else {
+            return;
+        };
+        if to == from {
+            return;
+        }
+        let control = &mut self.input.control;
+        if control.physical == Some(from) {
+            (control.physical, control.physical_desk) = (Some(to), Some(now));
+        }
+        self.interactive.shift(from, to);
+        let under = move_to(self, (to, now), micros(self.clock.now()));
+        self.hover_looked(under);
+    }
+
+    /// What `at` is on for the pointer, which is on [its desk](Self::pointer_desk).
     pub(crate) fn hit(&self, at: Point<f64, GlobalLogical>) -> Option<Hit<WlSurface>> {
+        self.hit_on(self.pointer_desk(), at)
+    }
+
+    /// What `at` on `desk` is on: the first layer of the scene's order with something there.
+    pub(crate) fn hit_on(
+        &self,
+        desk: Desk,
+        at: Point<f64, GlobalLogical>,
+    ) -> Option<Hit<WlSurface>> {
         if !self.agent_pointer_checks() {
-            return self.scene_hit(at);
+            return self.scene_hit(desk, at);
         }
         if !self.session_locked() && (self.agent_desktop() || self.pointer_over_panel(at)) {
             return Some(Hit::Cover);
         }
-        let hit = self.scene_hit(at)?;
+        let hit = self.scene_hit(desk, at)?;
         if matches!(&hit, Hit::Decoration(id, _) | Hit::Surface{target:FocusTarget::Window(id),..} if self.agent_blocked(*id))
         {
             return Some(Hit::Cover);
@@ -772,6 +950,7 @@ impl State {
 
     pub(in crate::app) fn scene_hit(
         &self,
+        desk: Desk,
         at: Point<f64, GlobalLogical>,
     ) -> Option<Hit<WlSurface>> {
         // An overview mode or a pick owns the pointer (`app::overview`, `app::screenshot`);
@@ -788,20 +967,20 @@ impl State {
                 // behind.
                 SceneLayer::Lock => self.lock_hit(at),
                 // The fullscreen windows in front of the others on their output.
-                SceneLayer::Fullscreen => self.fullscreen_hit(at),
+                SceneLayer::Fullscreen => self.fullscreen_hit(desk, at),
                 // The layer surfaces, each with its popups in front of it.
                 SceneLayer::Overlay
                 | SceneLayer::Top
                 | SceneLayer::Bottom
-                | SceneLayer::Background => self.layer_hit(layer, at),
+                | SceneLayer::Background => self.layer_hit(layer, desk, at),
                 // The input method's candidate popups: the pointer goes to its client.
-                SceneLayer::ImePopup => self.input_popup_hit(at),
+                SceneLayer::ImePopup => self.input_popup_hit(desk, at),
                 // Each window with its popups, in front of it; not the one a drag takes along,
                 // whose target is what is behind.
                 SceneLayer::Windows => {
                     let has_popups = self.has_popups();
                     self.windows.shown().find_map(|(id, record, frame)| {
-                        if Some(id) == dragged {
+                        if self.windows.desk(id) != desk || Some(id) == dragged {
                             return None;
                         }
                         self.window_hit(id, record, frame, at, has_popups)
@@ -923,11 +1102,11 @@ impl State {
             if let Some(pressed) = self.turned_click_target(None)
                 && self.turned_motion_origin(Some(&pressed), at) != self.input.turned_origin
             {
-                move_to(self, at, micros(self.clock.now()));
+                move_to(self, (at, self.pointer_desk()), micros(self.clock.now()));
             }
             return;
         }
-        if tablet::refresh(self) {
+        if tablet::refresh(self) || touch::refresh(self) {
             return;
         }
         let hit = self.hit(at);
@@ -943,7 +1122,7 @@ impl State {
             self.seat.pointer.current_focus()
         };
         if on != under || self.input.turned_origin != self.turned_motion_origin(hit.as_ref(), at) {
-            let window = move_to(self, at, micros(self.clock.now()));
+            let window = move_to(self, (at, self.pointer_desk()), micros(self.clock.now()));
             self.hover_looked(window);
             return;
         }
@@ -994,10 +1173,12 @@ impl State {
     /// Takes the pointer's grab away (a click, a move or resize, a popup's, a drag): the
     /// screen locked or an overview mode opened, which own the pointer from then on. A move
     /// or resize this ends is no drop (a move's snap does nothing), a drag is cancelled, and
-    /// the buttons still down go up for no client. [`Self::repoint`] then gives the pointer
+    /// the buttons still down go up for no client; the tools and the fingers go from their
+    /// clients. [`Self::repoint`] then gives the pointer
     /// to what is under it.
     pub(crate) fn end_pointer_grab(&mut self) {
         tablet::leave_clients(self);
+        touch::leave_clients(self);
         if self.input.control.moving.is_some() {
             // Clear the press through its own grab before a lock or pick takes focus.
             reset(self);
@@ -1019,7 +1200,8 @@ impl State {
     /// stays out.
     pub(crate) fn repoint(&mut self) {
         if self.input.pointer_inside && !self.interactive.grabs_pointer() {
-            let window = move_to(self, self.pointer_location(), micros(self.clock.now()));
+            let here = (self.pointer_location(), self.pointer_desk());
+            let window = move_to(self, here, micros(self.clock.now()));
             self.hover_looked(window);
         }
     }

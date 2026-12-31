@@ -8,6 +8,7 @@ mod agent_delivery;
 mod agent_observe;
 mod agent_transport;
 mod agent_ui;
+mod always_lit;
 mod arrange;
 mod background_effect;
 mod bell;
@@ -25,6 +26,7 @@ mod compositor;
 mod config;
 mod content_rate;
 mod control;
+mod corrections;
 mod cursor;
 mod damage_route;
 mod deadline;
@@ -55,11 +57,13 @@ mod fd_limit;
 mod fd_loss_tests;
 pub(crate) mod fd_pressure;
 mod focus;
+mod fontconfig;
 mod frame_callbacks;
 mod frame_counts;
 #[cfg(all(test, feature = "testkit"))]
 mod frame_loop;
 mod frame_times;
+mod gamma_control;
 mod global_shortcuts;
 mod globals;
 pub(crate) mod headless;
@@ -78,13 +82,14 @@ mod lock;
 mod locker;
 mod mirroring;
 pub(crate) mod nested;
+mod osd;
 mod output;
 mod output_bindings;
 mod output_change;
 mod output_config;
 mod output_planes;
 mod outputs;
-mod overview;
+pub(crate) mod overview;
 mod overview_draw;
 mod pointer_surfaces;
 mod policy;
@@ -140,6 +145,7 @@ mod transitions;
 mod trial;
 pub(crate) mod tty;
 pub(crate) mod ui;
+pub(crate) mod virtual_outputs;
 mod vrr;
 mod vulkan_driver;
 pub(crate) mod wake;
@@ -223,6 +229,8 @@ pub struct State {
     agent_observe: agent_observe::Observations,
     agent_ui: agent_ui::AgentUi,
     bell: bell::Bell,
+    /// The overlays the policy shows for a time.
+    osd: osd::Osd,
     /// The pointer's cursor (`app::cursor`).
     cursor: cursor::PointerCursor,
     /// The drag between clients in progress (`app::dnd`).
@@ -327,6 +335,8 @@ pub struct State {
     /// What the outputs' power is to become, and the clients' power controls
     /// (`app::power`).
     power: power::PowerState,
+    /// The clients' controls of the outputs' gamma (`app::gamma_control`).
+    gamma: gamma_control::GammaState,
     /// The lease device's global and its clients' leases (`app::drm_lease`).
     drm_leases: crate::protocols::drm_lease::DrmLeases,
     /// The toplevel list other programs read (`app::toplevel_list`).
@@ -345,6 +355,7 @@ pub struct State {
     global_shortcuts: global_shortcuts::GlobalShortcuts,
     /// The screen casts over PipeWire (`app::screencast`).
     screencast: screencast::Screencast,
+    virtual_outputs: virtual_outputs::VirtualOutputs,
     /// The remote desktop sessions (`app::remote_desktop`).
     remote_desktops: remote_desktop::RemoteDesktops,
     /// The input capture sessions (`app::input_capture`).
@@ -423,6 +434,7 @@ impl State {
             agent_observe: agent_observe::Observations::default(),
             agent_ui: agent_ui::AgentUi::default(),
             bell: bell::Bell::default(),
+            osd: osd::Osd::default(),
             cursor,
             drag: None,
             drop_taken: false,
@@ -474,6 +486,7 @@ impl State {
             transitions: transitions::Transitions::default(),
             layers: layers::Layers::default(),
             power: power::PowerState::new(display),
+            gamma: gamma_control::GammaState::new(display),
             drm_leases: crate::protocols::drm_lease::DrmLeases::default(),
             toplevel_list,
             taskbars: shell::toplevels::taskbars::Taskbars::new(display),
@@ -483,6 +496,7 @@ impl State {
             portal: portal::PortalLink::default(),
             global_shortcuts: global_shortcuts::GlobalShortcuts::default(),
             screencast,
+            virtual_outputs: virtual_outputs::VirtualOutputs::new(),
             remote_desktops: remote_desktop::RemoteDesktops::default(),
             input_captures: input_capture::InputCaptures::default(),
             session_clipboard: session_clipboard::SessionClipboard::default(),

@@ -26,7 +26,8 @@ use koke_color::OutputColor;
 use koke_geom::{OutputFrame, Point, Scale120, Size, Transform};
 use koke_gpu::DrmNodeId;
 use koke_gpu::testing::GpuSlot;
-use koke_resource::census::Census;
+use koke_ipc::reply::Asks;
+use koke_resource::census::{Census, CensusKey};
 use koke_time::{Clock, MonoTime};
 use koke_timing::FlipLimits;
 use nix::sys::signal::raise;
@@ -50,6 +51,9 @@ use super::outputs::{Drive, HeadFacts, HeadKms as _, KnownMonitors};
 use super::{
     ChainBuilder, CheckParts, ReleasedOnDrop, TtyApp, TtyParts, check_scanout, open_renderer,
     refresh_interval,
+};
+use crate::app::census_keys::{
+    DMABUF_ATTACHED_UNRELEASED, DMABUF_BUFFERS, DMABUF_NEVER_ATTACHED, DMABUF_RELEASED_IDLE,
 };
 use crate::app::cli::{LaunchConfig, ValidationMode};
 use crate::app::clock::MonotonicClock;
@@ -92,7 +96,9 @@ mod brightness;
 mod capture_tone;
 mod changes;
 mod combinations;
+mod correction;
 mod counts;
+mod cursor_cost;
 mod device_lost;
 mod driven_after_rollback;
 mod frame_times;
@@ -103,11 +109,13 @@ mod hotplug;
 mod input;
 mod kms_order;
 mod leases;
+mod lid;
 mod logind_sleep;
 mod mirror;
 mod output_change;
 mod output_management;
 mod power;
+mod ramps;
 mod scanout;
 mod scene_replaced;
 mod seams;
@@ -115,6 +123,7 @@ mod split_cost;
 mod starts;
 mod state_tables;
 mod timing;
+mod virtual_monitors;
 mod vrr;
 mod vrr_pacing;
 mod wake;
@@ -810,10 +819,12 @@ impl Session {
         self.app.on_vblank(crtc, Some(meta));
     }
 
-    /// Iterates until no flip is pending and nothing is left to draw or answer.
+    /// Iterates until what `client` asked for is applied, no flip is pending and nothing is left
+    /// to draw or answer.
     fn settle(&mut self, client: &mut TestClient) {
-        self.until(client, "the output is idle", |s, _| {
-            !s.flip_pending() && !s.head().clock.has_work()
+        let asked = client.sync();
+        self.until(client, "the output is idle", |s, client| {
+            client.is_synced(asked) && !s.flip_pending() && !s.head().clock.has_work()
         });
     }
 
@@ -826,12 +837,22 @@ impl Session {
         self.journal.take();
     }
 
-    /// The first frame is flipped, and with it whatever was queued after it: the journal
-    /// begins with what comes next.
+    /// The first frame is flipped, and with it the one that follows it by design: the output
+    /// is published at the first frame, its windows and policy follow it only then, and the
+    /// scene is redrawn for them (`publish_output`). The journal begins with what comes next.
     fn first_frame_alone(&mut self) {
         self.first_frame();
         self.until_app("no flip is pending", |s| !s.flip_pending());
         self.journal.take();
+    }
+
+    /// The HDR schedule comes to its toggle at `toggle` now, however long the session has run:
+    /// its timer fires within a millisecond.
+    fn come_to_toggle(&mut self, toggle: Duration) {
+        let now = self.app.runtime.now();
+        let just_before = toggle - Duration::from_millis(1);
+        self.app.started = MonoTime::from_since_origin(now.since_origin() - just_before);
+        self.app.arm_hdr_toggle(now);
     }
 
     fn pause(&mut self) {
@@ -1278,12 +1299,13 @@ fn a_pause_stops_presenting_and_the_resume_redraws_in_full() {
 fn a_failed_activation_is_retried_then_ends_the_session() {
     let _slot = GpuSlot::acquire();
     let mut s = Session::start(&[]);
-    s.first_frame();
+    s.first_frame_alone();
+    let queued = s.queued();
 
     s.pause();
     s.app.kms.fail_next_activations(2);
     s.activate();
-    s.until_app("the resume's frame is queued", |s| s.queued() == 2);
+    s.until_app("the resume's frame is queued", |s| s.queued() > queued);
     assert_eq!(
         s.journal.take(),
         [
@@ -1332,14 +1354,15 @@ fn a_failed_activation_is_retried_then_ends_the_session() {
 fn an_activation_while_a_retry_is_due_resets_the_device() {
     let _slot = GpuSlot::acquire();
     let mut s = Session::start(&[]);
-    s.first_frame();
+    s.first_frame_alone();
+    let queued = s.queued();
 
     s.pause();
     s.app.kms.fail_next_activations(1);
     s.activate();
     assert!(s.app.session.deadline().is_some(), "a retry is due");
     s.activate();
-    s.until_app("the resume's frame is queued", |s| s.queued() == 2);
+    s.until_app("the resume's frame is queued", |s| s.queued() > queued);
     assert_eq!(
         s.journal.take(),
         [
@@ -1466,6 +1489,41 @@ fn a_window_closed_just_before_a_pause_is_no_change_after_the_resume() {
     assert_eq!(compared.field("changes"), Some("[]"));
 }
 
+/// The settled census splits the clients' dmabufs by where they stand when it is taken, not
+/// at the last idle maintenance (up to a second before): one shown since then counts as
+/// attached and unreleased, and the count of all is the same.
+#[test]
+fn the_settled_census_tells_a_dmabuf_shown_since_the_last_maintenance_as_attached() {
+    const SPLIT: [CensusKey; 4] = [
+        DMABUF_BUFFERS,
+        DMABUF_NEVER_ATTACHED,
+        DMABUF_ATTACHED_UNRELEASED,
+        DMABUF_RELEASED_IDLE,
+    ];
+    let _slot = GpuSlot::acquire();
+    let mut s = Session::start(&[]);
+    s.first_frame_alone();
+    let mut client = s.connect();
+    let toplevel = client.create_toplevel().expect("a toplevel");
+    s.until(&mut client, "the toplevel is configured", |_, c| {
+        c.is_configured(toplevel)
+    });
+    let buffer = s.fullscreen_dmabuf(&mut client);
+    let queued = s.queued();
+    client
+        .ack_configure_and_attach_buffer(toplevel, buffer)
+        .expect("the buffer commit");
+    s.until(&mut client, "the window's frame is queued", |s, _| {
+        s.queued() > queued
+    });
+    s.settle(&mut client);
+
+    let census = s.app.settled_census();
+
+    assert_eq!(SPLIT.map(|key| census.count(key)), [1, 0, 1, 0]);
+    s.end();
+}
+
 /// m2-plan 2.1 (3), O7: a hundred VT round trips with a client's window shown leave the
 /// census at its baseline (compared as after one); each activation is timed until the
 /// resume's frame is flipped.
@@ -1494,30 +1552,43 @@ fn a_hundred_vt_round_trips_leave_the_census_at_its_baseline() {
 
 /// `--tty-vt-roundtrip 2:200ms`: 200 ms into each active period (the start's and each
 /// return's) kokewm asks to switch to VT 2, three times; 200 ms after the third return it
-/// stops. A pause in that last active period puts the stop off to the next one.
+/// stops. A pause in that last active period puts the stop off to the next one. A period draws
+/// its own frames alone, before its switch or after, by how busy the GPU is: the start's two
+/// (`first_frame_alone`), a return's one.
 #[test]
 fn a_vt_round_trip_is_asked_after_the_delay_rearmed_on_resume_and_stops_after_the_third() {
     const AFTER: Duration = Duration::from_millis(200);
     let _slot = GpuSlot::acquire();
     let mut s = Session::start(&["--tty-vt-roundtrip", "2:200ms"]);
     let mut active_since = s.started;
-    s.first_frame();
+    let drawing = |entry: &TtyEntry| {
+        matches!(
+            entry,
+            TtyEntry::Draw { .. } | TtyEntry::Queue { .. } | TtyEntry::Flip
+        )
+    };
     for switch in 1..=3 {
+        // No iteration ran since the period began: it asked nothing yet.
+        let begun = s.journal.take();
+        assert!(!begun.contains(&TtyEntry::SwitchVt(2)), "switch {switch}");
         s.until_app("the switch", |s| {
             s.journal.entries().contains(&TtyEntry::SwitchVt(2))
         });
         assert!(since(active_since) >= AFTER, "switch {switch}");
-        assert_eq!(s.journal.take(), [TtyEntry::SwitchVt(2)], "switch {switch}");
+        let mut asked = s.journal.take();
+        let queued = begun
+            .iter()
+            .chain(&asked)
+            .filter(|entry| matches!(entry, TtyEntry::Queue { .. }))
+            .count();
+        let own = if switch == 1 { 2 } else { 1 };
+        assert!(queued <= own, "switch {switch}: {queued} frames, {own} due");
+        asked.retain(|entry| !drawing(entry));
+        assert_eq!(asked, [TtyEntry::SwitchVt(2)], "switch {switch}");
         // The fake seat does not switch: the test pauses and resumes as the seat would.
         s.pause();
         active_since = MonotonicClock.now();
         s.activate();
-        if switch < 3 {
-            s.until_app("the resume's frame is flipped", |s| {
-                s.journal.entries().contains(&TtyEntry::Flip)
-            });
-            s.journal.take();
-        }
     }
     assert!(!s.app.stop.is_stopping());
     // No iteration ran since the third return: this pause is in the last active period.
@@ -1989,7 +2060,7 @@ fn render_failures_through_the_composited_retries_end_the_session_at_the_ninth()
 fn a_failed_resume_ends_the_session_with_exit_code_1() {
     let _slot = GpuSlot::acquire();
     let mut s = Session::start(&[]);
-    s.first_frame();
+    s.first_frame_alone();
     s.pause();
     s.chain().fail_next_resume();
 
@@ -2034,7 +2105,7 @@ fn a_failed_resume_ends_the_session_with_exit_code_1() {
 fn a_second_activation_while_active_changes_nothing() {
     let _slot = GpuSlot::acquire();
     let mut s = Session::start(&[]);
-    s.first_frame();
+    s.first_frame_alone();
 
     s.activate();
     for _ in 0..10 {
@@ -2749,9 +2820,9 @@ fn a_start_whose_chain_fails_pauses_the_device() {
     assert!(!device.is_active(), "the device is left paused");
 }
 
-/// An HDR start that fails once the HDR state is written (KMS refuses the head's first
-/// frame, also with implicit modifiers) writes the SDR default back before it pauses the
-/// device.
+/// An HDR start that fails once the HDR state is written (KMS refuses every first frame, also
+/// with implicit modifiers, and those of the last head in SDR) leaves the SDR default written
+/// as it pauses the device.
 #[test]
 fn a_start_that_fails_after_writing_hdr_restores_the_sdr_default_before_the_pause() {
     let _slot = GpuSlot::acquire();
@@ -2781,10 +2852,12 @@ fn a_start_that_fails_after_writing_hdr_restores_the_sdr_default_before_the_paus
     let entries = journal.take();
     // After the start's TEST and its chain (m5a-plan X2).
     assert_eq!(entries[2], TtyEntry::ColorApply(hdr()), "{entries:?}");
-    assert_eq!(
-        entries[entries.len() - 2..],
-        [TtyEntry::ColorApply(SDR), TtyEntry::KmsPause]
-    );
+    let last = entries.iter().rev().find_map(|entry| match entry {
+        TtyEntry::ColorApply(color) => Some(color),
+        _ => None,
+    });
+    assert_eq!(last, Some(&SDR), "{entries:?}");
+    assert_eq!(entries.last(), Some(&TtyEntry::KmsPause), "{entries:?}");
     assert!(!device.is_active(), "the device is left paused");
     let color = color.borrow();
     assert_eq!(color.value(dp2::CONNECTOR, dp2::COLORSPACE), Some(0));
@@ -3074,17 +3147,29 @@ fn a_signal_during_the_tty_check_is_handled_by_its_exit() {
     );
 }
 
-/// M1b G3b, without `--debug-*` flags: an idle output draws nothing after its first frame,
-/// as in M1a.
+/// M1b G3b, without `--debug-*` flags: an idle output draws its first frame and the redraw
+/// its publishing asks for (`first_frame_alone`), and then nothing more: no frame is queued,
+/// drawn or asked for.
 #[test]
 fn without_debug_flags_an_idle_output_draws_nothing_more() {
     let _slot = GpuSlot::acquire();
     let mut s = Session::start(&[]);
-    s.first_frame();
+    s.first_frame_alone();
+    let (queued, counts) = (s.queued(), debug_frames_counts(&mut s));
+    let once = Asks {
+        damaged: 1,
+        scene: 1,
+        ..Asks::default()
+    };
+    assert_eq!(counts.asks, once, "the published output's redraw alone");
+    assert_eq!(queued, 2, "the first frame and that redraw");
 
     s.run_for(Duration::from_millis(150));
 
-    assert_eq!(s.queued(), 1, "only the first frame");
+    let now = debug_frames_counts(&mut s);
+    assert_eq!((now.asks, now.attempts), (counts.asks, counts.attempts));
+    assert_eq!(s.queued(), queued, "nothing more");
+    assert!(s.journal.take().is_empty());
     s.end();
 }
 
@@ -3305,17 +3390,29 @@ fn toggles_switch_the_color_and_a_refused_first_frame_rolls_back() {
     let stats = path.to_str().expect("a UTF-8 path");
     let mut s = Session::start(&[
         "--tty-hdr-toggle",
-        "100ms,300ms",
+        "20s,40s",
         "--debug-fail-hdr-first-frame",
         "2",
         "--stats",
         stats,
         "--census-check",
     ]);
-    s.first_frame();
+    s.first_frame_alone();
     let (counted, queued) = (debug_frames_counts(&mut s), s.queued());
 
-    let ((), log) = capture(|| s.run_for(Duration::from_millis(600)));
+    let ((), log) = capture(|| {
+        s.come_to_toggle(Duration::from_secs(20));
+        s.until_app("the switch to HDR is done", |s| {
+            *s.app.kms.written() == hdr() && !s.head().hdr.held() && !s.flip_pending()
+        });
+        assert!(s.app.hdr_timer.is_armed(), "for the next toggle");
+        s.come_to_toggle(Duration::from_secs(40));
+        s.until_app("the refused switch is rolled back", |s| {
+            debug_frames_counts(s).attempts.failed == counted.attempts.failed + 2
+                && !s.head().hdr.held()
+                && !s.flip_pending()
+        });
+    });
 
     // Judgment-log 146.3: the head counts the two refused frames (the second switch's first
     // frame and its retry) as failed attempts, and each frame the chain queued as submitted.
@@ -3668,7 +3765,7 @@ fn nothing_is_drawn_between_a_lost_apply_and_the_pause() {
 fn an_activation_whose_hdr_state_kms_refuses_is_retried_with_sdr() {
     let _slot = GpuSlot::acquire();
     let mut s = Session::start(&["--tty-hdr", "on"]);
-    s.first_frame();
+    s.first_frame_alone();
     s.pause();
     let color = s.app.kms.color_kms();
     color

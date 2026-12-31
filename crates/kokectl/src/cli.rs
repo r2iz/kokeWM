@@ -69,6 +69,8 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, UsageError> {
     let own = |words: &[&str]| words.iter().map(|&w| w.to_owned()).collect::<Vec<_>>();
     let request = match words.as_slice() {
         ["__complete", "--", typed @ ..] => return Ok(Command::Complete(own(typed))),
+        ["--", "policy", "message", name] => policy_message(name, ""),
+        ["--", "policy", "message", name, body] => policy_message(name, body),
         ["help" | "--help" | "-h"] => return Ok(Command::Help(vec![])),
         ["help", topic @ ..] | [topic @ .., "--help" | "-h"] => {
             if table::topic(topic).is_empty() {
@@ -93,7 +95,12 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, UsageError> {
                     UsageError(format!("completions: {shell:?} is not bash, zsh or fish"))
                 });
         }
-        ["outputs" | "toplevel" | "workspace" | "session", ..] => return shell::parse(&words),
+        [
+            "outputs" | "input-devices" | "toplevel" | "workspace" | "share" | "session",
+            ..,
+        ] => {
+            return shell::parse(&words);
+        }
         ["output", "status"] => Request::OutputStatus,
         ["output", "test", changes @ ..] => Request::OutputTest {
             changes: changes
@@ -104,6 +111,8 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, UsageError> {
         ["output", name, rest @ ..] => output(name, rest)?,
         ["ime", "restart"] => Request::ImeRestart,
         ["policy", "restart"] => Request::PolicyRestart,
+        ["policy", "message", name] => policy_message(name, ""),
+        ["policy", "message", name, body] => policy_message(name, body),
         ["config", "reload"] => Request::ConfigReload,
         ["shortcuts", "list"] => Request::ShortcutsList,
         ["debug", "census"] => Request::DebugCensus,
@@ -135,6 +144,15 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, UsageError> {
         _ => return Err(UsageError(format!("unknown command {:?}", words.join(" ")))),
     };
     Ok(Command::Request(request))
+}
+
+/// `policy message`: any text goes as it is, `-5` too; kokeWM says what is too long. After a
+/// first `--` so do `--help` and `-h`, which ask for the help otherwise.
+fn policy_message(name: &str, body: &str) -> Request {
+    Request::PolicyMessage {
+        name: name.to_owned(),
+        body: body.to_owned(),
+    }
 }
 
 /// `screenshot window`'s flags, in any order: exactly one of `--focused` and `--id WINDOW`
@@ -640,6 +658,13 @@ mod tests {
         Request::OutputPower { output, on }
     }
 
+    fn message(name: &str, body: &str) -> Request {
+        Request::PolicyMessage {
+            name: name.into(),
+            body: body.into(),
+        }
+    }
+
     #[test]
     fn every_command_makes_its_request() {
         let table = [
@@ -745,7 +770,10 @@ mod tests {
             ("debug vrr", Request::DebugVrr),
             ("ime restart", Request::ImeRestart),
             ("policy restart", Request::PolicyRestart),
+            ("policy message mute", message("mute", "")),
+            ("policy message volume -5", message("volume", "-5")),
             ("config reload", Request::ConfigReload),
+            ("input-devices", Request::InputDevices),
             ("shortcuts list", Request::ShortcutsList),
             ("debug census", Request::DebugCensus),
             ("debug frames", Request::DebugFrames),
@@ -854,7 +882,9 @@ mod tests {
             Request::OutputTest { .. } => "output test [NAME=SETTING[,SETTING...] ...]",
             Request::ImeRestart => "ime restart",
             Request::PolicyRestart => "policy restart",
+            Request::PolicyMessage { .. } => "policy message NAME [BODY]",
             Request::ConfigReload => "config reload",
+            Request::InputDevices => "input-devices [--json]",
             Request::ShortcutsList => "shortcuts list",
             Request::DebugCensus => "debug census",
             Request::DebugGpuLost => "debug gpu-lost",
@@ -882,6 +912,10 @@ mod tests {
             }
             Request::WorkspaceList => "workspace list [--json]",
             Request::WorkspaceActivate { .. } => "workspace activate WORKSPACE [--json]",
+            Request::ShareWindow { .. } => "share window WINDOW|--focused [--json]",
+            Request::ShareOutput { .. } => "share output NAME|--focused [--json]",
+            Request::ShareNothing => "share none [--json]",
+            Request::ShareStatus => "share status [--json]",
             Request::SessionExit => "session exit [--json]",
             Request::Version => "version",
             Request::EffectsStatus => "effects status",
@@ -1072,6 +1106,35 @@ mod tests {
         assert_eq!(parse(&typed), Ok(Command::Complete(vec![String::new()])));
     }
 
+    /// After a first `--` a message's name and body are only that, `--help` too; without it the
+    /// last word asks for the help as after any command.
+    #[test]
+    fn a_message_of_any_text_goes_after_two_dashes() {
+        for (line, name, body) in [
+            ("-- policy message volume --help", "volume", "--help"),
+            ("-- policy message volume -h", "volume", "-h"),
+            ("-- policy message --help", "--help", ""),
+            ("-- policy message -h", "-h", ""),
+            ("-- policy message -- --", "--", "--"),
+            ("-- policy message volume 42", "volume", "42"),
+        ] {
+            assert_eq!(request(line), message(name, body), "{line:?}");
+        }
+        let help = Command::Help(vec!["policy".into(), "message".into()]);
+        for line in ["policy message --help", "policy message -h"] {
+            assert_eq!(parse(&args(line)).as_ref(), Ok(&help), "{line:?}");
+        }
+        for line in [
+            "-- policy message",
+            "-- policy message volume 4 2",
+            "-- policy restart",
+            "-- outputs",
+            "--",
+        ] {
+            assert!(parse(&args(line)).is_err(), "{line:?}");
+        }
+    }
+
     fn change(output: &str) -> OutputTestChange {
         OutputTestChange {
             output: output.into(),
@@ -1212,6 +1275,8 @@ mod tests {
             "output DP-2 vrr always --min 0",
             "output DP-2 hdr on --verbose",
             "output * hdr on",
+            "policy message",
+            "policy message volume 4 2",
             "output DP-2 power",
             "output DP-2 power standby",
             "output DP-2 power off --save",
@@ -1250,6 +1315,12 @@ mod tests {
             "workspace activate two",
             "workspace activate -1",
             "workspace activate 2 3",
+            "share",
+            "share window",
+            "share output",
+            "share output DP-2 extra",
+            "share none DP-2",
+            "share status extra",
         ];
         for line in table {
             assert!(parse(&args(line)).is_err(), "{line:?}");

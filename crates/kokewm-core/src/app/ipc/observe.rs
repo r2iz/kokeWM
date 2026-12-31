@@ -28,7 +28,7 @@ use super::blur_status::output_blur;
 use super::observed::Observed;
 use crate::app::State;
 use crate::app::policy::HostDecides;
-use crate::app::shell::heads::served::ShowsHeads;
+use crate::app::shell::heads::served::{ShowsHeads, output_view};
 use crate::output::configure::DesiredColor;
 use crate::wm::export::ToplevelState;
 
@@ -61,11 +61,16 @@ pub(crate) fn observe<A: IpcTarget + ShowsHeads>(
     }
 }
 
-/// Every connected head as applied, in the backend's order.
+/// Every connected head as applied, in the backend's order, then the virtual outputs.
 fn outputs<A: IpcTarget + ShowsHeads>(app: &mut A) -> Vec<OutputInfo> {
-    let heads = app.heads_snapshot();
+    let mut heads = app.heads_snapshot().heads().to_vec();
+    let of_none = app.state_mut().outputs.iter();
+    heads.extend(
+        of_none
+            .filter(|(_, entry)| entry.is_virtual)
+            .map(|(_, entry)| output_view(entry)),
+    );
     heads
-        .heads()
         .iter()
         .map(|head| {
             let color = app.output_color(head.id);
@@ -97,6 +102,7 @@ fn outputs<A: IpcTarget + ShowsHeads>(app: &mut A) -> Vec<OutputInfo> {
                 width: logical.map_or(0, |rect| rect.width()),
                 height: logical.map_or(0, |rect| rect.height()),
                 hdr: shown.is_some() && matches!(color, DesiredColor::Hdr(_)),
+                is_virtual: entry.is_some_and(|entry| entry.is_virtual),
             }
         })
         .collect()

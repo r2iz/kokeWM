@@ -3,7 +3,8 @@
 //! cursor plane copies the cursor as Smithay does, with the recording renderer: a decoration
 //! is drawn in the tile under the plain cursor, which stays on its plane, and when the plane
 //! is not taken the same frame draws the plain cursor over it there (one tile, the same order
-//! on the plane and composited); a cursor that replaces the plain one is the tile's one draw;
+//! on the plane and composited); a cursor that replaces the plain one, composited, is the
+//! tile's one draw;
 //! a decoration's move damages its old and new rectangles alone and asks for a cursor-only
 //! redraw (what a VRR output's clock holds, M5a's delay); its colors are multiplied by its
 //! brightness on an HDR output alone. A capture's image of the cursor (a cursor session's, a
@@ -170,7 +171,8 @@ fn a_refused_plane_composites_the_plain_cursor_over_its_decoration() {
     );
 }
 
-/// A cursor that replaces the plain one is composited (`Decorated`), the tile's one draw.
+/// A cursor that replaces the plain one is the tile's one draw where no plane is wanted for
+/// it (on the plane: `policy_plane_tests`).
 #[test]
 fn a_replacing_cursor_is_the_tiles_one_draw() {
     let (mut fixture, _client) = on_window();
@@ -178,9 +180,10 @@ fn a_replacing_cursor_is_the_tiles_one_draw() {
     let id = fixture.output_id();
     let frame = fixture.state().output_frame(id).expect("the output");
     let mut output = PlaneOutput::new(frame);
+    output.cursor_plane = false;
     let scene = fixture.state_mut().scene_for(id);
     let (wish, cursor, _) = output.present(&scene);
-    assert_eq!(wish.cursor.reason, CursorReason::Decorated);
+    assert_eq!(wish.cursor.reason, CursorReason::Disabled);
     assert_eq!(cursor, CursorOutcome::NotOffered);
     let draws = tile_draws(&output, 0);
     let [(_, ops)] = &draws[..] else {
@@ -446,11 +449,10 @@ fn a_cursor_sessions_image_is_the_policys_picture_under_image() {
         .expect("drawn on the output")
         .picture
         .pixels;
-    let at_origin = koke_geom::Rect::new(
+    let at_origin = (
         koke_geom::Point::new(0.0, 0.0),
         koke_geom::Size::new(16.0, 16.0).expect("a size"),
-    )
-    .expect("a rect");
+    );
     // At 1.5 the 16 px picture is 24 pixels, its hotspot (8, 8) at (12, 12).
     for (wire, side, spot) in [(180, 24, 12), (120, 16, 8)] {
         let captured = fixture
@@ -473,7 +475,7 @@ fn a_cursor_sessions_image_is_the_policys_picture_under_image() {
             panic!("{wire}: the policy's picture alone: {:?}", captured.content);
         };
         assert!(Rc::ptr_eq(&picture.picture.pixels, &declared), "{wire}");
-        assert_eq!(picture.rect, at_origin, "{wire}");
+        assert_eq!((picture.picture.loc, picture.size), at_origin, "{wire}");
         assert!(picture.replaces, "{wire}");
     }
 
@@ -498,7 +500,7 @@ fn a_cursor_sessions_image_is_the_policys_picture_under_image() {
     else {
         panic!("the picture and the theme's image: {:?}", captured.content);
     };
-    assert_eq!(picture.rect, at_origin);
+    assert_eq!((picture.picture.loc, picture.size), at_origin);
     assert!(!picture.replaces);
     assert_eq!(plain.loc, koke_geom::Point::new(2.0, 0.0));
     assert_eq!(plain.size, koke_geom::Size::new(24, 24).expect("a size"));
@@ -514,7 +516,7 @@ fn a_cursor_sessions_image_is_the_policys_picture_under_image() {
 
 /// J-4653: a replacement never hides the plain cursor with nothing drawn: a picture smaller
 /// than a pixel at the output's scale (a 1x1 image at scale 4, a quarter of a logical px on
-/// a scale-1 output) draws one pixel.
+/// a scale-1 output) is one pixel, on the plane and drawn.
 #[test]
 fn a_replacement_smaller_than_a_pixel_draws_one() {
     let (mut fixture, _client) = on_window();
@@ -546,7 +548,12 @@ fn a_replacement_smaller_than_a_pixel_draws_one() {
     let scene = fixture.state_mut().scene_for(id);
     assert!(scene.cursor.is_none(), "replaced");
     output.present(&scene);
-    let draws = tile_draws(&output, 0);
+    let one = Rectangle::new((10, 20).into(), (1, 1).into());
+    assert_eq!(output.on_plane(), Some(one));
+    output.cursor_plane = false;
+    let frames = output.renderer.frames().len();
+    output.present(&scene);
+    let draws = tile_draws(&output, frames);
     let [(_, ops)] = &draws[..] else {
         panic!("the replacement drawn: {draws:?}");
     };

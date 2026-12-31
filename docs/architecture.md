@@ -55,7 +55,7 @@ X11 のディスプレイ番号を確保するときは、[ソケットの管理
 | 分野 | ライブラリ |
 |---|---|
 | 時刻 | [`koke-time`](../crates/koke-time/src/lib.rs) は単調時刻とテスト用の時計、[`koke-timing`](../crates/koke-timing/src/lib.rs) は出力ごとのフレームクロックと共通のシミュレーション時計を扱う。 |
-| 座標と色 | [`koke-geom`](../crates/koke-geom/src/lib.rs) は座標空間を型で区別する。[`koke-color`](../crates/koke-color/src/lib.rs) は色変換の定義と GPU の結果を比較するための CPU 実装を持つ。 |
+| 座標と色 | [`koke-geom`](../crates/koke-geom/src/lib.rs) は座標空間を型で区別する。[`koke-color`](../crates/koke-color/src/lib.rs) は色変換の定義と GPU の結果を比較するための CPU 実装を持つ。[`koke-correction`](../crates/koke-correction/src/lib.rs) は利用者の ICC プロファイルと `.cube` の LUT を読み、出力の色を補正する 1 つの 3D LUT にまとめる。 |
 | UI | [`koke-ui`](../crates/koke-ui/src/lib.rs) が装飾のレイアウトとヒットテストを行い、[`koke-text`](../crates/koke-text/src/lib.rs) が文字を整形してラスタライズする。 |
 | エフェクト | [`koke-ir`](../crates/koke-ir/src/lib.rs) は中間表現 KIR1 を検証・実行する。[`koke-anim`](../crates/koke-anim/src/lib.rs) は引数で受け取った時刻からアニメーションの状態を計算する。 |
 | GPU | [`koke-render`](../crates/koke-render/src/lib.rs) が描画コマンドを組み立て、[`koke-gpu`](../crates/koke-gpu/src/lib.rs) が Vulkan デバイスと GPU オブジェクトを管理する。 |
@@ -73,7 +73,7 @@ X11 のディスプレイ番号を確保するときは、[ソケットの管理
 
 バックエンドやポリシーとのやりとりは [`testkit`](../crates/kokewm-core/src/testkit/mod.rs) で再現できる。実際のクライアントを接続するテストは [`kokewm/tests/e2e`](../crates/kokewm/tests/e2e/) にある。
 
-文字描画のテストでは[同梱フォント](../crates/koke-text/tests/fonts/README.md)を使う。同じ太さの候補が複数あるときにファイルシステムの列挙順で字形が変わらないよう、`FontLibrary::from_dirs` は指定されたディレクトリの順に、各ディレクトリ内ではファイルパス順にフォントを登録する。通常のセッションでのシステムフォントの読み込みは fontconfig の設定に従う。
+文字描画のテストでは[同梱フォント](../crates/koke-text/tests/fonts/README.md)を使う。同じ太さの候補が複数あるときにファイルシステムの列挙順で字形が変わらないよう、`FontLibrary::from_dirs` は指定されたディレクトリの順に、各ディレクトリ内ではファイルパス順にフォントを登録する。通常のセッションでは fontconfig がフォントを選ぶ（[ADR-031](adr/0031-ui-tree-and-text.md#フォントの選択)）。`fc-match` を呼ぶテストは、同梱フォントだけを指す専用の `fonts.conf` を使う。
 
 [GitHub Actions の CI](../.github/workflows/ci.yml) はプルリクエスト、`main` への push、手動実行で起動する。HDR キャプチャのビルドに必要な PQ と HLG の定数を含む PipeWire の SPA ヘッダーを使えるよう、Ubuntu 26.04 上で次の 4 ジョブを並列に実行する。
 

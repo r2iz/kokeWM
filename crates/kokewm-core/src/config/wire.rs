@@ -94,7 +94,7 @@ pub(super) struct Settings {
     #[serde(deserialize_with = "table")]
     scheduler: SchedulerConfig,
     #[serde(deserialize_with = "table")]
-    capture: CaptureConfig,
+    capture: capture::Settings,
     #[serde(deserialize_with = "table")]
     ui: UiConfig,
     #[serde(deserialize_with = "table")]
@@ -110,15 +110,20 @@ pub(super) struct Settings {
 #[serde(default, deny_unknown_fields)]
 struct Input {
     #[serde(deserialize_with = "table")]
-    gestures: gestures::Gestures,
+    gestures: gestures::Settings,
     #[serde(deserialize_with = "optional_table")]
     keyboard: Option<Keyboard>,
     #[serde(deserialize_with = "table")]
-    pointer: PointerConfig,
+    pointer: PointerOptions,
     #[serde(deserialize_with = "table")]
-    touchpad: TouchpadConfig,
+    touchpad: TouchpadOptions,
     #[serde(deserialize_with = "table")]
     tablet: tablet::TabletConfig,
+    #[serde(deserialize_with = "table")]
+    touch: touch::Settings,
+    /// Settings for some of the devices. The first entry that has a setting decides it.
+    #[serde(deserialize_with = "tables")]
+    device: Vec<device::DeviceRule>,
 }
 
 #[derive(Default, Deserialize)]
@@ -235,26 +240,11 @@ impl Settings {
         validate_section("input.touchpad", &self.input.touchpad, problems);
         validate_section("ui", &self.ui, problems);
         // Floating-point range comparisons alone do not reject NaN.
-        for (path, value) in [
-            (
-                "outputs.hdr_max_refresh_hz",
-                Some(self.outputs.hdr_max_refresh_hz),
-            ),
-            (
-                "input.pointer.accel_speed",
-                Some(self.input.pointer.accel_speed),
-            ),
-            (
-                "input.touchpad.accel_speed",
-                self.input.touchpad.accel_speed,
-            ),
-        ] {
-            if value.is_some_and(f64::is_nan) {
-                problems.push(Problem {
-                    path: path.into(),
-                    message: "expected a finite number".into(),
-                });
-            }
+        if self.outputs.hdr_max_refresh_hz.is_nan() {
+            problems.push(Problem {
+                path: "outputs.hdr_max_refresh_hz".into(),
+                message: "expected a finite number".into(),
+            });
         }
         if let Some(name) = &self.cursor.theme
             && let Err(message) = cursor_theme_name(name.clone())
@@ -281,7 +271,7 @@ impl Settings {
             ("ui.font_serif", &self.ui.font_serif),
             ("ui.font_mono", &self.ui.font_mono),
         ] {
-            if name.contains('\0') {
+            if name.as_deref().is_some_and(|name| name.contains('\0')) {
                 problems.push(Problem {
                     path: path.into(),
                     message: "a NUL character cannot be used".into(),
@@ -339,7 +329,7 @@ impl Settings {
             animations: self.animations.into_config(problems),
             vrr: self.vrr.into_config(problems),
             scheduler: self.scheduler,
-            capture: self.capture,
+            capture: self.capture.into_config(problems),
             ui: self.ui,
             agent: self.agent,
             lease: self.lease,
@@ -362,13 +352,19 @@ impl From<Power> for PowerConfig {
 
 impl Input {
     fn into_config(self, problems: &mut Vec<Problem>) -> InputConfig {
-        self.gestures.validate(problems);
         self.tablet.validate(problems);
+        for (index, rule) in self.device.iter().enumerate() {
+            rule.check(index, problems);
+        }
+        let (touch, touch_gestures) = self.touch.into_config(problems);
         InputConfig {
-            gestures: self.gestures,
-            pointer: self.pointer,
+            gestures: self.gestures.into_config(problems),
+            pointer: self.pointer.or_defaults(),
             touchpad: self.touchpad,
             tablet: self.tablet,
+            touch,
+            touch_gestures,
+            devices: self.device,
             keyboard: self
                 .keyboard
                 .map(|k| k.into_config(problems))

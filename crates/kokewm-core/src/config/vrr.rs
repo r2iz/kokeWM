@@ -15,6 +15,7 @@ use koke_timing::{
 
 use serde::Deserialize;
 
+use super::pattern::{NamePattern, no_nul};
 use super::{Problem, validate_section};
 
 /// Policy for immediate (async) page flips while VRR is active on an output that
@@ -124,38 +125,6 @@ pub(crate) struct VrrRule {
     pub(crate) vrr: RuleVrr,
 }
 
-/// A pattern of a whole name: `*` stands for any run of characters (none too), every other
-/// character for itself (case matters). `"mpv"` is that app_id alone, `"*Steam*"` any title
-/// with `Steam` in it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct NamePattern(String);
-
-impl NamePattern {
-    pub(crate) fn new(pattern: impl Into<String>) -> Self {
-        Self(pattern.into())
-    }
-
-    /// Whether `name` is matched whole.
-    pub(crate) fn matches(&self, name: &str) -> bool {
-        let mut parts = self.0.split('*');
-        let first = parts.next().unwrap_or("");
-        let Some(mut rest) = name.strip_prefix(first) else {
-            return false;
-        };
-        let parts: Vec<&str> = parts.collect();
-        let Some((last, middle)) = parts.split_last() else {
-            return rest.is_empty();
-        };
-        for part in middle {
-            match rest.find(part) {
-                Some(i) => rest = &rest[i + part.len()..],
-                None => return false,
-            }
-        }
-        rest.len() >= last.len() && rest.ends_with(last)
-    }
-}
-
 impl VrrRule {
     /// Whether the rule is for a window of `app_id` and `title`.
     pub(crate) fn matches(&self, app_id: &str, title: &str) -> bool {
@@ -209,7 +178,7 @@ pub(super) struct Settings {
     /// Request tearing for matching app IDs. Patterns match the whole ID case-sensitively.
     /// An asterisk matches any sequence of characters. Empty app IDs never match.
     #[serde(default)]
-    #[garde(inner(length(min = 1), custom(reject_nul)))]
+    #[garde(inner(length(min = 1), custom(no_nul)))]
     #[cfg_attr(test, schemars(inner(pattern(r"^[^\u0000]+$"))))]
     force_tearing_for: Vec<String>,
     /// Limiter headroom below the maximum refresh rate in Hz.
@@ -261,11 +230,11 @@ pub(super) struct Settings {
 #[garde(custom(VrrRuleSettings::require_pattern))]
 struct VrrRuleSettings {
     /// Match the entire app ID. An asterisk matches any sequence of characters.
-    #[garde(length(min = 1), inner(custom(reject_nul)))]
+    #[garde(length(min = 1), inner(custom(no_nul)))]
     #[cfg_attr(test, schemars(extend("pattern" = r"^[^\u0000]+$")))]
     app_id: Option<String>,
     /// Match the entire window title. An asterisk matches any sequence of characters.
-    #[garde(length(min = 1), inner(custom(reject_nul)))]
+    #[garde(length(min = 1), inner(custom(no_nul)))]
     #[cfg_attr(test, schemars(extend("pattern" = r"^[^\u0000]+$")))]
     title: Option<String>,
     /// Enable or disable VRR while a matching window has focus.
@@ -282,13 +251,6 @@ impl VrrRuleSettings {
         }
         Ok(())
     }
-}
-
-fn reject_nul(pattern: &str, _: &()) -> garde::Result {
-    if pattern.contains('\0') {
-        return Err(garde::Error::new("a NUL character cannot be used"));
-    }
-    Ok(())
 }
 
 // NaN compares neither above nor below garde's range bounds.

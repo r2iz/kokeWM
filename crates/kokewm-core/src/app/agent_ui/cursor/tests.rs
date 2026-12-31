@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::path::Path;
+use std::sync::Arc;
 
 use koke_geom::{Framebuffer, Point, Rect, Scale120, Size, Transform};
 use koke_text::FontLibrary;
@@ -12,6 +13,7 @@ use crate::app::agent_ui::preview;
 use crate::app::agent_ui::ring::WHOLE;
 use crate::app::agent_ui::samples::NAMES;
 use crate::app::agent_ui::typography::Typography;
+use crate::app::fontconfig::Fontconfig;
 use crate::elements::scanout::ScanoutTexture;
 use crate::testkit::scanout_elements::text_raster;
 use crate::vk_smithay::scanout_picture::ScanoutPicture;
@@ -429,7 +431,7 @@ fn preview() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/agent-cursor-preview");
     std::fs::create_dir_all(&dir).unwrap();
     let mut text = Typography::default();
-    text.set_fonts(FontLibrary::system("ja_JP.UTF-8"));
+    text.set_fonts(FontLibrary::matched(Arc::new(Fontconfig), "ja_JP.UTF-8"));
     let backdrops = [
         [0.02, 0.03, 0.05, 1.],
         GRAY,

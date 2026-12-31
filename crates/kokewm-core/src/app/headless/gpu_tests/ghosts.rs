@@ -8,16 +8,20 @@
 
 use std::time::Duration;
 
+use koke_geom::{GlobalLogical, Point, Rect, Size};
 use koke_gpu::census_keys::{DEVICES, IMAGE_LAYER, IMAGE_SNAPSHOT};
 use koke_gpu::testing::GpuTestEnv;
 use koke_render::reference::Image8;
 
 use super::counts::each_output_showed;
+use super::losses::{Untimed, window_ids};
 use super::{Session, WINDOW};
 use crate::app::frame_counts::Attempt;
 use crate::app::ipc::IpcTarget as _;
-use crate::fx::{EffectKind, TransitionDefaults, TransitionSpec, Trigger};
-use crate::testkit::client::{DecorationMode, ShmContents, TestClient};
+use crate::app::policy::bridge::Effect;
+use crate::fx::{EffectKind, EffectParams, TransitionDefaults, TransitionSpec, Trigger};
+use crate::testkit::client::{ClientToplevel, DecorationMode, ShmContents, TestClient};
+use crate::wm::ops::WmOp;
 
 /// Windows close fading out for `ms`.
 pub(super) fn closing_fade(s: &mut Session, ms: u64) {
@@ -32,6 +36,62 @@ pub(super) fn closing_fade(s: &mut Session, ms: u64) {
         }),
     );
     s.app.runtime.state_mut().set_transition_defaults(defaults);
+}
+
+/// Maps a white window whose frame's corner is at `at`.
+fn map_at(s: &mut Session, client: &mut TestClient, at: (f64, f64)) -> ClientToplevel {
+    let toplevel = s.map_white_window(client);
+    let id = *window_ids(s).last().expect("the window");
+    let state = s.app.runtime.state_mut();
+    let size = state.windows().rect(id).expect("placed").size();
+    let to = Rect::new(Point::new(at.0, at.1), size).expect("a frame");
+    state.apply_effect(Effect::Wm(WmOp::Place(id, to)));
+    settles_after_a_frame(s, client);
+    toplevel
+}
+
+/// Waits for what was asked of the outputs to be drawn, and for them to have nothing left to draw.
+fn settles_after_a_frame(s: &mut Session, client: &mut TestClient) {
+    let before = s.app.stop.frames();
+    s.until(client, "a frame", |s, _| s.app.stop.frames() > before);
+    s.until(client, "the outputs settle", |s, _| s.settled());
+}
+
+/// Minimizes the last window into a taskbar's `target`, or restores it, in `ms`.
+pub(super) fn minimize(s: &mut Session, on: bool, target: Rect<f64, GlobalLogical>, ms: u64) {
+    let id = *window_ids(s).last().expect("the window");
+    let mut defaults = TransitionDefaults::AT_ONCE;
+    defaults.set(
+        Trigger::Minimize,
+        Some(TransitionSpec {
+            effect: EffectKind::Squeezimize,
+            duration: Duration::from_millis(ms),
+            curve: koke_anim::Curve::wf_linear(),
+            params: Some(EffectParams::Squeezimize {
+                target: Some(target),
+            }),
+        }),
+    );
+    let state = s.app.runtime.state_mut();
+    state.set_transition_defaults(defaults);
+    state.apply_effect(Effect::Wm(WmOp::SetMinimized(id, on)));
+    state.redraw_moved();
+}
+
+/// How many pixels of `image` are not black.
+fn lit(image: &Image8) -> usize {
+    (0..image.height)
+        .flat_map(|y| (0..image.width).map(move |x| (y * image.stride + x * 4) as usize))
+        .filter(|&at| image.bytes[at..at + 3].iter().any(|&b| b > 0))
+        .count()
+}
+
+/// How often each output came to a frame, whether it drew one or not.
+fn attempts(s: &Session) -> Vec<u64> {
+    let counts = s.app.frame_counts().into_iter();
+    counts
+        .map(|(_, c)| Attempt::ALL.into_iter().map(|a| c.attempts(a)).sum())
+        .collect()
 }
 
 /// The pixels of the window's place on output 0 (its corner at the origin) that are not
@@ -126,6 +186,97 @@ fn a_closed_window_is_drawn_as_a_fading_ghost_then_nothing() {
         s.end();
     }
     drop(second);
+    env.finish();
+}
+
+/// A window that rests on the second output closes on its way back there out of a taskbar on the
+/// first: its ghost goes on from there, and the second output, which shows nothing of it yet,
+/// draws it when it comes. It closes another when the simulation jumped, which ends a ghost (a loop
+/// slower than `MAX_SIM_ADVANCE`).
+#[test]
+fn a_ghost_is_drawn_on_the_output_it_comes_to() {
+    let env = GpuTestEnv::new("a_ghost_is_drawn_on_the_output_it_comes_to");
+    let second = env.second_device();
+    let mut s = Session::start(&env, &[]);
+    let ghosts = |s: &Session| s.app.runtime.state().fx_under_way().ghosts;
+    let jumps = |s: &mut Session| s.app.runtime.state_mut().fx_mut().sim_jumps();
+    let fx = s.app.runtime.state_mut().fx_mut();
+    fx.set_cpu_meter(std::rc::Rc::new(Untimed));
+    let mut client = s.connect();
+    s.until(&mut client, "the outputs settle", |s, _| s.settled());
+    let mut came = false;
+    for _ in 0..10 {
+        // The second output's 80 x 60 logical px are right of the first's 320.
+        let toplevel = map_at(&mut s, &mut client, (328.0, 6.0));
+        assert!(lit(&s.screen(1, &second)) > 0, "it rests there");
+        let at = Size::new(24.0, 8.0).expect("a size");
+        let taskbar = Rect::new(Point::new(20.0, 220.0), at).expect("a target");
+        minimize(&mut s, true, taskbar, 100);
+        settles_after_a_frame(&mut s, &mut client);
+        assert_eq!(lit(&s.screen(1, &second)), 0, "in the taskbar");
+
+        let jumped = jumps(&mut s);
+        let before = s.app.stop.frames();
+        minimize(&mut s, false, taskbar, 20_000);
+        s.until(&mut client, "a frame of the restore", |s, _| {
+            s.app.stop.frames() > before + 2
+        });
+        closing_fade(&mut s, 1_000);
+        client.unmap(toplevel).expect("the window unmaps");
+        let (mut iterations, mut first, mut then) = (0, None, 0);
+        s.until(&mut client, "its image", |s, _| ghosts(s) == 1);
+        while ghosts(&s) == 1 {
+            s.iterate(Some(&mut client));
+            iterations += 1;
+            let shown = lit(&s.screen(1, &second));
+            first.get_or_insert(shown);
+            then = then.max(shown);
+            assert!(iterations < super::MAX_ITERATIONS, "it ends");
+        }
+        s.until(&mut client, "the outputs settle", |s, _| s.settled());
+        assert_eq!(lit(&s.screen(1, &second)), 0, "and erases it");
+        came = first == Some(0) && then > 100;
+        if came {
+            break;
+        }
+        let what = format!("{first:?}, then {then} pixels in {iterations} iterations");
+        let jumped = jumps(&mut s) - jumped;
+        assert!(jumped > 0, "the second output draws it: {what}");
+        eprintln!("the simulation jumped {jumped} times: {what}");
+    }
+    assert!(came, "the simulation jumped in every ghost");
+    drop(client);
+    s.end();
+    drop(second);
+    env.finish();
+}
+
+/// A window that fades out where it rests on the first output: the second comes to no frame for
+/// its ghost.
+#[test]
+fn a_ghost_that_stays_draws_nothing_on_the_next_output() {
+    let env = GpuTestEnv::new("a_ghost_that_stays_draws_nothing_on_the_next_output");
+    let mut s = Session::start(&env, &[]);
+    let fx = s.app.runtime.state_mut().fx_mut();
+    fx.set_cpu_meter(std::rc::Rc::new(Untimed));
+    closing_fade(&mut s, 600);
+    let mut client = s.connect();
+    s.until(&mut client, "the outputs settle", |s, _| s.settled());
+    let toplevel = map_at(&mut s, &mut client, (40.0, 40.0));
+    let before = attempts(&s);
+    client.unmap(toplevel).expect("the window unmaps");
+    s.until(&mut client, "its ghost", |s, _| {
+        s.app.runtime.state().fx_under_way().ghosts == 1
+    });
+    s.until(&mut client, "the outputs settle", |s, _| s.settled());
+    assert_eq!(s.app.runtime.state().fx_under_way().ghosts, 0);
+    let after = attempts(&s).into_iter().zip(before);
+    let after: Vec<_> = after.map(|(after, before)| after - before).collect();
+    // 600 ms are 36 frames of the first and 18 of the second; the close asks both once.
+    assert!(after[0] >= 24, "{after:?}");
+    assert!(after[1] <= 3, "{after:?}");
+    drop(client);
+    s.end();
     env.finish();
 }
 

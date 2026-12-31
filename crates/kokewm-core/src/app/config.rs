@@ -12,12 +12,15 @@ mod tests;
 use std::env;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub(crate) use source::{ConfigChanged, ConfigSource};
 
 use super::State;
+use super::corrections;
 use super::dirs::Dirs;
 use super::effects::Effect;
+use super::overview::sky::image;
 use super::profiles;
 use super::supervisor::{RestartMode, StartupEntry};
 use crate::config::{
@@ -237,6 +240,14 @@ impl State {
         self.apply_config(config);
     }
 
+    /// Turns `[capture] virtual_monitor` on or off, as a reload does.
+    #[cfg(test)]
+    pub(crate) fn allow_virtual_monitors(&mut self, allow: bool) {
+        let mut config = self.config().clone();
+        config.capture.virtual_monitor = allow;
+        self.use_config(config);
+    }
+
     /// Makes `config` the current configuration, with its bindings for the backend's Mod (and
     /// the switcher's default keys for it while it may run).
     fn apply_config(&mut self, config: Config) {
@@ -365,12 +376,35 @@ impl State {
             // refused, and the next one drawn without waiting for the window to change.
             self.capture_changed();
         }
+        let switchable_share = self.config().capture.switchable_share;
+        if switchable_share != previous.capture.switchable_share {
+            tracing::info!(
+                switchable_share,
+                by = "configuration",
+                "the switchable share in the portal's dialog"
+            );
+            self.portal_windows_changed();
+        }
+        let virtual_monitor = self.config().capture.virtual_monitor;
+        if virtual_monitor != previous.capture.virtual_monitor {
+            tracing::info!(
+                virtual_monitor,
+                by = "configuration",
+                "the virtual monitors of shares"
+            );
+        }
+        if self.config().capture.hide != previous.capture.hide {
+            let rules = self.config().capture.hide.len();
+            tracing::info!(rules, by = "configuration", "what the captures hide");
+            self.capture_rules_changed();
+        }
         if self.config().input.keyboard != previous.input.keyboard {
             let keyboard = self.config().input.keyboard.clone();
             // `parse` compiled this keymap; should it fail now, the WARN is set_xkb's and
             // the keymap stays.
             let _ = self.set_xkb(&keyboard);
         }
+        self.placed_devices_configured();
     }
 }
 
@@ -390,7 +424,9 @@ impl ConfigCheck {
     /// and reports what it found: to `out` if kokeWM can use it (or there is none: the
     /// defaults apply), else to `err` with one line per problem. The directory's
     /// `outputs.toml`, if there is one, is read too. Returns the exit code: 0 if both are
-    /// usable, 1 if not.
+    /// usable, 1 if not. A file that `outputs.toml` corrects an output's colors with and that
+    /// cannot be used is reported to `err` and is no failure: kokeWM starts, and shows the
+    /// output uncorrected.
     pub fn run(&self, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         let given = Dirs {
             config: self.dir.clone(),
@@ -412,8 +448,9 @@ impl ConfigCheck {
 fn check_config_file(dir: &Path, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let path = dir.join(CONFIG_FILE);
     match load(dir) {
-        Ok(Some(_)) => {
+        Ok(Some(config)) => {
             let _ = writeln!(out, "kokewm: {}: ok", path.display());
+            check_skydome(&path, &config, err);
             0
         }
         Ok(None) => {
@@ -437,12 +474,43 @@ fn check_config_file(dir: &Path, out: &mut dyn Write, err: &mut dyn Write) -> i3
     }
 }
 
+/// Tells `err` why the image behind the cube that `config`, of the file `path`, names will not
+/// show; kokeWM runs with the configuration all the same.
+fn check_skydome(path: &Path, config: &Config, err: &mut dyn Write) {
+    if let Some(skydome) = &config.effects.skydome
+        && let Err(error) = image::read(skydome)
+    {
+        let _ = writeln!(
+            err,
+            "kokewm: {}: effects.cube.skydome_texture: {}: {error}: the cube keeps its plain \
+             background",
+            path.display(),
+            skydome.texture.display()
+        );
+    }
+}
+
+/// How long [`ConfigCheck::run`] waits for the files that correct the outputs' colors: a login
+/// waits for it, and one of them may be on a network mount that does not answer.
+const COLOR_FILES_PATIENCE: Duration = Duration::from_secs(5);
+
 /// `outputs.toml` of `dir`, if there is one, for [`ConfigCheck::run`]: its exit code.
 fn check_outputs_file(dir: &Path, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     match profiles::file::load(dir) {
-        Ok(Some(_)) => {
+        Ok(Some(profiles)) => {
             let path = dir.join(profiles::file::FILE_NAME);
             let _ = writeln!(out, "kokewm: {}: ok", path.display());
+            let files = profiles.outputs.iter().map(|profile| &profile.correction);
+            let problems = corrections::check(dir, files, COLOR_FILES_PATIENCE);
+            for (problem, number) in problems.into_iter().zip(1..) {
+                if let Some(e) = problem {
+                    let _ = writeln!(
+                        err,
+                        "kokewm: outputs.toml, [[output]] {number}: its colors will not be \
+                         corrected: {e}"
+                    );
+                }
+            }
             0
         }
         Ok(None) => 0,

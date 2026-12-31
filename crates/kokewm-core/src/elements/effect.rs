@@ -14,7 +14,7 @@ use koke_color::OutputAdapt;
 use koke_geom::{
     Affine2, Framebuffer, Homography, OutputPhysical, Point, ProjectionError, Rect, Size,
 };
-use koke_render::ops::{BlendMode, ImageAnchor, TextureColor};
+use koke_render::ops::{BlendMode, ImageAnchor, SqueezeLead, TextureColor};
 use smithay::{
     backend::renderer::Color32F,
     utils::{Buffer, Physical, Rectangle, Transform},
@@ -23,7 +23,9 @@ use smithay::{
 use super::color::ColorRenderer;
 use super::commit::{DebugText, DrawnBits};
 use super::cursor::CursorOps;
+use super::fold::Piece;
 use super::scanout::ScanoutOps;
+use super::sky::SkyLook;
 use crate::geom_bridge::{rect_from_smithay, rect_to_smithay};
 
 /// A renderer whose frames can record effect operations and the cursor's operations.
@@ -239,8 +241,8 @@ pub enum MeshShape {
     /// A bicubic Bézier patch of 16 control points, row by row from the top-left (wobbly's
     /// mesh; m4-plan E5).
     Bezier([Point<f64, OutputPhysical>; 16]),
-    /// `from` squeezed into `to`, `t` of the way (in [0, 1]): the rows nearer `to` narrow
-    /// and move into it first (squeezimize; m4-plan E3).
+    /// `from` squeezed into `to`, `t` of the way (in [0, 1]): the rows nearer the edge that
+    /// leads narrow and move into it first (squeezimize; m4-plan E3).
     Squeeze {
         /// The rectangle at `t = 0`.
         from: Rect<f64, OutputPhysical>,
@@ -248,6 +250,10 @@ pub enum MeshShape {
         to: Rect<f64, OutputPhysical>,
         /// How far.
         t: f64,
+        /// The edge of `from` that leads ([`VisualState::squeeze_leads`]).
+        ///
+        /// [`VisualState::squeeze_leads`]: crate::fx::VisualState::squeeze_leads
+        leads: SqueezeLead,
     },
 }
 
@@ -320,8 +326,8 @@ impl MeshEffect {
         };
         let whole = match self.shape {
             MeshShape::Bezier(points) => MeshSurface::Bezier(points.map(fb)),
-            MeshShape::Squeeze { from, to, t } => match (rect(from), rect(to)) {
-                (Ok(from), Ok(to)) => MeshSurface::squeeze(from, to, t),
+            MeshShape::Squeeze { from, to, t, leads } => match (rect(from), rect(to)) {
+                (Ok(from), Ok(to)) => MeshSurface::squeeze(from, to, t, leads),
                 // Not finite: a squeeze without bounds, which draws nothing.
                 _ => MeshSurface::Bezier([Point::new(f64::NAN, f64::NAN); 16]),
             },
@@ -670,6 +676,8 @@ pub struct ImageFill<'a, T> {
     pub copy: Rect<f64, OutputPhysical>,
     pub anchor: ImageAnchor,
     pub tile: bool,
+    /// Opaque black lies under it.
+    pub over_black: bool,
     pub tint: [f32; 4],
 }
 
@@ -731,8 +739,11 @@ impl DrawnBits for MeshShape {
                 h.write_u8(0);
                 points.feed(h);
             }
-            Self::Squeeze { from, to, t } => {
-                h.write_u8(1);
+            Self::Squeeze { from, to, t, leads } => {
+                h.write_u8(match leads {
+                    SqueezeLead::Bottom => 1,
+                    SqueezeLead::Top => 2,
+                });
                 from.feed(h);
                 to.feed(h);
                 t.feed(h);
@@ -1071,6 +1082,22 @@ pub(crate) trait EffectOps {
         damage: &[Rectangle<i32, Physical>],
     ) -> Result<(), Self::Error>;
 
+    /// Draws the blur of `backdrop` (a [`EffectOps::glass`]'s) where the user's shader `shade`
+    /// keeps `mask`: the shader draws the mask on `surface` as [`EffectOps::draw_user`] draws
+    /// the window there, and the coverage of the blur is what it leaves of it; limited to
+    /// `damage` (relative to `dst`, the element's geometry). Where the frame cannot draw the
+    /// mask by the shader, and in a frame with nothing under it (a layer's), the glass draws
+    /// nothing.
+    fn draw_shaded_glass(
+        &mut self,
+        backdrop: &Self::Backdrop,
+        mask: PlaneTexture<'_, Self::Texture>,
+        surface: &UserSurface,
+        shade: &UserShade,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+    ) -> Result<(), Self::Error>;
+
     /// Draws `area` at `place` filled with `paint`, blended, covered at its edges as a
     /// shape's, limited to `damage` (relative to `dst`, the element's geometry).
     #[cfg_attr(
@@ -1085,6 +1112,16 @@ pub(crate) trait EffectOps {
         paint: FillPaint<'_, Self::Texture>,
         area: &RoundedArea,
         place: &ShapePlace,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+    ) -> Result<(), Self::Error>;
+
+    /// Draws `texture` as the sky seen as `look` says over `dst` (the element's geometry),
+    /// blended, limited to `damage` (relative to `dst`).
+    fn draw_sky(
+        &mut self,
+        texture: &Self::Texture,
+        look: &SkyLook,
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
     ) -> Result<(), Self::Error>;
@@ -1122,4 +1159,13 @@ pub(crate) trait EffectOps {
         )
     )]
     fn end_blend(&mut self);
+
+    /// The draws until [`EffectOps::end_pieces`] draw in `pieces`, each through the piece's map
+    /// in place of the draw's own (what lies on a bent face of the cube: `elements::fold`):
+    /// planes, shapes and fills; anything else drawn between draws nothing. A second call
+    /// replaces the first.
+    fn begin_pieces(&mut self, pieces: &[Piece]);
+
+    /// The draws are whole again.
+    fn end_pieces(&mut self);
 }

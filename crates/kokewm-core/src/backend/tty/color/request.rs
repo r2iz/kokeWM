@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The property writes that put a connector color state on the driven output: the
 //! connector's Colorspace, HDR_OUTPUT_METADATA and max bpc, and in the same request its
-//! link-status at Good and its CRTC's GAMMA_LUT, DEGAMMA_LUT and CTM at identity (no blob),
-//! for SDR and HDR alike: no one else resets DEGAMMA_LUT and CTM (wlroots 0.20 never writes
-//! them). Pure: KMS ids and values in, writes out.
+//! link-status at Good, its CRTC's GAMMA_LUT at the output's gamma ramp or at identity (no
+//! blob), and its DEGAMMA_LUT and CTM at identity, for SDR and HDR alike: no one else resets
+//! DEGAMMA_LUT and CTM (wlroots 0.20 never writes them). Pure: KMS ids and values in, writes
+//! out.
 
 use super::{Colorspace, ConnectorColorState};
 
@@ -88,6 +89,9 @@ pub(crate) struct ColorProperties {
     pub(crate) hdr_output_metadata: Option<u32>,
     pub(crate) max_bpc: Option<u32>,
     pub(crate) gamma_lut: Option<u32>,
+    /// The steps of the ramps GAMMA_LUT takes (the CRTC's GAMMA_LUT_SIZE): `None` for a CRTC
+    /// that takes no ramp, whose GAMMA_LUT is only ever written as the identity.
+    pub(crate) gamma_steps: Option<u32>,
     pub(crate) degamma_lut: Option<u32>,
     pub(crate) ctm: Option<u32>,
     pub(crate) link_status: Option<LinkStatusProperty>,
@@ -106,6 +110,7 @@ impl ColorProperties {
             hdr_output_metadata: None,
             max_bpc: None,
             gamma_lut: None,
+            gamma_steps: None,
             degamma_lut: None,
             ctm: None,
             link_status: None,
@@ -127,7 +132,8 @@ pub(crate) enum ColorRequestError {
 
 /// The writes that put a connector color state on the connector of `properties`: its
 /// `colorspace`, its HDR metadata as the blob `metadata_blob` holds it (`None` for no
-/// metadata), its `max_bpc` and link-status Good (KMS trains a link gone bad again only on a
+/// metadata), its CRTC's gamma ramp as the blob `gamma_blob` holds it (`None` for the
+/// identity), its `max_bpc` and link-status Good (KMS trains a link gone bad again only on a
 /// modeset with it; while the link is good, KMS ignores the write). A connector property the
 /// driver lacks is left out while the value asked for is the SDR default's
 /// ([`ConnectorColorState::SDR`], no blob), so the SDR default can always be written; any
@@ -136,6 +142,7 @@ pub(crate) fn color_request(
     properties: &ColorProperties,
     colorspace: Colorspace,
     metadata_blob: Option<BlobId>,
+    gamma_blob: Option<BlobId>,
     max_bpc: u8,
 ) -> Result<Vec<PropertyWrite>, ColorRequestError> {
     /// No write for a property the driver lacks, unless the state asks for another value
@@ -176,7 +183,8 @@ pub(crate) fn color_request(
     let link_write = properties
         .link_status
         .and_then(|link| on_connector(link.id, link.good));
-    let identity = [properties.gamma_lut, properties.degamma_lut, properties.ctm]
+    let gamma_write = gamma_request(properties, gamma_blob);
+    let identity = [properties.degamma_lut, properties.ctm]
         .into_iter()
         .flatten()
         .map(|property| PropertyWrite {
@@ -188,8 +196,22 @@ pub(crate) fn color_request(
     Ok(connector_writes
         .into_iter()
         .flatten()
+        .chain(gamma_write)
         .chain(identity)
         .collect())
+}
+
+/// The write that puts the gamma ramp of the blob `gamma_blob` (`None` for the identity) on
+/// the CRTC of `properties`; `None` if the driver has no GAMMA_LUT.
+pub(crate) fn gamma_request(
+    properties: &ColorProperties,
+    gamma_blob: Option<BlobId>,
+) -> Option<PropertyWrite> {
+    properties.gamma_lut.map(|property| PropertyWrite {
+        object: properties.crtc,
+        property,
+        value: gamma_blob.map_or(0, |blob| u64::from(blob.0)),
+    })
 }
 
 #[cfg(test)]
@@ -221,6 +243,7 @@ mod tests {
             hdr_output_metadata: Some(HDR_OUTPUT_METADATA),
             max_bpc: Some(MAX_BPC),
             gamma_lut: Some(GAMMA_LUT),
+            gamma_steps: Some(1024),
             degamma_lut: Some(DEGAMMA_LUT),
             ctm: Some(CTM),
             link_status: Some(LinkStatusProperty {
@@ -351,7 +374,7 @@ mod tests {
     /// wlroots writes it on every modeset).
     #[test]
     fn the_sdr_default_writes_the_connector_properties_a_good_link_and_an_identity_pipeline() {
-        let writes = color_request(&dp2(), Colorspace::Default, None, 8).unwrap();
+        let writes = color_request(&dp2(), Colorspace::Default, None, None, 8).unwrap();
 
         let mut expected = vec![
             write(CONNECTOR, COLORSPACE, 0),
@@ -365,7 +388,8 @@ mod tests {
 
     #[test]
     fn hdr_writes_bt2020_its_metadata_blob_10_bpc_and_a_good_link_with_an_identity_pipeline() {
-        let writes = color_request(&dp2(), Colorspace::Bt2020Rgb, Some(BlobId(77)), 10).unwrap();
+        let writes =
+            color_request(&dp2(), Colorspace::Bt2020Rgb, Some(BlobId(77)), None, 10).unwrap();
 
         let mut expected = vec![
             write(CONNECTOR, COLORSPACE, BT2020_RGB),
@@ -386,9 +410,30 @@ mod tests {
             bt2020_rgb: Some(BT2020_RGB),
         });
 
-        let writes = color_request(&properties, Colorspace::Default, None, 8).unwrap();
+        let writes = color_request(&properties, Colorspace::Default, None, None, 8).unwrap();
 
         assert_eq!(writes[0], write(CONNECTOR, COLORSPACE, 3));
+    }
+
+    /// ADR-046: the ramp goes with the color, and the rest of the CRTC's pipeline stays at
+    /// identity.
+    #[test]
+    fn a_gamma_blob_is_named_by_gamma_lut_alone() {
+        let writes = color_request(&dp2(), Colorspace::Default, None, Some(BlobId(88)), 8).unwrap();
+
+        assert_eq!(
+            writes[4..],
+            [
+                write(CRTC, GAMMA_LUT, 88),
+                write(CRTC, DEGAMMA_LUT, 0),
+                write(CRTC, CTM, 0),
+            ]
+        );
+        let without = ColorProperties {
+            gamma_lut: None,
+            ..dp2()
+        };
+        assert_eq!(gamma_request(&without, Some(BlobId(88))), None);
     }
 
     /// The guard's restore must work on any connector: properties the driver lacks are left
@@ -405,7 +450,7 @@ mod tests {
             ..dp2()
         };
 
-        let writes = color_request(&bare, Colorspace::Default, None, 8).unwrap();
+        let writes = color_request(&bare, Colorspace::Default, None, None, 8).unwrap();
 
         assert_eq!(writes, [write(CRTC, GAMMA_LUT, 0)]);
     }
@@ -415,7 +460,14 @@ mod tests {
         let without = |change: fn(&mut ColorProperties)| {
             let mut properties = dp2();
             change(&mut properties);
-            color_request(&properties, Colorspace::Bt2020Rgb, Some(BlobId(77)), 10).unwrap_err()
+            color_request(
+                &properties,
+                Colorspace::Bt2020Rgb,
+                Some(BlobId(77)),
+                None,
+                10,
+            )
+            .unwrap_err()
         };
 
         assert_eq!(
@@ -446,8 +498,14 @@ mod tests {
             ..dp2()
         };
 
-        let writes =
-            color_request(&properties, Colorspace::Bt2020Rgb, Some(BlobId(77)), 10).unwrap();
+        let writes = color_request(
+            &properties,
+            Colorspace::Bt2020Rgb,
+            Some(BlobId(77)),
+            None,
+            10,
+        )
+        .unwrap();
 
         assert_eq!(writes.len(), 4);
         assert!(writes.iter().all(|w| w.object == CONNECTOR), "{writes:?}");
@@ -456,7 +514,8 @@ mod tests {
     /// HDR_OUTPUT_METADATA holds the blob given, or none, whatever the colorimetry.
     #[test]
     fn the_metadata_property_holds_the_blob_given_or_none() {
-        let metadata = |colorspace, blob| color_request(&dp2(), colorspace, blob, 10).unwrap()[1];
+        let metadata =
+            |colorspace, blob| color_request(&dp2(), colorspace, blob, None, 10).unwrap()[1];
 
         assert_eq!(metadata(Colorspace::Bt2020Rgb, Some(BlobId(5))).value, 5);
         assert_eq!(metadata(Colorspace::Default, None).value, 0);
@@ -471,7 +530,7 @@ mod tests {
             ..dp2()
         };
 
-        let writes = color_request(&properties, Colorspace::Bt2020Rgb, None, 10).unwrap();
+        let writes = color_request(&properties, Colorspace::Bt2020Rgb, None, None, 10).unwrap();
 
         assert!(
             writes.iter().all(|w| w.property != HDR_OUTPUT_METADATA),
@@ -486,7 +545,7 @@ mod tests {
             max_bpc: None,
             ..dp2()
         };
-        let sdr_at = |max_bpc| color_request(&properties, Colorspace::Default, None, max_bpc);
+        let sdr_at = |max_bpc| color_request(&properties, Colorspace::Default, None, None, max_bpc);
 
         assert!(sdr_at(8).is_ok());
         assert_eq!(

@@ -15,7 +15,7 @@ use koke_gpu::Fourcc;
 use koke_gpu::testing::{GbmUsage, GpuTestEnv, SecondDevice};
 use koke_render::ops::{
     CornerRadii, CrossfadeDraw, DrawOp, Filter, MeshDraw, MeshSurface, PlaneDraw, PlanePlace,
-    Premultiplied, RoundedRect, Sampling, SdfShape, TextureDraw,
+    Premultiplied, RoundedRect, Sampling, SdfShape, SqueezeLead, TextureDraw,
 };
 use koke_render::reference::{Image8, RefFrame, RefTexture, Tolerance, compare};
 use koke_render::{Backdrops, EncodeDamage, FrameTimes, Renderer, ShmFormat, Texture, Warp};
@@ -60,13 +60,13 @@ fn whole(w: u32, h: u32) -> Sampling {
 }
 
 /// The renderer and the textures of the tests, on the GPU and as the reference sees them.
-struct Fixture {
+pub(super) struct Fixture {
     renderer: Renderer,
     textures: Vec<(Texture, RefTexture)>,
 }
 
 impl Fixture {
-    fn new(env: &GpuTestEnv, images: &[Image8]) -> Self {
+    pub(super) fn new(env: &GpuTestEnv, images: &[Image8]) -> Self {
         let mut renderer = Renderer::new(env.device()).expect("a renderer");
         let textures = images
             .iter()
@@ -91,9 +91,14 @@ impl Fixture {
         Self { renderer, textures }
     }
 
+    /// The GPU texture of image `i`.
+    pub(super) fn texture(&self, i: usize) -> Texture {
+        self.textures[i].0.clone()
+    }
+
     /// The `w`x`h` ARGB8888 image of `ops` drawn on the GPU, read back by the independent
     /// device.
-    fn draw(
+    pub(super) fn draw(
         &mut self,
         env: &GpuTestEnv,
         second: &SecondDevice,
@@ -123,7 +128,7 @@ impl Fixture {
 
     /// Draws the ops `scene` makes of the fixture's textures on the GPU and on the CPU, and
     /// compares them within `tol`.
-    fn check<F>(
+    pub(super) fn check<F>(
         &mut self,
         env: &GpuTestEnv,
         second: &SecondDevice,
@@ -211,6 +216,17 @@ fn map_op<T, U>(op: DrawOp<T>, f: &dyn Fn(T) -> U) -> DrawOp<U> {
                 draw,
                 damage,
             },
+            DrawOp::ShadedGlass {
+                key,
+                mask,
+                draw,
+                damage,
+            } => DrawOp::ShadedGlass {
+                key,
+                mask: f(mask),
+                draw,
+                damage,
+            },
             DrawOp::Paint {
                 shape,
                 paint,
@@ -228,6 +244,10 @@ fn map_op<T, U>(op: DrawOp<T>, f: &dyn Fn(T) -> U) -> DrawOp<U> {
                 map,
                 clip,
                 damage,
+            },
+            DrawOp::Pieces { op, pieces } => DrawOp::Pieces {
+                op: Box::new(map_op(*op, f)),
+                pieces,
             },
             DrawOp::Blended { blend, op } => DrawOp::Blended {
                 blend,
@@ -293,6 +313,11 @@ fn map_op<T, U>(op: DrawOp<T>, f: &dyn Fn(T) -> U) -> DrawOp<U> {
                 clip,
                 damage,
             },
+            DrawOp::Sky { tex, draw, damage } => DrawOp::Sky {
+                tex: f(tex),
+                draw,
+                damage,
+            },
             DrawOp::Mesh { tex, draw, damage } => DrawOp::Mesh {
                 tex: f(tex),
                 draw,
@@ -323,7 +348,7 @@ fn reference((w, h): (i32, i32), ops: Vec<DrawOp<RefTexture>>) -> Image8 {
 }
 
 /// The opaque background of every scene.
-fn background<T>(size: (i32, i32)) -> DrawOp<T> {
+pub(super) fn background<T>(size: (i32, i32)) -> DrawOp<T> {
     DrawOp::Clear {
         color: CLEAR_8BIT,
         at: vec![full(size.0, size.1)],
@@ -639,10 +664,25 @@ fn mesh_cases() -> Vec<(String, MeshDraw)> {
         ),
     ];
     for t in [0.25, 0.5, 0.75] {
-        let squeeze = MeshSurface::squeeze(window, frect(56.0, 88.0, 72.0, 94.0), t);
+        let squeeze = MeshSurface::squeeze(
+            window,
+            frect(56.0, 88.0, 72.0, 94.0),
+            t,
+            SqueezeLead::Bottom,
+        );
         cases.push((
             format!("squeezimize at {t}"),
             draw(squeeze, (96.0, 64.0), CornerRadii::SQUARE, opaque),
+        ));
+    }
+    // The rows it is told go first, as the reference has it: the target beside the window's
+    // middle, 40, does not tell.
+    let beside = frect(120.0, 40.0, 120.0, 40.0);
+    for leads in [SqueezeLead::Bottom, SqueezeLead::Top] {
+        let beside = MeshSurface::squeeze(window, beside, 0.25, leads);
+        cases.push((
+            format!("a squeeze to a target beside its middle, {leads:?} first"),
+            draw(beside, (96.0, 64.0), CornerRadii::SQUARE, opaque),
         ));
     }
     // m4-plan E3: a window's subsurface (a part of its frame's squeeze, past it at the left)
@@ -653,6 +693,7 @@ fn mesh_cases() -> Vec<(String, MeshDraw)> {
         frect(0.0, 0.0, 64.0, 96.0),
         frect(28.0, 96.0, 36.0, 96.0),
         0.5,
+        SqueezeLead::Bottom,
     )
     .part(koke_render::ops::MeshPart {
         u: [-0.1, 0.6],
@@ -1419,7 +1460,8 @@ fn mesh_scene_passes_are_timed_against_their_budgets() {
             ]
         }
     };
-    let squeezing = MeshSurface::squeeze(window_rect, frect(1880.0, 2100.0, 1960.0, 2160.0), 0.5);
+    let into = frect(1880.0, 2100.0, 1960.0, 2160.0);
+    let squeezing = MeshSurface::squeeze(window_rect, into, 0.5, SqueezeLead::Bottom);
     let quad = scene_time(&mut fx, &window_quad, frames, warm_up);
     let wobbly = scene_time(
         &mut fx,

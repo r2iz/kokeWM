@@ -219,6 +219,7 @@ declare -A allowed=(
   [koke-time]=""
   [koke-geom]=""
   [koke-color]=""
+  [koke-correction]="koke-color"
   [koke-anim]="koke-time koke-geom koke-ir"
   [koke-ir]=""
   [koke-resource]="koke-time"
@@ -231,7 +232,7 @@ declare -A allowed=(
   [koke-pipewire]="koke-time"
   [koke-ui]="koke-geom koke-anim koke-time"
   [koke-text]="koke-geom koke-ui"
-  [kokewm-core]="koke-time koke-geom koke-color koke-anim koke-ir koke-resource koke-timing koke-policy koke-ipc koke-gpu koke-render koke-dbus koke-pipewire koke-ui koke-text"
+  [kokewm-core]="koke-time koke-geom koke-color koke-correction koke-anim koke-ir koke-resource koke-timing koke-policy koke-ipc koke-gpu koke-render koke-dbus koke-pipewire koke-ui koke-text"
   [kokewm]="kokewm-core"
   [kokectl]="koke-ipc"
 )
@@ -240,6 +241,7 @@ declare -A external=(
   [koke-time]=""
   [koke-geom]="glam thiserror"
   [koke-color]="thiserror"
+  [koke-correction]="thiserror"
   [koke-anim]="thiserror"
   [koke-ir]="thiserror"
   [koke-resource]="thiserror"
@@ -251,8 +253,8 @@ declare -A external=(
   [koke-dbus]="zbus async-channel async-io rustix thiserror tracing"
   [koke-pipewire]="pipewire libspa thiserror tracing"
   [koke-ui]="taffy thiserror"
-  [koke-text]="cosmic-text swash unicode-script sha2 thiserror tracing"
-  [kokewm-core]="base64 smithay reis wayland-client wayland-protocols wayland-protocols-plasma wayland-scanner calloop calloop-wayland-source rustix nix drm-ffi thiserror tracing xcursor toml serde serde_json serde_path_to_error garde jsonschema png resvg sha2 unicode-general-category"
+  [koke-text]="cosmic-text swash unicode-script unicode-segmentation sha2 thiserror tracing"
+  [kokewm-core]="base64 smithay input reis wayland-client wayland-protocols wayland-protocols-plasma wayland-scanner calloop calloop-wayland-source rustix nix drm-ffi thiserror tracing xcursor toml serde serde_json serde_path_to_error garde jsonschema png resvg sha2 unicode-general-category"
   [kokewm]="anyhow tracing tracing-subscriber"
   [kokectl]="anyhow base64 rustix"
 )
@@ -262,7 +264,7 @@ declare -A external_testing=(
   [kokewm-core]="wayland-protocols-wlr wayland-protocols-misc"
 )
 # L0: pure crates. L1: GPU crates (ash / gpu-allocator allowed from M1a, via koke-gpu).
-l0_crates=(koke-time koke-geom koke-color koke-anim koke-ir koke-resource koke-timing)
+l0_crates=(koke-time koke-geom koke-color koke-correction koke-anim koke-ir koke-resource koke-timing)
 l1_crates=(koke-gpu koke-render)
 # Contract crates: the vocabulary shared with other processes (ADR-007, M2 addendum).
 contract_crates=(koke-policy koke-ipc)

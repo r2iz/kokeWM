@@ -104,6 +104,21 @@ fn refuse_ycbcr(table: &CapabilityTable) -> CapabilityTable {
     )
 }
 
+/// `table` as a check that had no time leaves it: nothing it passed was done in time. Some of it
+/// may have been, all the same, when the thread was put off between a submission and its wait.
+#[cfg(all(test, feature = "gpu-tests"))]
+fn none_in_time(table: &CapabilityTable) -> CapabilityTable {
+    let late = |outcome| match outcome {
+        CheckOutcome::Supported => CheckOutcome::Timeout,
+        failed => failed,
+    };
+    CapabilityTable::new(
+        (table.entries().iter())
+            .map(|&(format, outcome)| (format, late(outcome)))
+            .collect(),
+    )
+}
+
 /// Why a render device could not be opened.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RenderDeviceError {
@@ -144,8 +159,8 @@ impl VkRenderDeviceFactory {
         }
     }
 
-    /// Gives the GPU work of the next generations' start-up checks `deadline` (a check that
-    /// cannot finish: zero, while the GPU has other work).
+    /// Gives the GPU work of the next generations' start-up checks `deadline`; none finishes in
+    /// a deadline of zero, however long the thread takes to look ([`none_in_time`]).
     #[cfg(all(test, feature = "gpu-tests"))]
     pub(crate) fn set_check_deadline(&mut self, deadline: Duration) {
         self.check_deadline = deadline;
@@ -194,6 +209,7 @@ impl VkRenderDeviceFactory {
         #[cfg(all(test, feature = "gpu-tests"))]
         let checked = match fault {
             Some(CheckFault::RefuseYcbcr) => refuse_ycbcr(&checked),
+            _ if self.check_deadline.is_zero() => none_in_time(&checked),
             _ => checked,
         };
         let client = match &self.session {
@@ -407,9 +423,9 @@ mod gpu_tests {
     }
 
     /// J-2859 (revises J-2559): a start-up check whose GPU work does not finish in its
-    /// deadline (a deadline of zero: the check's thousand clears cannot finish at once)
-    /// does not fail the start: the generation opens, samples the 8-bit pairs, and none of
-    /// the pairs whose check did not finish, which its table keeps as `Timeout`.
+    /// deadline (one of zero) does not fail the start: the generation opens, samples the
+    /// 8-bit pairs, and none of the pairs whose check did not finish, which its table keeps as
+    /// `Timeout`.
     #[test]
     fn a_check_that_does_not_finish_starts_without_its_formats() {
         let env = GpuTestEnv::new("a_check_that_does_not_finish_starts_without_its_formats");

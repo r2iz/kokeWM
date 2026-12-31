@@ -61,9 +61,12 @@ impl InteractiveState {
 }
 
 impl State {
-    /// Whether a drag may carry window `id`: it is shown, and no agent has it.
+    /// Whether a drag may carry window `id`: it is shown, no agent has it, and it
+    /// [may go](Self::may_go_along) where the pointer is.
     pub(in crate::app) fn may_carry(&self, id: WindowId) -> bool {
-        self.windows.shown_at(id).is_some() && !self.agent_blocked(id)
+        self.windows.shown_at(id).is_some()
+            && !self.agent_blocked(id)
+            && self.may_go_along(id, self.pointer_desk())
     }
 
     /// The drag in progress carries window `id` from now on, which [may be](Self::may_carry)
@@ -78,11 +81,21 @@ impl State {
         };
         // A turned window stays where it is under the pointer: the client's offset is one
         // into the window as it knows it, not as it shows.
-        if dragging.stage == Stage::Following
-            && self.fx.window_turn(id) == Default::default()
+        if self.fx.window_turn(id) == Default::default()
             && let Some(rect) = self.held_at(id, offset, dragging.pointer)
-            && self.windows.apply(WmOp::Place(id, rect)).is_ok()
         {
+            self.hold_at(dragging, rect);
+        }
+    }
+
+    /// The move `dragging`, which started, goes on with its window at `rect` under the pointer,
+    /// unless that is to take its own size first.
+    pub(super) fn hold_at(&mut self, dragging: Dragging, rect: Rect<f64, GlobalLogical>) {
+        let id = dragging.window;
+        let desk = self.pointer_desk();
+        let place = WmOp::PlaceOn(id, rect, desk);
+        if dragging.stage == Stage::Following && self.windows.apply(place).is_ok() {
+            self.held_places_go_to(id, rect.origin(), desk);
             self.interactive.drag = Some(Dragging {
                 drag: dragging.drag.rebased(rect, dragging.pointer),
                 ..dragging

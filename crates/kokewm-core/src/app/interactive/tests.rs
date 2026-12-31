@@ -10,6 +10,7 @@ use koke_policy::contract::{
 
 use crate::app::policy::bridge::Effect;
 use crate::assert_census_eq;
+use crate::input::OutputId;
 use crate::testkit::client::{
     ClientToplevel, ResizeEdge, SeatEvent, ShmContents, TestClient, ToplevelConfigure,
 };
@@ -352,6 +353,45 @@ fn straightening_mid_resize_rebases_the_drag_and_anchor_only_once() {
     assert_eq!(configure.size, (94, 64));
     take_size(&mut fixture, &mut client, toplevel, serial, configure.size);
     assert_eq!(window_rect(&fixture), rect(85.0, 79.0, 94.0, 64.0));
+}
+
+/// A turned window its client unmaps as it is resized maps again straight: that resize, held or
+/// let go, places it, and goes on, along its own axes, as one's that was never turned.
+#[test]
+fn a_turned_window_unmapped_as_it_is_resized_maps_again_as_an_upright_one() {
+    let maps_again = |turn: f64, from: (f64, f64), to: (f64, f64), held: bool| {
+        let (mut fixture, mut client, toplevel) = one_window_at(100.0, 100.0);
+        let id = only_window(&fixture);
+        fixture.state_mut().fx_mut().set_rotation(id, turn);
+        mod_press(&mut fixture, BTN_RIGHT, from, &[to]);
+        if !held {
+            fixture.button(BTN_RIGHT, false);
+        }
+        fixture.roundtrip(&mut client).expect("a roundtrip");
+        let asked = last_configure(&client, toplevel).1.size;
+        assert_eq!(asked, (84, 58), "the premise: its top left corner");
+        client.unmap(toplevel).expect("unmapped");
+        fixture.roundtrip(&mut client).expect("a roundtrip");
+        assert!(!fixture.state().windows().is_mapped(id));
+        let (serial, _) = last_configure(&client, toplevel);
+        take_size(&mut fixture, &mut client, toplevel, serial, asked);
+        assert!(fixture.state().windows().is_mapped(id));
+        let placed = window_rect(&fixture);
+        if held {
+            fixture.pointer_by(-3.0, 0.0);
+            fixture.roundtrip(&mut client).expect("a roundtrip");
+            let asked = last_configure(&client, toplevel).1.size;
+            assert_eq!(asked, (87, 58), "on from there");
+            fixture.button(BTN_RIGHT, false);
+        }
+        placed
+    };
+    for held in [true, false] {
+        let upright = maps_again(0.0, (108.0, 108.0), (88.0, 98.0), held);
+        let quarter = std::f64::consts::FRAC_PI_2;
+        let turned = maps_again(quarter, (148.0, 108.0), (158.0, 88.0), held);
+        assert_eq!(turned, upright, "held: {held}");
+    }
 }
 
 #[test]
@@ -739,7 +779,7 @@ fn an_unsnap_ends_the_crossfade_on_its_way() {
     fixture.state_mut().snap_to(
         id,
         rect(0.0, 0.0, 640.0, 800.0),
-        usable,
+        (OutputId(0), usable),
         rect(100.0, 100.0, 64.0, 48.0),
         &mut batch,
     );

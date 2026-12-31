@@ -108,7 +108,7 @@ fn a_batch_s_world_keeps_or_drops_the_home_on_every_case_of_the_shared_table() {
             app_id: String::new(),
             title: String::new(),
             rect: case.start,
-            output: groups::output_of(&case.start, &outputs),
+            output: groups::output_of(&case.start, None, &outputs),
             state: WindowState::Normal,
             minimized: false,
             hidden_by_policy: false,

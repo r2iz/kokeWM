@@ -796,6 +796,7 @@ fn planes_crossfades_and_meshes_that_adapt_match_the_reference() {
                                 place().plane,
                                 Rect::from_edges(50.0, 70.0, 80.0, 90.0).expect("a rect"),
                                 0.3,
+                                koke_render::ops::SqueezeLead::Bottom,
                             ),
                             size: koke_geom::Size::new(88.5, 63.5).expect("a size"),
                             radii: CornerRadii::uniform(4.0),

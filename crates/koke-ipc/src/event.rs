@@ -260,6 +260,9 @@ pub struct OutputInfo {
     pub height: i32,
     /// Whether it shows HDR10 (false: SDR).
     pub hdr: bool,
+    /// Whether it is a virtual one, with no monitor. Absent (an older kokeWM): false.
+    #[serde(rename = "virtual", default)]
+    pub is_virtual: bool,
 }
 
 /// One mapped toplevel. Never its title.
@@ -412,6 +415,7 @@ mod tests {
             width: 2560,
             height: 1440,
             hdr: false,
+            is_virtual: false,
         }
     }
 
@@ -481,7 +485,7 @@ mod tests {
                     "powered": true,
                     "mode": {"width": 3840, "height": 2160, "refresh_mhz": 144000},
                     "scale": 1.5, "transform": "normal", "x": 0, "y": 0, "width": 2560,
-                    "height": 1440, "hdr": false}),
+                    "height": 1440, "hdr": false, "virtual": false}),
             ),
             (
                 Event::OutputRemoved {

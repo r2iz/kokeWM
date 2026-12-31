@@ -37,6 +37,8 @@ pub const MAX_INSET: u32 = 256;
 pub const MAX_EDGE_BAND: u32 = 32;
 /// The most nodes of a decoration cursor's tree (a small tree: m6-plan 4.8).
 pub const MAX_CURSOR_NODES: usize = 64;
+/// The most nodes of an overlay's tree (a small tree, laid out on kokeWM's loop: ADR-047).
+pub const MAX_OVERLAY_NODES: usize = 64;
 
 /// The most atoms of a slot's state space (256 combinations).
 pub const MAX_ATOMS: usize = 8;

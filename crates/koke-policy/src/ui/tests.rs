@@ -8,8 +8,8 @@ use super::check::decoration as check;
 use super::limits::{self, UiCounts};
 use super::patch::{Target, apply};
 use super::{
-    DroppedPatch, DroppedWhy, InvalidImage, InvalidUi, RebuildAnswer, UiApplied, UiChange,
-    UiDeclarations, UiRefusal, check_image,
+    DroppedPatch, DroppedWhy, InvalidImage, InvalidUi, PatchedWindow, RebuildAnswer, ToldNotices,
+    UiApplied, UiChange, UiDeclarations, UiRefusal, check_image,
 };
 use crate::contract::ui::{
     UiAnimation, UiAtom, UiBackdrop, UiBindTarget, UiBinding, UiCase, UiClamp, UiContent,
@@ -2392,7 +2392,15 @@ fn every_image(_: &[u8]) -> bool {
 }
 
 fn run(before: &UiDeclarations, changes: Vec<UiChange>) -> UiApplied {
-    before.apply(&changes, &world(&[1, 2]), &every_image)
+    run_told(before, changes, &())
+}
+
+fn run_told(
+    before: &UiDeclarations,
+    changes: Vec<UiChange>,
+    notices: &impl ToldNotices,
+) -> UiApplied {
+    before.apply(&changes, &world(&[1, 2]), &every_image, notices)
 }
 
 fn declared(changes: Vec<UiChange>) -> UiDeclarations {
@@ -2492,7 +2500,8 @@ fn a_declaration_that_names_an_image_not_held_is_refused() {
         ..UiNode::new(id(4))
     });
     let held = |key: &[u8]| key != [9; 32];
-    let applied = UiDeclarations::default().apply(&[declare(2, 7, 1, Some(d))], &world(&[]), &held);
+    let changes = [declare(2, 7, 1, Some(d))];
+    let applied = UiDeclarations::default().apply(&changes, &world(&[]), &held, &());
     assert_eq!(
         applied.refused,
         [refusal(2, 7, UiRefusal::UnknownImage(vec![9; 32]))]
@@ -2813,6 +2822,93 @@ fn a_window_s_patch_with_a_rebuild_id_answers_applied_or_not() {
     assert_eq!(title_of(&applied.declarations, Some(2)), literal("two"));
 }
 
+/// Notices 10 to 13 of window 1's in slot 7, in that order, the one of `answered` answered last.
+struct Told {
+    answered: Option<u64>,
+}
+
+impl ToldNotices for Told {
+    fn place_of(&self, slot: UiSlotId, window: PolicyWindowId, rebuild_id: u32) -> Option<u64> {
+        let told = (slot, window) == (UiSlotId(7), window_id(1)) && (10..=13).contains(&rebuild_id);
+        told.then_some(u64::from(rebuild_id))
+    }
+
+    fn answered(&self, slot: UiSlotId, window: PolicyWindowId) -> Option<u64> {
+        (self.answered).filter(|_| (slot, window) == (UiSlotId(7), window_id(1)))
+    }
+}
+
+/// The answers to a window's notices may come in any order: the tree of the latest stays, within a
+/// batch as across them, and a patch of no notice stands wherever it comes.
+#[test]
+fn an_answer_to_a_notice_before_the_last_one_answered_is_dropped() {
+    let d = declared(vec![declare(0, 7, 1, Some(plain()))]);
+    let answer = |index, title, id| answering(patch(index, 7, 1, Some(1), set_title(title)), id);
+    let titled = |applied: &UiApplied| title_of(&applied.declarations, Some(1));
+    let applied_of = |applied: &UiApplied| -> Vec<(u32, bool)> {
+        (applied.answers.iter())
+            .map(|answer| (answer.rebuild_id, answer.applied))
+            .collect()
+    };
+    let told = |answered| Told { answered };
+
+    let batch = vec![answer(0, "two", 12), answer(1, "one", 11)];
+    let applied = run_told(&d, batch, &told(None));
+    assert_eq!(titled(&applied), literal("two"));
+    assert_eq!(applied_of(&applied), [(12, true), (11, false)]);
+    assert_eq!(
+        applied.dropped,
+        [DroppedPatch {
+            index: 1,
+            slot: UiSlotId(7),
+            window: window_id(1),
+            why: DroppedWhy::Superseded,
+        }]
+    );
+    assert_eq!(applied.refused, []);
+
+    let d = applied.declarations;
+    for (id, taken) in [(10, false), (12, true), (13, true), (9, false), (14, false)] {
+        let applied = run_told(&d, vec![answer(0, "next", id)], &told(Some(12)));
+        assert_eq!(applied_of(&applied), [(id, taken)]);
+        let shows = literal(if taken { "next" } else { "two" });
+        assert_eq!(titled(&applied), shows, "{id}");
+    }
+    // While none was answered, any is taken, one kokeWM knows nothing of too.
+    for id in [9, 10, 13] {
+        let applied = run_told(&d, vec![answer(0, "late", id)], &told(None));
+        assert_eq!(titled(&applied), literal("late"), "{id}");
+    }
+    let unasked = vec![patch(0, 7, 1, Some(1), set_title("unasked"))];
+    let applied = run_told(&d, unasked, &told(Some(13)));
+    assert_eq!(titled(&applied), literal("unasked"));
+}
+
+/// What the batch applied to the windows is told in its order, though nothing changed by it.
+#[test]
+fn the_windows_patches_applied_are_told_in_order() {
+    let d = declared(vec![declare(0, 7, 1, Some(plain()))]);
+    let d = declared_after(&d, vec![patch(0, 7, 1, Some(1), set_title("one"))]);
+    let patched = |window, rebuild_id| PatchedWindow {
+        slot: UiSlotId(7),
+        window: window_id(window),
+        rebuild_id,
+    };
+    let applied = run(
+        &d,
+        vec![
+            answering(patch(0, 7, 1, Some(1), set_title("one")), 10),
+            patch(1, 7, 1, Some(2), vec![UiOp::Remove(id(1))]),
+            patch(2, 7, 1, Some(2), set_title("two")),
+            patch(3, 7, 1, Some(1), set_title("one")),
+        ],
+    );
+    assert_eq!(
+        applied.patched,
+        [patched(1, Some(10)), patched(2, None), patched(1, None)]
+    );
+}
+
 #[test]
 fn a_slot_s_patch_keeps_the_windows_diffs_that_still_apply() {
     let d = declared(vec![declare(0, 7, 1, Some(with(boxed(4, Vec::new()))))]);
@@ -2872,7 +2968,7 @@ fn a_slot_s_patch_keeps_the_windows_diffs_that_still_apply() {
 fn a_window_s_diff_past_a_cap_on_the_way_after_a_slot_s_patch_no_longer_applies() {
     let three = world(&[1, 2, 3]);
     let run3 = |before: &UiDeclarations, changes: Vec<UiChange>| {
-        before.apply(&changes, &three, &every_image)
+        before.apply(&changes, &three, &every_image, &())
     };
     let d = declared(vec![declare(0, 7, 1, Some(plain()))]);
     // Each diff names node 4, which the slot's tree does not have yet: passed over, taken.
@@ -2948,21 +3044,20 @@ fn a_batch_past_the_whole_budget_is_refused_whole() {
     // 8 slots of 4096 nodes: 32,768, the budget; a ninth node past it.
     let full: Vec<UiChange> = (0..8).map(|n| declare(n, n, 1, Some(wide(4096)))).collect();
     let d = declared(full);
+    let styled = |index, window| {
+        let style = UiSetStyle {
+            id: id(3),
+            state: UiStyleState::Base,
+            style: Some(UiStyle::default()),
+        };
+        patch(index, 0, 1, window, vec![UiOp::SetStyle(style)])
+    };
     let applied = run(
         &d,
         vec![
             declare(0, 100, 1, Some(chain(1))),
-            patch(
-                1,
-                0,
-                1,
-                None,
-                vec![UiOp::SetStyle(UiSetStyle {
-                    id: id(3),
-                    state: UiStyleState::Base,
-                    style: Some(UiStyle::default()),
-                })],
-            ),
+            styled(1, None),
+            answering(styled(2, Some(1)), 10),
         ],
     );
     assert_eq!(
@@ -2970,8 +3065,11 @@ fn a_batch_past_the_whole_budget_is_refused_whole() {
         [
             refusal(0, 100, UiRefusal::Budget("nodes")),
             refusal(1, 0, UiRefusal::Budget("nodes")),
+            refusal(2, 0, UiRefusal::Budget("nodes")),
         ]
     );
+    assert_eq!(applied.patched, [], "no window has a diff of it");
+    assert!(!applied.answers[0].applied);
     assert_eq!(applied.refused[0].reason, Some(DeclarationRefusal::Budget));
     assert_eq!(applied.declarations, d);
     // A batch that forgets as much as it adds stays in the budget.

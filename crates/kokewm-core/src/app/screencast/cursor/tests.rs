@@ -7,7 +7,7 @@
 
 use std::rc::Rc;
 
-use koke_geom::{Point, Rect, Scale120, Size};
+use koke_geom::{Point, Scale120, Size};
 use koke_pipewire::{CursorBitmap, CursorMeta};
 use koke_render::EncodeDamage;
 
@@ -84,7 +84,7 @@ fn capture((side, hotspot): (i32, (i32, i32))) -> CursorCapture {
         hotspot: Point::new(hotspot.0, hotspot.1),
         content: CaptureContent::PolicyCursor {
             picture: SceneCursorDecoration {
-                rect: Rect::from_size(extent),
+                size: extent,
                 replaces: true,
                 brightness: 1.0,
                 picture,
@@ -484,6 +484,12 @@ fn a_themes_image_is_told_without_a_capture() {
     assert_eq!(plain_bitmap(&mut cursor), Some((expected.clone(), (3, 4))));
     assert!(show(&mut cursor, None).is_none(), "hidden");
     let (hidden, _) = plain_bitmap(&mut cursor).expect("the invisible image");
+    assert_eq!(hidden, CursorBitmap::invisible());
+    assert!(show(&mut cursor, None).is_none());
+    assert_eq!(plain_bitmap(&mut cursor), None, "the consumer has it");
+    cursor.forget_image();
+    assert!(show(&mut cursor, None).is_none());
+    let (hidden, _) = plain_bitmap(&mut cursor).expect("its frame may have been taken back");
     assert_eq!(hidden, CursorBitmap::invisible());
     assert!(show(&mut cursor, arrow()).is_none());
     assert_eq!(plain_bitmap(&mut cursor), Some((expected.clone(), (3, 4))));

@@ -35,7 +35,7 @@ use smithay::backend::renderer::element::Id;
 
 use super::{Dragging, Stage};
 use crate::app::State;
-use crate::app::arrange::Batch;
+use crate::app::arrange::{Batch, same_size};
 use crate::app::policy::bridge;
 use crate::app::transitions::TransitionTarget;
 use crate::config::{Rgba8, SnapPreviewConfig};
@@ -43,7 +43,7 @@ use crate::elements::scene::SceneSnapPreview;
 use crate::input::OutputId;
 use crate::wm::interactive::Drag;
 use crate::wm::ops::{WindowMode, WmOp};
-use crate::wm::snap::{SnapArea, SnapTo, Zone, far_enough, zone_at};
+use crate::wm::snap::{Grip, SnapArea, SnapTo, Zone, far_enough, zone_at};
 use crate::wm::{ArrivalTicket, WindowId};
 
 /// Where a drop now would put the moving window: `area` of `output` (its usable area for a
@@ -99,7 +99,7 @@ impl State {
         let target = if far_enough(drag.pointer(), at) {
             let areas: Vec<SnapArea<OutputId>> = self
                 .outputs
-                .iter()
+                .on_desk(self.pointer_desk())
                 .map(|(output, entry)| SnapArea {
                     output,
                     frame: entry.frame.logical_rect().to_f64(),
@@ -171,7 +171,10 @@ impl State {
                 self.windows.remember_restore(id, restore);
                 self.maximize_on(id, preview.output, batch);
             }
-            SnapTo::Part { .. } => self.snap_to(id, preview.area, usable, restore, batch),
+            SnapTo::Part { .. } => {
+                let on = (preview.output, usable);
+                self.snap_to(id, preview.area, on, restore, batch);
+            }
         }
         if let Some(arrival) = arrival {
             batch.arrive(arrival);
@@ -203,6 +206,9 @@ impl State {
         self.windows.set_after_fullscreen(id, WindowMode::Normal);
         if self.windows.mode(id) == Some(WindowMode::Normal) && !snapped {
             if self.follow_restored(id) {
+                if let Some(at) = self.windows.position(id) {
+                    self.held_places_go_to(id, at, self.pointer_desk());
+                }
                 self.interactive.moved = true;
                 self.redraw_scene();
             }
@@ -225,6 +231,27 @@ impl State {
             self.set_mode(id, WindowMode::Normal, &mut batch);
         }
         self.commit_batch(batch);
+        self.restored_goes_along(id, grip, at);
+    }
+
+    /// The pointer went to `at` with window `id`, which waits to go back to its own size
+    /// ([`Stage::Restoring`]). Where it is, or was to go, on another desk than the pointer, it goes
+    /// to the pointer instead; without a place to go to any more (its output went), it follows the
+    /// pointer from now on.
+    pub(super) fn restored_goes_along(
+        &mut self,
+        id: WindowId,
+        grip: Grip,
+        at: Point<f64, GlobalLogical>,
+    ) {
+        let desk = self.pointer_desk();
+        let Some(held) = self.held_place(id) else {
+            self.interactive.moved |= self.follow_restored(id);
+            return;
+        };
+        if self.windows.desk(id) != desk || self.desk_bound_for(id) != desk {
+            self.held_places_go_to(id, grip.origin_for(held.size(), at), desk);
+        }
     }
 
     /// Whether the pointer took window `id` out of its size mode and waits to have it at its
@@ -246,8 +273,10 @@ impl State {
         let (Stage::Held(_), Some(record)) = (dragging.stage, self.windows.get(id)) else {
             return;
         };
-        if self.frame_size(record.window()) != dragging.drag.start().size()
-            && self.follow_restored(id)
+        if !same_size(
+            self.frame_size(record.window()),
+            dragging.drag.start().size(),
+        ) && self.follow_restored(id)
         {
             self.reconstrain_popups(id);
             self.redraw_scene();
@@ -273,7 +302,8 @@ impl State {
         let Ok(rect) = Rect::new(grip.origin_for(size, at), size) else {
             return false;
         };
-        if self.windows.apply(WmOp::Place(id, rect)).is_err() {
+        let desk = self.pointer_desk();
+        if (self.windows.apply(WmOp::PlaceOn(id, rect, desk))).is_err() {
             return false;
         }
         self.interactive.drag = Some(Dragging {

@@ -508,9 +508,11 @@ impl State {
         if !decorated_now(window) {
             return None;
         }
+        let desk = self.windows.desk(id);
         let clips: Vec<OutputClip> = self
             .outputs
-            .lit()
+            .on_desk(desk)
+            .filter(|(_, entry)| entry.lit)
             .map(|(output, entry)| OutputClip {
                 output: entry.frame.logical_rect().to_f64(),
                 clip: self

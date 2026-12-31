@@ -10,17 +10,18 @@ use koke_gpu::census_keys::{
 use koke_resource::census::{CensusChange, CensusKey, CensusSnapshot};
 
 use super::census_keys::{
-    CAPTURE_FRAMES, CAPTURE_OFFSCREENS, CAPTURE_SESSIONS, CAPTURE_WAITS, CLIENT_BUFFERS_IN_FLIGHT,
-    CLIENTS, COLOR_CREATORS, COLOR_IMAGE_DESCRIPTION_OBJECTS, COLOR_SURFACE_PLANS,
-    DMABUF_ATTACHED_UNRELEASED, DMABUF_BUFFERS, DMABUF_NEVER_ATTACHED, DMABUF_RELEASED_IDLE,
-    FENCE_WAITS, IDLE_INHIBITORS, IME_INPUT_METHODS, IME_KEYBOARD_GRABS, IME_POPUPS,
-    IME_TEXT_INPUTS, IME_VIRTUAL_KEYBOARDS, LAYERS, MIRROR_IMAGES, OUTPUT_GLOBALS,
+    CAPTURE_FRAMES, CAPTURE_OFFSCREENS, CAPTURE_REDACTED_SCENES, CAPTURE_SESSIONS, CAPTURE_WAITS,
+    CLIENT_BUFFERS_IN_FLIGHT, CLIENTS, COLOR_CREATORS, COLOR_IMAGE_DESCRIPTION_OBJECTS,
+    COLOR_SURFACE_PLANS, DMABUF_ATTACHED_UNRELEASED, DMABUF_BUFFERS, DMABUF_NEVER_ATTACHED,
+    DMABUF_RELEASED_IDLE, FENCE_WAITS, IDLE_INHIBITORS, IME_INPUT_METHODS, IME_KEYBOARD_GRABS,
+    IME_POPUPS, IME_TEXT_INPUTS, IME_VIRTUAL_KEYBOARDS, LAYERS, MIRROR_IMAGES, OUTPUT_GLOBALS,
     PENDING_DMABUF_IMPORTS, POPUPS, SCANOUT_HOLDS, SCREENCAST_BUFFERS, SCREENCAST_CASTS,
-    SESSION_HANDLES, SHELL_OUTPUT_CONFIGURATIONS, SHELL_OUTPUT_HEADS, SHELL_OUTPUT_MODES,
-    SHELL_OUTPUT_POWERS, SHELL_TOPLEVEL_HANDLES, SHELL_WORKSPACE_HANDLES, SHELL_WORKSPACE_MANAGERS,
-    SURFACES, TOPLEVELS, TTY_OUTPUTS, VIRTUAL_POINTERS,
+    SESSION_HANDLES, SHELL_GAMMA_CONTROLS, SHELL_OUTPUT_CONFIGURATIONS, SHELL_OUTPUT_HEADS,
+    SHELL_OUTPUT_MODES, SHELL_OUTPUT_POWERS, SHELL_TOPLEVEL_HANDLES, SHELL_WORKSPACE_HANDLES,
+    SHELL_WORKSPACE_MANAGERS, SURFACES, TOPLEVELS, TTY_OUTPUTS, VIRTUAL_OUTPUTS, VIRTUAL_POINTERS,
 };
 use super::census_keys::{EI_CONNECTIONS, INPUT_CAPTURES, REMOTE_DESKTOPS};
+use crate::backend::tty::color::ramp::GAMMA_BLOB;
 use crate::backend::tty::color::writer::PROPERTY_BLOB;
 use crate::output::nested::chain::{HOST_BUFFERS, IN_FLIGHT};
 use crate::vk_smithay::cache::{DMABUF_CACHE, SURFACE_TEXTURES, TARGET_CACHE};
@@ -40,7 +41,7 @@ use crate::vk_smithay::renderer::generation::OFFSCREEN_PENDING;
 /// dmabufs whose wl_buffer lives, and those by their release state, are client-scoped
 /// (G1c-sync-12); the dmabufs alive past their wl_buffer (`app.dmabuf_destroyed_alive`) are
 /// kokeWM's holds, in neither scope.
-const CLIENT_SCOPED: [CensusKey; 47] = [
+const CLIENT_SCOPED: [CensusKey; 48] = [
     CLIENTS,
     SURFACES,
     TOPLEVELS,
@@ -83,6 +84,7 @@ const CLIENT_SCOPED: [CensusKey; 47] = [
     SHELL_WORKSPACE_HANDLES,
     SHELL_WORKSPACE_MANAGERS,
     SHELL_OUTPUT_POWERS,
+    SHELL_GAMMA_CONTROLS,
     SESSION_HANDLES,
     IDLE_INHIBITORS,
     REMOTE_DESKTOPS,
@@ -92,11 +94,11 @@ const CLIENT_SCOPED: [CensusKey; 47] = [
 
 /// Kinds owned by outputs: zero once the outputs and their presenters are destroyed (the
 /// TTY's heads too, and the globals of those let go), and the TTY's KMS device let go (its
-/// HDR metadata blobs). The backdrop images of the effects live with the output's scene,
+/// HDR metadata and gamma ramp blobs). The backdrop images of the effects live with the output's scene,
 /// the compositor's own textures with the output's render state (the cursor's and the debug
 /// overlays' images) and scene (the cursor tile). The client buffers the outputs scan out are
 /// held by the outputs, until their CRTCs are turned off (ADR-028 決定 10).
-const OUTPUT_SCOPED: [CensusKey; 12] = [
+const OUTPUT_SCOPED: [CensusKey; 15] = [
     IMAGE_SCENE,
     IMAGE_EFFECT_CACHE,
     IMAGE_COMPOSITOR,
@@ -105,10 +107,13 @@ const OUTPUT_SCOPED: [CensusKey; 12] = [
     HOST_BUFFERS,
     IN_FLIGHT,
     PROPERTY_BLOB,
+    GAMMA_BLOB,
     TTY_OUTPUTS,
+    VIRTUAL_OUTPUTS,
     OUTPUT_GLOBALS,
     SCANOUT_HOLDS,
     MIRROR_IMAGES,
+    CAPTURE_REDACTED_SCENES,
 ];
 
 /// Kinds that a pause of the TTY session leaves as they were while no client acts: what
@@ -279,12 +284,13 @@ mod tests {
     use koke_resource::census::Census;
 
     use super::{
-        CLIENT_SCOPED, ExitStatus, FailedChecks, OFFSCREEN_PENDING, OUTPUT_SCOPED, PROPERTY_BLOB,
-        STABLE_ACROSS_PAUSE, changes_across_pause, check_clients_gone, check_outputs_gone,
+        CLIENT_SCOPED, ExitStatus, FailedChecks, GAMMA_BLOB, OFFSCREEN_PENDING, OUTPUT_SCOPED,
+        PROPERTY_BLOB, STABLE_ACROSS_PAUSE, changes_across_pause, check_clients_gone,
+        check_outputs_gone,
     };
     use crate::app::census_keys::{
         CLIENT_BUFFERS_IN_FLIGHT, CLIENTS, FENCE_WAITS, IDLE_DBUS_HOLDS, IDLE_INHIBITORS,
-        OUTPUT_GLOBALS, PENDING_DMABUF_IMPORTS, POPUPS, SESSION_HANDLES,
+        OUTPUT_GLOBALS, PENDING_DMABUF_IMPORTS, POPUPS, SESSION_HANDLES, SHELL_GAMMA_CONTROLS,
         SHELL_OUTPUT_CONFIGURATIONS, SHELL_OUTPUT_HEADS, SHELL_OUTPUT_MODES, SHELL_OUTPUT_POWERS,
         SHELL_TOPLEVEL_HANDLES, SHELL_WORKSPACE_HANDLES, SHELL_WORKSPACE_MANAGERS, SURFACES,
         TOPLEVELS,
@@ -315,6 +321,22 @@ mod tests {
         assert_eq!(keys, ["kms.property_blob"]);
 
         drop((shown, leaked));
+        assert!(check_outputs_gone(&census.snapshot()).is_ok());
+    }
+
+    /// The blob of a gamma ramp is the driven output's: gone once the KMS device is let go.
+    /// Across a pause it is not compared: kokeWM's own VT switch takes the ramps off, and the
+    /// resume puts them back (ADR-046).
+    #[test]
+    fn a_ramps_blob_is_output_scoped_and_comes_back_after_a_pause() {
+        let census = Census::default();
+        let at_pause = census.snapshot();
+        let shown = census.track(GAMMA_BLOB);
+
+        assert!(changes_across_pause(&at_pause, &census.snapshot()).is_empty());
+        let failure = check_outputs_gone(&census.snapshot()).unwrap_err();
+        assert!(failure.to_string().contains("kms.gamma_blob"), "{failure}");
+        drop(shown);
         assert!(check_outputs_gone(&census.snapshot()).is_ok());
     }
 
@@ -589,6 +611,7 @@ mod tests {
             SHELL_WORKSPACE_HANDLES,
             SHELL_WORKSPACE_MANAGERS,
             SHELL_OUTPUT_POWERS,
+            SHELL_GAMMA_CONTROLS,
             SESSION_HANDLES,
         ] {
             assert!(CLIENT_SCOPED.contains(&key), "{}", key.name());

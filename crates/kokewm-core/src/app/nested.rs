@@ -49,6 +49,7 @@ use smithay::reexports::wayland_server::Display;
 use super::State;
 use super::actions::{self, Launcher};
 use super::agent::Authority;
+use super::capture::redacted::DrawnAs;
 use super::cli::{BackendConfig, LaunchConfig, ValidationMode};
 use super::clock_log;
 use super::control::{BackendControl, ConfigureMode, ControlError};
@@ -81,6 +82,7 @@ use crate::backend::nested::host::{
 use crate::backend::nested::host_input::PointerSpace;
 use crate::backend::nested::{HostError, HostEvent, HostPresentation, NestedWindowConfig};
 use crate::config::ModContext;
+use crate::elements::scene::SceneSnapshot;
 use crate::input::OutputId;
 use crate::output::configure::{DesiredColor, HeadId, KmsStep, Power};
 use crate::output::nested::NestedPresenter;
@@ -174,6 +176,8 @@ pub(crate) struct NestedApp {
     policy_timer: DeadlineTimer<NestedApp>,
     /// Wakes the loop at the capture engine's deadline (a screen cast's frame).
     capture_timer: DeadlineTimer<NestedApp>,
+    /// The virtual outputs' next vblank or timer (`runtime::virtual_heads`).
+    virtual_outputs_timer: DeadlineTimer<NestedApp>,
 }
 
 impl NestedApp {
@@ -330,6 +334,10 @@ impl NestedApp {
             idle_timer: DeadlineTimer::new(handle.clone(), Self::on_idle_timer),
             policy_timer: DeadlineTimer::new(handle.clone(), Self::on_policy_timer),
             capture_timer: DeadlineTimer::new(handle.clone(), Self::on_capture_timer),
+            virtual_outputs_timer: DeadlineTimer::new(
+                handle.clone(),
+                Self::on_virtual_outputs_timer,
+            ),
             recovery_timer: DeadlineTimer::new(handle.clone(), Self::on_recovery_timer),
             handle,
             render_target: None,
@@ -489,6 +497,14 @@ impl NestedApp {
         self.runtime.state_mut().capture_deadline_passed();
     }
 
+    /// The virtual outputs' deadline came (`after_iteration` arms the timer again).
+    fn on_virtual_outputs_timer(&mut self) {
+        self.virtual_outputs_timer.fired();
+        if let Err(e) = self.runtime.virtual_outputs_due() {
+            self.gpu_failed(e);
+        }
+    }
+
     /// The fallback's frame callbacks are due (`after_iteration` arms the timer again).
     fn on_frame_callbacks_timer(&mut self) {
         self.frame_callbacks_timer.fired();
@@ -623,6 +639,7 @@ impl NestedApp {
             self.gpu_failed(e);
         }
         self.after_input();
+        self.runtime.follow_virtual_outputs();
         self.runtime.state_mut().follow_restored_windows();
         // The decorations' loop: their configures, layouts, publications and notices
         // (`app::ui::drive`), before the deadlines and the frames.
@@ -685,11 +702,23 @@ impl NestedApp {
             let decision = self.driver.on_client_frame_request(now);
             self.apply(decision);
         }
+        self.runtime
+            .virtual_outputs_asked(&redraw, rebuilt || self.debug.is_animated());
         for _ in 0..MAX_RENDERS_PER_ITERATION {
             if self.render_target.is_none() || self.stop.is_stopping() {
                 break;
             }
             self.render();
+        }
+        // The outputs with no monitor (ADR-051).
+        if !self.stop.is_stopping() && !self.recovery.blocks_rendering() {
+            let (holds, drawn) = self.runtime.draw_virtual_outputs();
+            for (point, buffers) in holds {
+                self.hold_until(point, buffers);
+            }
+            if let Err(e) = drawn {
+                self.gpu_failed(e);
+            }
         }
         // The captures drawn on offscreens of their own (ADR-010 decision 5).
         if !self.stop.is_stopping() && !self.recovery.blocks_rendering() {
@@ -744,6 +773,14 @@ impl NestedApp {
         let deadline = self.runtime.state().capture_deadline();
         if let Err(e) = self.capture_timer.set(deadline, self.runtime.now()) {
             tracing::error!(error = %e, "cannot arm the capture's timer");
+            self.stop
+                .stop(Stop::Fatal(LaunchErrorKind::EventLoop(e).into()));
+        }
+        // They wait for a rebuild: the iteration that does it arms their timer.
+        let draws = !self.recovery.blocks_rendering();
+        let deadline = draws.then(|| self.runtime.virtual_outputs_deadline());
+        if let Err(e) = (self.virtual_outputs_timer).set(deadline.flatten(), self.runtime.now()) {
+            tracing::error!(error = %e, "cannot arm the virtual outputs' timer");
             self.stop
                 .stop(Stop::Fatal(LaunchErrorKind::EventLoop(e).into()));
         }
@@ -840,6 +877,7 @@ impl NestedApp {
             output.scene_mut(),
             result.as_ref().err(),
         );
+        let drawn_as = DrawnAs::of(output);
         let now = self.runtime.now();
         let mut in_flight = None;
         let mut submitted = None;
@@ -938,6 +976,9 @@ impl NestedApp {
         {
             self.runtime.state_mut().lock_frame_shown(self.output_id);
         }
+        if kind != PresentResultKind::Failed {
+            self.draw_redacted_captures(self.output_id, drawn_as, &snapshot);
+        }
         let decision = self.driver.after_present(kind, &plan, now);
         if kind == PresentResultKind::Failed
             && self.driver.consecutive_failures() > MAX_CONSECUTIVE_FAILURES
@@ -960,6 +1001,22 @@ impl NestedApp {
         self.stats.as_ref()?;
         let completed = self.runtime.completed().ok()?;
         Some(self.frames_in_flight.submitted(point, completed))
+    }
+
+    /// Draws the captures of output `id` that something in `snapshot` is hidden from, which the
+    /// output drew as `drawn_as` says (ADR-045), and keeps what they sample.
+    fn draw_redacted_captures(
+        &mut self,
+        id: OutputId,
+        drawn_as: DrawnAs,
+        snapshot: &SceneSnapshot,
+    ) {
+        if snapshot.redacted.is_empty() || self.recovery.blocks_rendering() {
+            return;
+        }
+        for (point, buffers) in (self.runtime).draw_redacted_captures(id, drawn_as, snapshot) {
+            self.hold_until(point, buffers);
+        }
     }
 
     /// Keeps a frame's client buffers until the GPU completes `point`.

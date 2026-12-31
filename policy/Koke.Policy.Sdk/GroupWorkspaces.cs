@@ -100,8 +100,21 @@ sealed class GroupWorkspaces(int columns, int rows)
         }
         Rejoin(changes);
         Settle(changes);
+        Forget(changes);
         Remember(changes.World);
         Tag(changes);
+    }
+
+    // Drops what is kept of the virtual outputs that went: none comes back, and each share makes one more. Without a
+    // monitor kokeWM tells of no output, whichever virtual ones go on: nothing is known to have gone then.
+    void Forget(Changes changes)
+    {
+        var world = changes.World;
+        if (world.Outputs.Count == 0) return;
+        var connected = world.Outputs.Select(o => Monitor.Of(o.Identity)).ToHashSet();
+        bool stays(Monitor monitor) => !monitor.IsVirtual || connected.Contains(monitor);
+        changes.DeclareGroups([.. world.Groups.Where(g => g.Output is not { } head || stays(Monitor.Of(head)))]);
+        foreach (var gone in _shown.Keys.Where(m => !stays(m)).ToList()) _shown.Remove(gone);
     }
 
     // Puts each window back home into the workspace it had there: one without a home on the
@@ -126,7 +139,8 @@ sealed class GroupWorkspaces(int columns, int rows)
     // it went to, until it goes home or is moved onto another output: only then does it settle
     // (it lost its home since the last world, `_homed`). While its workspace's monitor is away, a
     // window without a home that kokeWM did not move (it hangs over onto another monitor) was not
-    // placed there either: it keeps its workspace, and is in it again when that monitor comes back.
+    // placed there either: it keeps its workspace, and is in it again when that monitor comes back
+    // (a virtual output does not).
     // A window with a home in the workspace of another connected monitor than its home's (taken
     // along there, that monitor went too and came back first) would be hidden where it is: it
     // settles too, and its tag keeps the workspace it goes back to.
@@ -138,7 +152,7 @@ sealed class GroupWorkspaces(int columns, int rows)
             .Where(w => Cell(world, w.Group) is not null)
             .Where(w => w.Home is { } home
                 ? Owner(world, w.Group!.Value) is var owner && connected.Contains(owner) && owner != Monitor.Of(home.Head)
-                : _homed.Contains(w.Id) || connected.Contains(Owner(world, w.Group!.Value)))
+                : _homed.Contains(w.Id) || Owner(world, w.Group!.Value) is var its && (connected.Contains(its) || its.IsVirtual))
             .Select(w => (w.Id, w.Group, Monitor: Monitor.On(world, w.Output), Shown: world.Output(w.Output)?.ActiveGroup))
             .Where(w => w.Monitor is { } on && Cell(world, w.Group, on) is null && Cell(world, w.Shown, on) is not null)
             .ToList();

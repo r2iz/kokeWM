@@ -159,7 +159,7 @@ impl Desk {
             });
             self.mirror.composed();
         }
-        self.mirror.drew(self.around);
+        self.mirror.drew(self.around, None);
         let image = self.mirror.image(self.around.locked);
         let scene = SceneSnapshot {
             mirrored: image.map(|picture| picture.shown.clone()),

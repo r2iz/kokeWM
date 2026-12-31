@@ -17,7 +17,7 @@ use crate::sway::HostRenderer;
 
 /// The privileged globals (`ClientCaps`; the shell protocols' from M6's W2), and the
 /// security-context manager.
-const PRIVILEGED: [&str; 15] = [
+const PRIVILEGED: [&str; 16] = [
     "zwlr_screencopy_manager_v1",
     "ext_image_copy_capture_manager_v1",
     "ext_output_image_capture_source_manager_v1",
@@ -33,6 +33,7 @@ const PRIVILEGED: [&str; 15] = [
     "ext_workspace_manager_v1",
     "zwlr_output_manager_v1",
     "zwlr_output_power_manager_v1",
+    "zwlr_gamma_control_manager_v1",
 ];
 
 #[test]
@@ -78,6 +79,7 @@ fn nested_security_context() {
         "ext_image_copy_capture_manager_v1",
         "ext_foreign_toplevel_list_v1",
         "wp_security_context_manager_v1",
+        "zwlr_gamma_control_manager_v1",
     ] {
         assert!(
             launcher.global_version(interface).is_some(),

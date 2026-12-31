@@ -397,7 +397,8 @@ impl<S: OutputSceneOps, P: OutputPresenter> OutputRenderState<S, P> {
 
     /// Changes the output's mode, scale and transform, replaces the scene (of the new mode
     /// size, as in [`new`](Self::new)) and invalidates. The new scene encodes with the plan
-    /// of the old one. The presenter follows the output's mode on the next present.
+    /// of the old one, through its LUT. The presenter follows the output's mode on the next
+    /// present.
     pub(crate) fn reconfigure(
         &mut self,
         frame: OutputFrame,
@@ -411,6 +412,7 @@ impl<S: OutputSceneOps, P: OutputPresenter> OutputRenderState<S, P> {
         );
         show_frame(&self.output, &frame);
         scene.set_encode(&self.encode);
+        scene.correct_as(&self.scene);
         self.frame = frame;
         self.scene = scene;
         self.cursor_rest = CursorRest::default();
@@ -418,8 +420,8 @@ impl<S: OutputSceneOps, P: OutputPresenter> OutputRenderState<S, P> {
     }
 
     /// The renderer was rebuilt on a new device (ADR-021): `scene`, of the mode size and of
-    /// the new device, replaces the scene and encodes with the output's plan; the overlays'
-    /// images are imported again; the render state is invalidated
+    /// the new device, replaces the scene and encodes with the output's plan, through its LUT;
+    /// the overlays' images are imported again; the render state is invalidated
     /// ([`InvalidateReason::DeviceRebuilt`]), and the next frame queued is composited by the
     /// new device ([`OutputPresenter::composite_next`]: its flip proves the new device, ADR-028
     /// decision 2). The presenter (the KMS chain or the host's buffers) is kept, a flip it
@@ -431,6 +433,7 @@ impl<S: OutputSceneOps, P: OutputPresenter> OutputRenderState<S, P> {
             "the scene has the mode size"
         );
         scene.set_encode(&self.encode);
+        scene.correct_as(&self.scene);
         self.scene = scene;
         self.overlays.forget_images();
         self.invalidate_render_state(InvalidateReason::DeviceRebuilt);
@@ -661,8 +664,8 @@ impl<S: OutputSceneOps, P: OutputPresenter> OutputRenderState<S, P> {
             .flat_map(OutputElement::client_buffers)
             .cloned()
             .collect();
-        // An offered cursor shows in the tile only where the frame draws it (P1); a cursor
-        // of the policy's, never offered, shares the tile with the plain one (m6-plan 4.8).
+        // An offered cursor shows in the tile only where the frame draws it (P1); a decoration
+        // that is not offered with the plain one shares the tile with it (m6-plan 4.8).
         let cursor = elements
             .iter()
             .filter_map(OutputElement::tile_region)

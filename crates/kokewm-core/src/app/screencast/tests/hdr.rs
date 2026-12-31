@@ -13,7 +13,7 @@ const HDR: VideoFormat = VideoFormat {
     ..FORMAT
 };
 
-fn hdr_fixture() -> Fixture {
+pub(super) fn hdr_fixture() -> Fixture {
     let mut fixture = Fixture::new().unwrap();
     let config = crate::config::parse("[capture]\npipewire_hdr = true").unwrap();
     fixture.state_mut().use_config(config);

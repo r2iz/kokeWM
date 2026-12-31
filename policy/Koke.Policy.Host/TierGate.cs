@@ -12,7 +12,8 @@ namespace Koke.Policy.Host;
 /// window's tiled edges, version 6's) is left
 /// out, and so is a later version's message of its own (an image of the UI, version 3); each
 /// kind is warned of once, in the log (kokeWM would refuse it, or drop the whole message it is
-/// in). Version 7 adds nothing a host sends, only what it hears (<see cref="Hears"/>).
+/// in). Version 7 adds nothing a host sends, only what it hears (<see cref="Hears"/>); version 8
+/// adds the overlays and the user's messages.
 /// </summary>
 sealed class TierGate(uint version, TextWriter log, string name)
 {
@@ -21,6 +22,7 @@ sealed class TierGate(uint version, TextWriter log, string name)
     /// <summary>The version of the contract that has <paramref name="command"/>.</summary>
     public static uint VersionOf(W.Command command) => Version5Parts.In(command) ? 5u : command.KindCase switch
     {
+        W.Command.KindOneofCase.ShowOverlay => 8u,
         W.Command.KindOneofCase.WarpCursor or W.Command.KindOneofCase.SetTiled => 6u,
         W.Command.KindOneofCase.Place => TransitionVersion(command.Place.Transition, 1u),
         W.Command.KindOneofCase.SetState => TransitionVersion(command.SetState.Transition, 1u),
@@ -263,7 +265,7 @@ sealed class TierGate(uint version, TextWriter log, string name)
     /// <summary>
     /// Whether the session's version has <paramref name="e"/>: kokeWM sends a session of a lower
     /// version no event of a later one (a ShaderRejected before version 4, a PointerHover before
-    /// version 5, a Bell before version 7), and the host reads none. The host takes an event's
+    /// version 5, a Bell before version 7, a Message before version 8), and the host reads none. The host takes an event's
     /// pointer before it asks (<c>WireMapping.PointerOf</c>), so a PointerHover sent below version 5
     /// would still move the world's pointer; kokeWM sends none there.
     /// </summary>
@@ -274,6 +276,7 @@ sealed class TierGate(uint version, TextWriter log, string name)
             W.Event.KindOneofCase.ShaderRejected => 4u,
             W.Event.KindOneofCase.PointerHover => 5u,
             W.Event.KindOneofCase.Bell => 7u,
+            W.Event.KindOneofCase.Message => 8u,
             _ => 1u,
         };
         if (version >= since) return true;

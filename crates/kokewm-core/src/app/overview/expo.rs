@@ -453,6 +453,23 @@ impl State {
         self.pad_expo_held()
     }
 
+    /// Whether [`Self::begin_pad_expo`] would open an expo on `output`, were the pointer free
+    /// there.
+    pub(crate) fn pad_expo_could_open(&mut self, output: OutputId) -> bool {
+        if !self.is_monitor(output) {
+            return false;
+        }
+        self.follow_declared_overviews();
+        match self.declared_for_action("expo") {
+            Some(id) => self.declared_mode_could_open(id, output),
+            None => {
+                self.built_in_mode_opens("expo")
+                    && self.effects.may_run(HeavyEffect::Expo)
+                    && self.expo_of(output).is_some()
+            }
+        }
+    }
+
     pub(super) fn pad_expo_held(&self) -> bool {
         self.overview
             .declared
@@ -505,18 +522,10 @@ impl State {
     /// pointer (else the focused window's), from the group it shows, unless the output's
     /// groups have no cells on a grid (no policy declared them so) or do not fit on it.
     pub(crate) fn open_expo(&mut self) {
-        let Some(output) = self.pointer_output().or_else(|| {
-            self.windows
-                .focus()
-                .and_then(|id| self.windows.output_of(id))
-        }) else {
+        let Some(output) = self.overview_monitor() else {
             return;
         };
-        let Some(grid) = Grid::new(self.windows.group_cells(output)) else {
-            tracing::debug!(?output, "no expo: the output has no grid of groups");
-            return;
-        };
-        let Some(area) = self.output_frame(output).map(|f| f.logical_rect().to_f64()) else {
+        let Some(expo) = self.expo_of(output) else {
             return;
         };
         if self.overview_shown().is_some() {
@@ -524,14 +533,8 @@ impl State {
             self.open_overview(Mode::Expo, output, None);
             return;
         }
-        let shown = self.windows.shown_group(output);
-        let now = self.clock.now();
-        let Some(expo) = Expo::open(output, area, grid, shown, now) else {
-            tracing::debug!(?output, "no expo: the grid does not fit on the output");
-            return;
-        };
         // Its trial lets it, or it does not open (ADR-027 decisions 12, 13).
-        if !self.admit_heavy(HeavyEffect::Expo, now) {
+        if !self.admit_heavy(HeavyEffect::Expo, self.clock.now()) {
             return;
         }
         self.open_overview(Mode::Expo, output, None);
@@ -539,6 +542,21 @@ impl State {
             self.overview.expo = Some(expo);
             self.redraw_moved();
         }
+    }
+
+    /// The expo that opens on `output` now, if its groups are on a grid that fits there.
+    fn expo_of(&self, output: OutputId) -> Option<Expo> {
+        let Some(grid) = Grid::new(self.windows.group_cells(output)) else {
+            tracing::debug!(?output, "no expo: the output has no grid of groups");
+            return None;
+        };
+        let area = self.output_frame(output)?.logical_rect().to_f64();
+        let shown = self.windows.shown_group(output);
+        let expo = Expo::open(output, area, grid, shown, self.clock.now());
+        if expo.is_none() {
+            tracing::debug!(?output, "no expo: the grid does not fit on the output");
+        }
+        expo
     }
 
     /// A key the expo owns (keyboard_interaction): the arrows move the selection (not past

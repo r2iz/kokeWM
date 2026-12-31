@@ -318,10 +318,7 @@ impl State {
                 .overview_shown()
                 .is_some_and(|(_, output)| output == id)
             || self.windows.output_of(owner) != Some(id)
-            || self
-                .front_fullscreen(&output.frame.logical_rect().to_f64())
-                .first()
-                != Some(&owner)
+            || self.front_fullscreen(id).first() != Some(&owner)
         {
             return None;
         }

@@ -11,7 +11,7 @@
 //! |---|---|---|
 //! | open, close, minimize, restore | zoom, zap, fade | the same |
 //! | open, minimize, restore | squeezimize with a target (a taskbar's, the output's bottom middle) | squeezimize |
-//! | close | squeezimize with a target | none: the built-in ghost draws no squeeze |
+//! | close | squeezimize with a target | none: a ghost squeezes only as its window did when it closed |
 //! | open, close, minimize, restore | squeezimize without a target (no output), slide, crossfade | fade (the built-in look fades) |
 //! | a size state, a snap | crossfade | crossfade |
 //! | a group switch | slide, fade | the same |

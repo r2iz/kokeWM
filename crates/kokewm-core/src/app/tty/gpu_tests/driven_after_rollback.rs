@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! CP-M6-2 E1's reviewer's note (2), J-3929: after a configuration's own rollback drove heads
 //! again in the modes they had (KMS refused a head on the way), the app shows each head as
-//! it is driven, whoever configured: kokectl's change (which then asks the power the app
-//! wants of a head the rollback lit at its next change, J-3932), the activation, and a
+//! it is driven, whoever configured: kokectl's change (which puts a head off again that the
+//! rollback lit and the app wants off), the activation, and a
 //! hotplug (whose configuration goes on from there). Here DP-2 or DP-4 is powered off, and
 //! the rollback lights it again. A head the rollback drove again because the GPU was busy
 //! (ADR-008 decision 7) gets what the app wants of it by a later try, and stays lit meanwhile.
@@ -20,6 +20,7 @@ use super::output_change::{DESK, DP2, DP4, HDMI, heads, mode, on};
 use super::{LIMITS, Session};
 use crate::app::ipc::answer;
 use crate::app::output_change::{OutputChange, OutputChangeError, OutputSet, PowerChange};
+use crate::app::power::PowerAsk;
 use crate::app::profiles::{ModeSpec, OutputSettings};
 use crate::app::tty::outputs::ScanoutModifiers;
 use crate::output::configure::{HeadId, Mode, Power, Shows};
@@ -101,10 +102,10 @@ impl Session {
 }
 
 /// kokectl's change of DP-4's mode, powered off, and KMS refuses its chain in it: refused, and
-/// DP-4, lit by the rollback, is shown on (the app still wants it off); kokectl's next change
-/// (of DP-2) powers it off, with no modeset of its own.
+/// DP-4, which the rollback lights, is off again and shown so; kokectl's next change (of DP-2)
+/// leaves it.
 #[test]
-fn kokectls_change_shows_a_head_its_rollback_lit_as_on() {
+fn kokectls_change_puts_a_head_its_rollback_lit_off_again() {
     let _slot = GpuSlot::acquire();
     let (mut s, _dir) = on(DESK);
     s.power_off("DP-4");
@@ -129,13 +130,9 @@ fn kokectls_change_shows_a_head_its_rollback_lit_as_on() {
         matches!(refused, Err(OutputChangeError::Refused(_))),
         "{refused:?}"
     );
-    assert_eq!(s.power_shown_and_driven(DP4), (Power::On, true));
+    assert_eq!(s.power_shown_and_driven(DP4), (Power::Off, false));
     assert_eq!(s.refresh_shown_and_driven(DP4), (60_000, 60_000));
-    assert_eq!(
-        s.app.desired.get(DP4).expect("wanted").power,
-        Power::Off,
-        "the app still wants it off"
-    );
+    assert_eq!(s.app.desired, s.app.shown);
 
     s.app.kms.accept_chains(DP4.0);
     let scaled = OutputChange {
@@ -187,15 +184,17 @@ fn the_activation_shows_a_head_its_rollback_lit_as_on() {
 }
 
 /// A hotplug (HDMI-A-2 unplugged and plugged again) reads `outputs.toml` again, which asks
-/// DP-2 (powered off) at 30 Hz and DP-4 in 640x480, and KMS refuses every chain of DP-4 in
-/// it: the rollback lights DP-2 again in its 60 Hz, and the hotplug's configuration goes on
-/// from the heads as driven: DP-4 stays off, DP-2 is made in its 30 Hz and powered off, as
-/// shown.
+/// DP-2 (powered off for the idleness) at 30 Hz and DP-4 in 640x480, and KMS refuses every chain
+/// of DP-4 in it: the rollback lights DP-2 again in its 60 Hz, and the hotplug's configuration
+/// goes on from the heads as driven: DP-4 stays off, for DP-2 shows the desktop once the user is
+/// back, and DP-2 is made in its 30 Hz and powered off, as shown.
 #[test]
 fn a_hotplug_goes_on_from_the_heads_its_rollback_drove() {
     let _slot = GpuSlot::acquire();
     let (mut s, dir) = on(DESK);
-    s.power_off("DP-2");
+    let monitor = s.app.monitor_of("DP-2").expect("connected");
+    (s.app.power_monitors(&[(monitor, PowerAsk::IdleOff)], false)).expect("powered off");
+    s.until_no_flip_pending("the head is turned off");
     fs::write(dir.path().join("outputs.toml"), ELSEWHERE).expect("written");
     s.app
         .kms

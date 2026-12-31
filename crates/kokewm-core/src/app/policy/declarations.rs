@@ -32,7 +32,9 @@ use koke_policy::contract::{
 use koke_policy::cursor::{CursorApplied, CursorChange, CursorDeclarations};
 use koke_policy::declarations::{Declared, Setting, builtin_snap_zones};
 use koke_policy::effect::EffectChange;
-use koke_policy::ui::{DroppedWhy, KnownImages, UiApplied, UiChange, UiDeclarations};
+use koke_policy::ui::{
+    DroppedWhy, KnownImages, PatchedWindow, ToldNotices, UiApplied, UiChange, UiDeclarations,
+};
 use koke_time::MonoTime;
 
 use crate::app::line_budget::{Held as LineHeld, LineBudget};
@@ -139,7 +141,8 @@ impl Held {
             self.cursors = applied.declarations;
         }
         if !ui.is_empty() {
-            let applied = self.ui.apply(&ui, world, images);
+            // The windows draw none of it, and none is asked for.
+            let applied = self.ui.apply(&ui, world, images, &());
             if !applied.refused.is_empty() {
                 tracing::debug!(
                     refused = applied.refused.len(),
@@ -166,6 +169,7 @@ fn why_named(why: DroppedWhy) -> &'static str {
     match why {
         DroppedWhy::Stale => "stale",
         DroppedWhy::UnknownWindow => "unknown_window",
+        DroppedWhy::Superseded => "superseded",
         DroppedWhy::NoLongerApplies => "no_longer_applies",
     }
 }
@@ -177,6 +181,7 @@ fn tell_drops_held(window: Option<PolicyWindowId>, held: &LineHeld<&'static str>
         window = %window.map_or_else(|| "none".to_owned(), |w| super::bridge::window(w).to_string()),
         stale = held.of(why_named(DroppedWhy::Stale)),
         unknown_window = held.of(why_named(DroppedWhy::UnknownWindow)),
+        superseded = held.of(why_named(DroppedWhy::Superseded)),
         no_longer_applies = held.of(why_named(DroppedWhy::NoLongerApplies)),
         "kokeWM held back lines of dropping a window's UI patch"
     );
@@ -227,6 +232,8 @@ pub(crate) struct UiTaken {
     pub(crate) changed: bool,
     /// The windows' patches that answer rebuild notices.
     pub(crate) answers: Vec<koke_policy::ui::RebuildAnswer>,
+    /// The windows' patches applied, in their order.
+    pub(crate) patched: Vec<PatchedWindow>,
 }
 
 /// What a batch's effect commands did, as the app tells the policy and the copy.
@@ -509,13 +516,15 @@ impl Declarations {
     }
 
     /// Takes what a batch's UI commands (`changes`, in its order) do to the UI, checked
-    /// against `world` and the images held (`koke_policy::ui`'s table), at `now`: each
-    /// window's patch dropped is logged within the window's budget of lines.
+    /// against `world`, the images held and the rebuild notices told (`koke_policy::ui`'s
+    /// table), at `now`: each window's patch dropped is logged within the window's budget of
+    /// lines.
     pub(crate) fn take_ui(
         &mut self,
         changes: &[UiChange],
         world: &World,
         images: &impl KnownImages,
+        notices: &impl ToldNotices,
         now: MonoTime,
     ) -> UiTaken {
         if changes.is_empty() {
@@ -526,7 +535,8 @@ impl Declarations {
             refused,
             dropped,
             answers,
-        } = self.ui.apply(changes, world, images);
+            patched,
+        } = self.ui.apply(changes, world, images, notices);
         // INFO: a stale answer among them is S11's s11-glass's (m6-s11 2.1). One line each
         // comes from the host's messages: a window writes HOST_LINES of them a period.
         for dropped in &dropped {
@@ -558,6 +568,7 @@ impl Declarations {
             refused,
             changed,
             answers,
+            patched,
         }
     }
 
@@ -977,13 +988,14 @@ mod tests {
             &[declare_slot(0, 7, 1), declare_slot(1, 8, 0)],
             &world(),
             &every_image,
+            &(),
             MonoTime::ORIGIN,
         );
         assert!(taken.changed);
         assert_eq!(taken.refused.len(), 1, "revision 0 is refused");
         assert_eq!(taken.refused[0].index, 1);
         assert_eq!(slots(declarations.ui()), [(7, 1)]);
-        let unchanged = declarations.take_ui(&[], &world(), &every_image, MonoTime::ORIGIN);
+        let unchanged = declarations.take_ui(&[], &world(), &every_image, &(), MonoTime::ORIGIN);
         assert!(!unchanged.changed && unchanged.refused.is_empty());
     }
 
@@ -996,6 +1008,7 @@ mod tests {
             &[declare_slot(0, 7, 1), window_patch(7, 1)],
             &world(),
             &every_image,
+            &(),
             MonoTime::ORIGIN,
         );
         assert_eq!(declarations.ui().diffs_of(UiSlotId(7)).count(), 1);
@@ -1015,6 +1028,7 @@ mod tests {
             &[declare_slot(0, 7, 1)],
             &world(),
             &every_image,
+            &(),
             MonoTime::ORIGIN,
         );
         declarations.hand_over();
@@ -1032,6 +1046,7 @@ mod tests {
             &[declare_slot(0, 7, 1)],
             &world(),
             &every_image,
+            &(),
             MonoTime::ORIGIN,
         );
         declarations.hand_over();
@@ -1058,6 +1073,7 @@ mod tests {
             &[declare_slot(0, 7, 1), window_patch(7, 1)],
             &world(),
             &every_image,
+            &(),
             MonoTime::ORIGIN,
         );
         let stale = |declarations: &mut Declarations, n: u32| {
@@ -1066,6 +1082,7 @@ mod tests {
                     &[window_patch(7, 5)],
                     &world(),
                     &every_image,
+                    &(),
                     MonoTime::ORIGIN,
                 );
             }

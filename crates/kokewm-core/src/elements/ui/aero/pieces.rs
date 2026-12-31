@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Where a glass draws and what it reads, in the output's physical px: its pieces (its box
-//! but what is left out under the client) and their reach.
+//! but what is left out under the client, there and where an effect maps it) and their reach.
 
-use koke_geom::{Affine2, Framebuffer, OutputPhysical, Point, Rect, Size};
+use koke_geom::{Framebuffer, Homography, OutputPhysical, Rect, Size};
 use koke_render::ops::BlurFilter;
 use koke_ui::UiScene;
 use smithay::utils::{Physical, Rectangle};
 
 use crate::elements::{effect::Radii, layer::ClientClip, ui::UiPlace};
-use crate::geom_bridge::rect_to_smithay;
+use crate::geom_bridge::{rect_from_smithay, rect_to_smithay};
 
 /// The most pieces of one glass: past them it draws the pieces' bounds whole (what is not
 /// sure is drawn).
@@ -140,6 +140,7 @@ pub(super) fn client_hole(client: Rectangle<i32, Physical>, radii: Radii) -> Cli
 }
 
 /// At most five horizontal bands remain after cutting the four corner squares.
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct ClientHole {
     rects: [Rectangle<i32, Physical>; 5],
     len: usize,
@@ -155,6 +156,16 @@ impl ClientHole {
 
     pub(super) fn as_slice(&self) -> &[Rectangle<i32, Physical>] {
         &self.rects[..self.len]
+    }
+
+    /// The same hole moved by `by`; `None` if it does not fit the coordinates.
+    pub(super) fn moved(&self, by: (i32, i32)) -> Option<Self> {
+        let mut moved = self.clone();
+        for rect in moved.rects.iter_mut().chain([&mut moved.client]) {
+            rect.loc.x = rect.loc.x.checked_add(by.0)?;
+            rect.loc.y = rect.loc.y.checked_add(by.1)?;
+        }
+        Some(moved)
     }
 
     /// The hole of the same client with every corner square as large as its largest (at most
@@ -178,25 +189,28 @@ pub(super) fn hole_for<T>(
     client_hole(rect, radii)
 }
 
-/// The client area of `scene` at `place` where `map` (fx's, of a window it draws mapped: no
-/// turn; judgment-log 136) draws it, in whole px, its edges rounded as [`client_rect`]'s are.
+/// Where `map` (fx's, of a window it draws mapped: judgment-log 136) draws the client area
+/// `client`, in whole px, its edges rounded as [`client_rect`]'s are: the box around it, of one
+/// that is turned or tilted.
 pub(crate) fn mapped_client_hole(
     client: Rectangle<i32, Physical>,
-    map: &Affine2<OutputPhysical>,
+    map: &Homography<OutputPhysical, OutputPhysical>,
 ) -> Rectangle<i32, Physical> {
-    let Ok(client) = crate::geom_bridge::rect_from_smithay(client) else {
-        return Rectangle::default();
-    };
-    let client = client.to_f64();
-    let corner = |x: f64, y: f64| {
-        let p = map.map(Point::new(x, y));
-        (p.x(), p.y())
-    };
-    let (a, b) = (
-        corner(client.left(), client.top()),
-        corner(client.right(), client.bottom()),
-    );
-    rounded((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1)))
+    let there = || map.project(rect_from_smithay(client).ok()?.to_f64()).ok();
+    there().map_or_else(Rectangle::default, |quad| {
+        let bounds = quad.bounds();
+        rounded(
+            (bounds.left(), bounds.top()),
+            (bounds.right(), bounds.bottom()),
+        )
+    })
+}
+
+/// Whether `map` keeps an upright rectangle as it stands: it scales and moves it (no turn, not
+/// by half a turn either, no tilt).
+pub(super) fn keeps_upright(map: &Homography<OutputPhysical, OutputPhysical>) -> bool {
+    let [[sx, b, _], [c, sy, _], _] = map.rows();
+    map.is_affine() && b == 0.0 && c == 0.0 && sx > 0.0 && sy > 0.0
 }
 
 /// The whole px between the edges at `top_left` and `bottom_right`, each rounded to the

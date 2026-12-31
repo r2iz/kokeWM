@@ -24,7 +24,7 @@ use super::{LIMITS, Session, one_line};
 use crate::app::ipc::answer;
 use crate::app::tty::power::HeadPower;
 use crate::backend::tty::lease::LeaseKms as _;
-use crate::output::configure::{HeadId, Mode, Shows};
+use crate::output::configure::{HeadId, Mode, Power, Shows};
 use crate::testkit::client::{ClientLease, LeaseAnswer, TestClient};
 use crate::testkit::fake_color_kms::dp2;
 use crate::testkit::log_capture::capture;
@@ -67,7 +67,7 @@ impl Session {
     }
 
     /// The machine announces a sleep, and may sleep once every head is off.
-    fn every_head_to_sleep(&mut self) {
+    pub(super) fn every_head_to_sleep(&mut self) {
         let (mut logind, delay) = Logind::new();
         self.app.runtime.state_mut().prepare_for_sleep(delay);
         self.until_app("the machine may sleep", |_| logind.is_let_go());
@@ -75,7 +75,7 @@ impl Session {
     }
 
     /// The driven heads that are on, and whose output, if they show one, clients see lit.
-    fn heads_on(&self) -> Vec<HeadId> {
+    pub(super) fn heads_on(&self) -> Vec<HeadId> {
         let outputs = &self.app.runtime.state().outputs;
         let on = self.app.heads.iter().filter(|(_, h)| {
             let seen = outputs.get(h.id).is_none_or(|o| o.lit && o.powered);
@@ -88,7 +88,10 @@ impl Session {
     fn until_both_are_lit(&mut self, what: &str) {
         self.until_app(what, |s| s.heads_on() == [DP2, DP4]);
         self.until_no_flip_pending(what);
-        assert_eq!(self.app.wishes.asleep().count(), 0, "{what}");
+        let heads = self.app.configured.heads();
+        let desired = self.app.wishes.desired(heads);
+        let mut wanted = heads.iter().filter_map(|head| desired.enabled(head.id));
+        assert!(wanted.all(|output| output.power == Power::On), "{what}");
     }
 
     fn dp4_mirrors(&mut self, source: Option<&str>) {

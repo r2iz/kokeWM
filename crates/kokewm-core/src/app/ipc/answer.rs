@@ -24,9 +24,11 @@ use koke_timing::{Early, FlickerPolicyMode, Start};
 
 use super::blur_status::{BlurStatus, output_blur};
 use super::decorations::{self, Mapped, ShowsDecorations};
+use super::input_devices::input_devices;
+use super::share;
 use super::shell;
 use crate::app::State;
-use crate::app::census_keys::CAPTURE_OFFSCREENS;
+use crate::app::census_keys::{CAPTURE_OFFSCREENS, CAPTURE_REDACTED_SCENES};
 use crate::app::color::report::SurfaceRole;
 use crate::app::config::ReloadError;
 use crate::app::control::ControlError;
@@ -34,12 +36,14 @@ use crate::app::deferred::AppData;
 use crate::app::effects::{Effect, Scope};
 use crate::app::frame_counts::{Attempt, FrameCounts};
 use crate::app::frame_times::RecentFrame;
+use crate::app::input::report::DeviceReports;
 use crate::app::output_change::{
     MirrorChange, OutputChange, OutputChangeError, OutputSet, PowerChange, ShownMirror,
     TestedOutputs,
 };
 use crate::app::output_config::ConfigureOutputsError;
 use crate::app::outputs::{OutputEntry, Outputs};
+use crate::app::policy::messages::NotSent;
 use crate::app::policy::toplevel::TaskbarAction;
 use crate::app::profiles::{ModeSpec, OutputSettings};
 use crate::app::redraw::DamageCause;
@@ -121,6 +125,12 @@ pub(crate) trait IpcTarget: AppData {
     /// 146.3). None unless a backend overrides it.
     fn frame_counts(&self) -> Vec<(OutputId, FrameCounts)> {
         Vec::new()
+    }
+
+    /// The first `most` of the seat's input devices, and what each took (`input-devices`).
+    /// None unless a backend reads devices itself (TTY).
+    fn input_devices(&self, _most: usize) -> DeviceReports {
+        DeviceReports::default()
     }
 
     /// The VRR of `head` (`output status`, m5a-plan 4.6); `None` where the backend drives
@@ -220,6 +230,10 @@ pub(crate) fn answer(target: &mut impl IpcTarget, request: Request) -> Response 
         } => shell::toplevel_request(target.state_mut(), &id, |state, id| {
             state.send_window(id, workspace.map(GroupId), output.as_deref())
         }),
+        Request::ShareWindow { id } => share::window(target.state_mut(), &id),
+        Request::ShareOutput { output } => share::output(target.state_mut(), output.as_deref()),
+        Request::ShareNothing => share::nothing(target.state_mut()),
+        Request::ShareStatus => Response::ok(&share::status(target.state_mut())),
         Request::SessionExit => shell::session_exit(target),
         Request::WorkspaceList => Response::ok(&shell::workspace_list(target.state_mut())),
         Request::WorkspaceActivate { id } => shell::workspace_activate(target.state_mut(), id),
@@ -233,6 +247,7 @@ pub(crate) fn answer(target: &mut impl IpcTarget, request: Request) -> Response 
         ),
         Request::Outputs => Response::ok(&outputs(target)),
         Request::ConfigReload => reload_config(target.state_mut()),
+        Request::InputDevices => Response::ok(&input_devices(target)),
         Request::ShortcutsList => Response::ok(&target.state_mut().global_shortcuts_list()),
         Request::OutputScale {
             output,
@@ -319,6 +334,7 @@ pub(crate) fn answer(target: &mut impl IpcTarget, request: Request) -> Response 
             ServiceId::PolicyHost,
             "kokeWM runs no policy process to restart (see [policy] source and host)",
         ),
+        Request::PolicyMessage { name, body } => policy_message(target.state_mut(), name, body),
         Request::ScreenshotWindow { window, shadow } => {
             screenshot_window(target.state_mut(), window.as_deref(), shadow)
         }
@@ -659,10 +675,15 @@ fn captures(state: &mut State) -> reply::Captures {
         })
         .collect();
     let snapshot = state.census.snapshot();
-    let buffer_bytes = [CAPTURE_BUFFERS, CAPTURE_READBACK, CAPTURE_OFFSCREENS]
-        .into_iter()
-        .map(|key| snapshot.bytes(key))
-        .sum();
+    let buffer_bytes = [
+        CAPTURE_BUFFERS,
+        CAPTURE_READBACK,
+        CAPTURE_OFFSCREENS,
+        CAPTURE_REDACTED_SCENES,
+    ]
+    .into_iter()
+    .map(|key| snapshot.bytes(key))
+    .sum();
     reply::Captures {
         sessions,
         buffer_bytes,
@@ -1416,6 +1437,19 @@ fn restart(target: &mut impl IpcTarget, svc: ServiceId, missing: &str) -> Respon
     }
 }
 
+/// `policy message`: sends it to the policy process, or says why it was not sent.
+fn policy_message(state: &mut State, name: String, body: String) -> Response {
+    let Err(error) = state.send_policy_message(name, body) else {
+        return Response::ok(&());
+    };
+    let code = match &error {
+        NotSent::Invalid(_) => ErrorCode::BadRequest,
+        NotSent::OldHost(_) => ErrorCode::Unsupported,
+        NotSent::NoHost(_) | NotSent::TooMany => ErrorCode::Refused,
+    };
+    Response::error(code, error.to_string())
+}
+
 /// `config reload`: reads the configuration again, as a save of its file does. When it
 /// cannot be used, the current one stays and the error says why: there is no directory
 /// (`unsupported`), no file (`not_found`), a file kokeWM cannot read (`failed`) or one it
@@ -1523,6 +1557,7 @@ fn output(entry: &OutputEntry, color: DesiredColor) -> reply::Output {
         height: logical.height(),
         hdr,
         sdr_white,
+        is_virtual: entry.is_virtual,
     }
 }
 
@@ -1568,6 +1603,7 @@ mod tests {
         ColorOverrides, ConfigureError, DesiredColor, HeadId, PlanError, Power,
     };
     use crate::output::vrr::VrrMode;
+    use crate::testkit::fake_policy::FakePolicy;
     use crate::testkit::fixture::Fixture;
 
     /// A loop data around a fixture's state: it records what the requests that act ask of
@@ -1609,6 +1645,8 @@ mod tests {
             crate::input::OutputId,
             crate::app::frame_counts::FrameCounts,
         )>,
+        /// What `input_devices` hands out.
+        devices: Vec<crate::app::input::report::DeviceReport>,
     }
 
     impl Target {
@@ -1633,6 +1671,7 @@ mod tests {
                 unchecked: Vec::new(),
                 blur: Vec::new(),
                 counts: Vec::new(),
+                devices: Vec::new(),
             }
         }
 
@@ -1652,6 +1691,13 @@ mod tests {
     }
 
     impl IpcTarget for Target {
+        fn input_devices(&self, most: usize) -> crate::app::input::report::DeviceReports {
+            crate::app::input::report::DeviceReports {
+                first: self.devices.iter().take(most).cloned().collect(),
+                more: self.devices.len().saturating_sub(most),
+            }
+        }
+
         fn change_output(&mut self, change: &OutputChange) -> Result<(), OutputChangeError> {
             self.changes.push(change.clone());
             self.refusal.take().map_or(Ok(()), Err)
@@ -2994,6 +3040,7 @@ mod tests {
                 height: size.1,
                 hdr: false,
                 sdr_white: None,
+                is_virtual: false,
             }
         };
         assert_eq!(
@@ -3328,6 +3375,48 @@ mod tests {
         );
     }
 
+    /// A message no policy process can take says why (one it takes: `policy::tests::tier8`).
+    #[test]
+    fn a_message_without_a_policy_process_is_refused() {
+        let mut target = Target::with_one_output();
+        let message = |name: &str| Request::PolicyMessage {
+            name: name.into(),
+            body: "42".into(),
+        };
+        let answered = |target: &mut Target, name| error(target.answer(message(name)));
+        let (code, why) = answered(&mut target, "volume");
+        assert_eq!(code, ErrorCode::Refused);
+        assert!(why.contains("no policy process answers"), "{why}");
+        target.state_mut().policy_given_up();
+        let (code, why) = answered(&mut target, "volume");
+        assert_eq!(code, ErrorCode::Refused);
+        assert!(why.contains("gave up"), "{why}");
+        assert_eq!(answered(&mut target, "").0, ErrorCode::BadRequest);
+        assert_eq!(answered(&mut target, "a\nb").0, ErrorCode::BadRequest);
+    }
+
+    /// A message is answered for once the connection to the policy process took it, so
+    /// `kokectl` ends with an error where that broke.
+    #[test]
+    fn a_message_the_connection_does_not_take_is_refused() {
+        let mut target = Target::with_one_output();
+        let (ours, mut host) = FakePolicy::pair().expect("a socket pair");
+        let conn = target.state_mut().connect_policy(ours).expect("connected");
+        host.hello_in(8);
+        assert!(target.state_mut().policy_readable(conn));
+        let message = || Request::PolicyMessage {
+            name: "volume".into(),
+            body: "42".into(),
+        };
+        assert_eq!(target.answer(message()), Response::Ok(Value::Null));
+
+        // The host goes, which no loop has seen yet.
+        drop(host);
+        let (code, why) = error(target.answer(message()));
+        assert_eq!(code, ErrorCode::Refused);
+        assert!(why.contains("connection to the policy process"), "{why}");
+    }
+
     /// m2-plan 4.8 (O3 with I5): `ime restart` whose start check refuses (another fcitx5
     /// owns the bus name) is `refused`, with the reason.
     #[test]
@@ -3638,6 +3727,192 @@ mod tests {
         target.allow_gpu_lost = true;
         assert_eq!(ok(target.answer(Request::DebugGpuLost)), Value::Null);
         assert_eq!(target.gpu_lost_injections, 1);
+    }
+
+    /// ADR-049: `input-devices` tells what each device is, the entries for it, what it took,
+    /// and what a tablet spans; a backend that reads no devices has none.
+    #[test]
+    fn input_devices_tells_what_each_is_set_to_and_what_a_tablet_spans() {
+        use crate::app::input::report::{DeviceReport, SettingReport};
+        use crate::input::switch::Switch;
+        use crate::input::tablet::TabletInfo;
+        use crate::input::touch::{FingerAction, FingerChange, TouchFrame};
+        use crate::input::{DeviceId, DeviceInfo, InputEvent, Integration};
+
+        let mut target = Target::new(Fixture::two_outputs().unwrap());
+        let list = |target: &mut Target| -> Vec<reply::InputDevice> {
+            let list: reply::InputDevices =
+                reply::decode(ok(target.answer(Request::InputDevices))).unwrap();
+            assert_eq!(list.left_out, 0);
+            list.devices
+        };
+        assert_eq!(list(&mut target), []);
+
+        let text = "[[input.device]]\nname = 'nothing'\n\
+                    [[input.device]]\nkind = 'tablet'\ntablet = { output = 'away' }";
+        let config = crate::config::parse(text).expect("valid");
+        target.fixture.use_config(config);
+        let mouse = DeviceInfo {
+            pointer: true,
+            usb_id: Some((0x046d, 0xc08b)),
+            integration: Integration::External,
+            ..DeviceInfo::new(DeviceId(1), "a\u{1b}[2J mouse")
+        };
+        let tablet = DeviceInfo {
+            size_mm: Some([224.0, 148.0]),
+            tablet: Some(TabletInfo::default()),
+            ..DeviceInfo::new(DeviceId(2), "a tablet")
+        };
+        let lid = DeviceInfo {
+            lid: true,
+            ..DeviceInfo::new(DeviceId(3), "a lid")
+        };
+        let panel = DeviceInfo {
+            touch: true,
+            ..DeviceInfo::new(DeviceId(4), "a panel")
+        };
+        for placed in [&tablet, &panel] {
+            (target.fixture).inject(InputEvent::DeviceAdded(placed.clone()));
+        }
+        let refused = Some("the device does not support it".to_owned());
+        target.devices = vec![
+            DeviceReport {
+                info: mouse,
+                settings: vec![SettingReport {
+                    key: "natural_scroll",
+                    value: "true".into(),
+                    refused: refused.clone(),
+                }],
+                switches: Vec::new(),
+                waits: false,
+            },
+            DeviceReport {
+                info: tablet,
+                settings: Vec::new(),
+                switches: Vec::new(),
+                waits: false,
+            },
+            DeviceReport {
+                info: lid,
+                settings: Vec::new(),
+                switches: vec![(Switch::Lid, true)],
+                waits: false,
+            },
+            DeviceReport {
+                info: panel,
+                settings: Vec::new(),
+                switches: Vec::new(),
+                waits: false,
+            },
+        ];
+        let devices = list(&mut target);
+        assert_eq!(
+            devices[0],
+            reply::InputDevice {
+                name: "a\u{fffd}[2J mouse".into(),
+                vendor: Some(0x046d),
+                product: Some(0xc08b),
+                kinds: vec!["mouse".into()],
+                integration: Some("external".into()),
+                settings: vec![reply::InputSetting {
+                    key: "natural_scroll".into(),
+                    value: "true".into(),
+                    refused,
+                }],
+                ..reply::InputDevice::default()
+            }
+        );
+        assert_eq!(devices[1].kinds, ["tablet"]);
+        assert_eq!(devices[1].entries, [1]);
+        assert_eq!(devices[2].kinds, ["switch"]);
+        let closed = reply::InputSwitch {
+            name: "lid".into(),
+            on: true,
+        };
+        assert_eq!(devices[2].switches, [closed]);
+        let mapping = |output: Option<&str>, reason: &str| {
+            Some(reply::InputMapping {
+                output: output.map(Into::into),
+                reason: reason.into(),
+            })
+        };
+        assert_eq!(devices[1].mapping, mapping(None, "not-connected"));
+        let output = |device: &reply::InputDevice| {
+            let mut settings = device.settings.iter();
+            settings
+                .find(|s| s.key == "output")
+                .map(|s| s.value.clone())
+        };
+        assert_eq!(output(&devices[1]).as_deref(), Some("\"away\""));
+        assert_eq!(devices[3].kinds, ["touchscreen"]);
+        assert_eq!(devices[3].mapping, mapping(None, "own-unknown"));
+        assert_eq!(output(&devices[3]).as_deref(), Some("\"auto\""));
+
+        let second = (target.state_mut().outputs.iter()).nth(1).unwrap();
+        let second = second.1.output.name();
+        let text = format!("[input.tablet]\noutput = '{second}'");
+        let config = crate::config::parse(&text).expect("valid");
+        target.fixture.use_config(config);
+        let devices = list(&mut target);
+        assert!(devices[1].entries.is_empty());
+        assert_eq!(devices[1].mapping, mapping(Some(&second), "configured"));
+        assert!(!devices[1].waits);
+
+        // A reload while a finger is on the panel, and the mouse's in libinput's hands.
+        let down = TouchFrame {
+            screen: DeviceId(4),
+            changes: vec![FingerChange {
+                slot: 0,
+                action: FingerAction::Down([0.5, 0.5]),
+            }],
+            time_us: 0,
+        };
+        target.fixture.inject(InputEvent::Touch(down));
+        let config = crate::config::parse("[input.touch]\noutput = 'focused'").expect("valid");
+        target.fixture.use_config(config);
+        target.devices[0].waits = true;
+        let devices = list(&mut target);
+        let waits: Vec<bool> = devices.iter().map(|device| device.waits).collect();
+        assert_eq!(waits, [true, false, false, true]);
+        assert_eq!(output(&devices[3]).as_deref(), Some("\"auto\""), "as it is");
+    }
+
+    /// Very many devices, each with a long list of entries for it: the answer goes on one line,
+    /// and says how many devices are not on it.
+    #[test]
+    fn input_devices_lists_those_that_fit_the_line() {
+        use crate::app::input::report::DeviceReport;
+        use crate::input::{DeviceId, DeviceInfo};
+
+        let mut target = Target::with_one_output();
+        let device = |id| DeviceReport {
+            info: DeviceInfo::new(DeviceId(id), "one of many"),
+            settings: Vec::new(),
+            switches: Vec::new(),
+            waits: false,
+        };
+        let listed = |target: &mut Target| {
+            let mut codec = koke_ipc::LineCodec::default();
+            let answer = target.answer(Request::InputDevices);
+            let line = codec.encode(&answer).expect("it fits on a line");
+            codec.push(&line);
+            let answer = codec.next_value().expect("JSON").expect("a line");
+            let list: reply::InputDevices = reply::decode(ok(answer)).expect("devices");
+            (list, line.len())
+        };
+        target.devices = (0..300).map(device).collect();
+        let (list, _) = listed(&mut target);
+        assert_eq!((list.devices.len(), list.left_out), (256, 44));
+
+        let text = "[[input.device]]\nname = '*'\n".repeat(1100);
+        let config = crate::config::parse(&text).expect("valid");
+        target.fixture.use_config(config);
+        let (list, line) = listed(&mut target);
+        assert!(list.devices.len() < 256, "or this tests nothing");
+        assert_eq!(list.devices.len() + list.left_out, 300);
+        assert_eq!(list.devices[0].entries.len(), 1100, "each is told whole");
+        let another = serde_json::to_vec(&list.devices[0]).unwrap().len();
+        assert!(line + another > koke_ipc::MAX_LINE, "it is full");
     }
 
     /// m5a-plan 4.6: `output status` tells each output's VRR, as the backend drives it, in

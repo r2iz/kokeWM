@@ -31,7 +31,8 @@ use crate::backend::tty::atomic_plan::{
 use crate::backend::tty::color::request::BlobId;
 use crate::backend::tty::color::writer::ColorWriter;
 use crate::backend::tty::color::{
-    ColorApplyError, ConnectorColor, ConnectorColorState, ConnectorColors, ReadBack,
+    ColorApplyError, ConnectorColor, ConnectorColorState, ConnectorColors, ConnectorRamps,
+    RampCommit, RampError, ReadBack,
 };
 use crate::backend::tty::device_test::{self, DeviceTestKms, TestError, Unavailable};
 use crate::backend::tty::error::TtyError;
@@ -39,6 +40,7 @@ use crate::backend::tty::kms::{HeadState, KmsSession};
 use crate::backend::tty::output_choice::{ConnectorFacts, ModeFacts};
 use crate::backend::tty::seat::VtSwitch;
 use crate::drm_modifiers::{I915_4_TILED, I915_4_TILED_DG2_RC_CCS, I915_4_TILED_DG2_RC_CCS_CC};
+use crate::output::correction::GammaRamp;
 use crate::output::drm::{ScanoutError, ScanoutFormat};
 
 /// More calls than any test makes of [`FakeSeat`]: a loop that no longer ends then fails
@@ -230,6 +232,12 @@ pub(crate) enum ConfigRefusal {
     PixelRate { max_mpixels: u64 },
     /// More CRTCs lit than this.
     LitCrtcs { max: usize },
+    /// More CRTCs with a mode than this, lit or off.
+    #[cfg_attr(
+        not(feature = "gpu-tests"),
+        expect(dead_code, reason = "the TTY's GPU tests of a dark desk ask it")
+    )]
+    DrivenCrtcs { max: usize },
     /// `connector` lit in this mode (a link that cannot carry it).
     Mode { connector: u32, mode: ModeFacts },
     /// A primary plane scanning out a prepared buffer of this modifier (a layout the display
@@ -428,6 +436,15 @@ impl FakeKms {
         self.refusals.push(rule);
     }
 
+    /// From now on no configuration's TEST is refused by a rule.
+    #[cfg_attr(
+        not(feature = "gpu-tests"),
+        expect(dead_code, reason = "the TTY's GPU tests of a dark desk ask it")
+    )]
+    pub(crate) fn accept_configurations(&mut self) {
+        self.refusals.clear();
+    }
+
     /// The MODE_ID blob of `mode` (made once per mode), as the preparation of a
     /// configuration makes it.
     pub(crate) fn mode_blob(&self, mode: ModeFacts) -> BlobId {
@@ -584,7 +601,7 @@ impl FakeKms {
             }
         }
         let blobs = self.mode_blobs.borrow();
-        let mut lit = Vec::new();
+        let (mut lit, mut driven) = (Vec::new(), 0);
         for (&crtc, properties) in &end.crtcs {
             if self.leases.out.crtcs().contains(&crtc) {
                 continue;
@@ -594,6 +611,7 @@ impl FakeKms {
             if blob != 0 && mode.is_none() {
                 return Some(Errno::INVAL);
             }
+            driven += usize::from(blob != 0);
             if properties.value("ACTIVE") == 0 {
                 continue;
             }
@@ -624,6 +642,7 @@ impl FakeKms {
                 rate > max_mpixels.saturating_mul(1_000_000_000)
             }
             ConfigRefusal::LitCrtcs { max } => lit.len() > max,
+            ConfigRefusal::DrivenCrtcs { max } => driven > max,
             ConfigRefusal::Mode { connector, mode } => lit
                 .iter()
                 .any(|(c, m)| *c == connector && same_mode(m, &mode)),
@@ -836,6 +855,7 @@ impl KmsSession for FakeKms {
         self.master = false;
         self.device.set_active(false);
         self.color_kms.borrow_mut().set_paused(true);
+        self.let_ramps_back();
     }
 
     fn activate(&mut self, colors: &[(u32, ConnectorColorState)]) -> Result<(), TtyError> {
@@ -937,6 +957,71 @@ impl ConnectorColors for FakeKms {
     }
 }
 
+/// The gamma ramps, through the same writers; each commit asked for is in the journal.
+impl ConnectorRamps for FakeKms {
+    fn ramp_steps(&self, connector: u32) -> Option<u32> {
+        let (_, writer) = self.writers.get(&connector)?;
+        writer.ramp_steps()
+    }
+
+    fn want_ramp(&mut self, connector: u32, ramp: Option<GammaRamp>) {
+        if let Some((_, writer)) = self.writers.get_mut(&connector) {
+            writer.want_ramp(ramp);
+        }
+    }
+
+    fn ramp_due(&self, connector: u32) -> bool {
+        self.writers
+            .get(&connector)
+            .is_some_and(|(_, writer)| writer.ramp_due())
+    }
+
+    fn ramp_crtc(&self, connector: u32) -> Option<u32> {
+        let (crtc, writer) = self.writers.get(&connector)?;
+        writer.has_ramp().then_some(*crtc)
+    }
+
+    /// [`RampError::NotNow`] while paused or not activated, as `KmsDevice`.
+    fn write_ramp(&mut self, connector: u32, commit: RampCommit) -> Result<(), RampError> {
+        self.journal.record(TtyEntry::Ramp { connector, commit });
+        if self.paused || !self.device.is_active() {
+            return Err(RampError::paused());
+        }
+        match self.writers.get_mut(&connector) {
+            Some((_, writer)) => writer.write_ramp(&mut *self.color_kms.borrow_mut(), commit),
+            None => Ok(()),
+        }
+    }
+
+    fn take_ramp_refusal(&mut self, connector: u32) -> bool {
+        self.writers
+            .get_mut(&connector)
+            .is_some_and(|(_, writer)| writer.take_ramp_refusal())
+    }
+
+    fn withdraw_ramp(&mut self, connector: u32) -> Result<(), RampError> {
+        if self.paused || !self.device.is_active() {
+            return Err(RampError::paused());
+        }
+        let Some((_, writer)) = self.writers.get_mut(&connector) else {
+            return Ok(());
+        };
+        let mut kms = self.color_kms.borrow_mut();
+        let commits = kms.commits().len();
+        let withdrawn = writer.withdraw_ramp(&mut *kms);
+        if kms.commits().len() > commits {
+            self.journal.record(TtyEntry::RampWithdrawn { connector });
+        }
+        withdrawn
+    }
+
+    fn let_ramps_back(&mut self) {
+        for (_, writer) in self.writers.values_mut() {
+            writer.let_ramp_back();
+        }
+    }
+}
+
 /// DP-2's color.
 impl ConnectorColor for FakeKms {
     fn apply(&mut self, state: &ConnectorColorState) -> Result<ReadBack, ColorApplyError> {
@@ -945,6 +1030,10 @@ impl ConnectorColor for FakeKms {
 
     fn written(&self) -> &ConnectorColorState {
         self.written_on(dp2::CONNECTOR)
+    }
+
+    fn has_ramp(&self) -> bool {
+        self.ramp_crtc(dp2::CONNECTOR).is_some()
     }
 }
 
@@ -967,6 +1056,10 @@ impl HeadKms for FakeKms {
 
     fn leased_crtcs(&self) -> BTreeSet<u32> {
         self.leases.out.crtcs()
+    }
+
+    fn drop_ramp(&mut self, connector: u32) {
+        ConnectorRamps::drop_ramp(self, connector);
     }
 }
 
@@ -1546,6 +1639,92 @@ mod tests {
         assert!(matches!(refused, ColorApplyError::Inactive), "{refused:?}");
         assert!(kms.color_kms().borrow().commits().is_empty());
         assert_eq!(*kms.written(), SDR);
+    }
+
+    /// A ramp for DP-2's CRTC, and its GAMMA_LUT as the fake KMS holds it.
+    fn ramp() -> GammaRamp {
+        GammaRamp::from_table(&vec![9; 3 * dp2::GAMMA_LUT_SIZE as usize]).expect("a ramp")
+    }
+
+    fn has_ramp(kms: &FakeKms) -> bool {
+        let blob = kms.color_kms().borrow().value(dp2::CRTC, dp2::GAMMA_LUT);
+        blob.is_some_and(|blob| blob != 0)
+    }
+
+    /// ADR-046 decision 7, as `KmsDevice`: withdrawn before the VT is given away, the ramp is
+    /// kept off by nothing once the device was paused: the activation's color write, or that
+    /// of the reset that retries it, puts it back.
+    #[test]
+    fn an_activation_and_a_reset_bring_the_withdrawn_ramp_back() {
+        let journal = TtyJournal::new();
+        let mut kms = fake(&journal);
+        kms.want_ramp(dp2::CONNECTOR, Some(ramp()));
+        kms.write_ramp(dp2::CONNECTOR, RampCommit::Flip).unwrap();
+        assert!(has_ramp(&kms));
+
+        kms.withdraw_ramp(dp2::CONNECTOR).unwrap();
+        kms.apply(&SDR).unwrap();
+        assert!(!has_ramp(&kms), "no color write brings it back here");
+        kms.pause();
+        kms.activate(&on_dp2(SDR)).unwrap();
+        assert!(has_ramp(&kms));
+
+        kms.withdraw_ramp(dp2::CONNECTOR).unwrap();
+        kms.pause();
+        kms.fail_next_activations(1);
+        kms.activate(&on_dp2(SDR)).unwrap_err();
+        assert!(!has_ramp(&kms));
+        kms.reset(&on_dp2(SDR)).unwrap();
+        assert!(has_ramp(&kms));
+    }
+
+    /// A paused device's fd is not used for a ramp either; the ramp stays due.
+    #[test]
+    fn a_paused_device_writes_no_ramp() {
+        let journal = TtyJournal::new();
+        let mut kms = fake(&journal);
+        kms.pause();
+        kms.want_ramp(dp2::CONNECTOR, Some(ramp()));
+
+        for commit in [RampCommit::Flip, RampCommit::AtOnce] {
+            let refused = kms.write_ramp(dp2::CONNECTOR, commit).unwrap_err();
+            assert!(matches!(refused, RampError::NotNow(_)), "{refused:?}");
+        }
+        assert!(kms.withdraw_ramp(dp2::CONNECTOR).is_err());
+
+        assert!(ConnectorRamps::ramp_due(&kms, dp2::CONNECTOR));
+        assert!(!kms.take_ramp_refusal(dp2::CONNECTOR));
+        assert!(kms.color_kms().borrow().calls_while_paused().is_empty());
+    }
+
+    /// Decision 8: the CRTC a head leaves is another head's next, without the ramp; and a
+    /// connector that is not driven takes none.
+    #[test]
+    fn a_dropped_ramp_leaves_the_identity_on_the_crtc() {
+        let journal = TtyJournal::new();
+        let mut kms = fake(&journal);
+        kms.want_ramp(dp2::CONNECTOR, Some(ramp()));
+        kms.write_ramp(dp2::CONNECTOR, RampCommit::Flip).unwrap();
+
+        ConnectorRamps::drop_ramp(&mut kms, dp2::CONNECTOR);
+
+        assert!(!has_ramp(&kms));
+        assert!(!ConnectorRamps::ramp_due(&kms, dp2::CONNECTOR));
+        let undriven = dp4_connector().id;
+        kms.want_ramp(undriven, Some(ramp()));
+        assert_eq!(kms.ramp_steps(undriven), None);
+        assert!(!ConnectorRamps::ramp_due(&kms, undriven));
+
+        // One that KMS did not let go of when its client went (Codex G1).
+        kms.want_ramp(dp2::CONNECTOR, Some(ramp()));
+        kms.write_ramp(dp2::CONNECTOR, RampCommit::Flip).unwrap();
+        kms.want_ramp(dp2::CONNECTOR, None);
+        let color = kms.color_kms();
+        color.borrow_mut().needs_modeset(dp2::GAMMA_LUT, true);
+        (kms.write_ramp(dp2::CONNECTOR, RampCommit::Flip)).unwrap_err();
+        color.borrow_mut().needs_modeset(dp2::GAMMA_LUT, false);
+        ConnectorRamps::drop_ramp(&mut kms, dp2::CONNECTOR);
+        assert!(!has_ramp(&kms));
     }
 
     /// The device lets its blob go when dropped, whether the guard restored the connector or

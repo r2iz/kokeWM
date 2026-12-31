@@ -1520,6 +1520,7 @@ fn reset_give_up_hand_over_and_the_second_stage_draw_the_default_stage() {
                     &[UiChange::Reset],
                     &world,
                     &|_: &[u8]| true,
+                    &(),
                     koke_time::MonoTime::ORIGIN,
                 );
                 assert!(taken.changed);

@@ -6,8 +6,9 @@
 //!
 //! The ghost of a window kokeWM decorates holds its decoration in its image, the glasses' tints
 //! among it, and the glasses where they lay ([`GhostGlass`]): each output's frame makes them
-//! where the ghost is drawn, under its map and at its alpha, behind the ghost (judgment-log
-//! 139; as a window's glasses while fx draws it mapped, judgment-log 136).
+//! as the ghost is drawn, behind it (judgment-log 139): under its map and at its alpha, as a
+//! window's glasses while fx draws it mapped (judgment-log 136), or through their masks
+//! ([`GhostMask`]).
 
 use koke_color::OutputAdapt;
 use koke_geom::Scale120;
@@ -20,7 +21,8 @@ use smithay::utils::{Buffer, Physical, Rectangle, Scale, Transform};
 
 use super::color::ColorRenderer;
 use super::effect::SnapshotKey;
-use super::ui::aero::{AeroFrame, GlassElement, GlassLie, GlassMap};
+use super::ui::UiPiece;
+use super::ui::aero::{AeroFrame, GlassDrawn, GlassElement, GlassLie, LyingImage};
 use crate::wm::WindowId;
 
 /// A glass of a closed window's decoration as its ghost's image holds it (judgment-log 139):
@@ -35,12 +37,12 @@ pub(crate) struct GhostGlass {
 }
 
 impl GhostGlass {
-    /// The glass of `glass` (a decoration's, as an output of `scale` made it), moved by `by`
-    /// whole physical px from the output into the ghost's image; `None` if it does not fit
-    /// the coordinates.
-    pub(crate) fn of(glass: &GlassElement, by: (i32, i32), scale: Scale120) -> Option<Self> {
+    /// The glass that lay at `lie` on an output of `scale` (a decoration's, or its client's), moved
+    /// by `by` whole physical px from the output into the ghost's image; `None` if it does not
+    /// fit the coordinates.
+    pub(crate) fn of(lie: &GlassLie, by: (i32, i32), scale: Scale120) -> Option<Self> {
         Some(Self {
-            lie: glass.lie().moved(by)?,
+            lie: lie.moved(by)?,
             id: Id::new(),
             scale,
         })
@@ -51,23 +53,33 @@ impl GhostGlass {
         self.lie.window()
     }
 
+    /// Whether it is the glass of the element `id`, before an output names it.
+    pub(crate) fn is(&self, id: &Id) -> bool {
+        self.id == *id
+    }
+
     /// Its glass in `frame`, an output's of `scale`, where the ghost whose image is `ghost` is
-    /// drawn: under `map` (from the image's px to the output's, at the ghost's alpha), its
-    /// blur's radius at the output's scale, one whole piece kept as the ghost's own
-    /// ([`GlassLie::for_ghost`], [`GlassLie::glass`]); none where that makes none.
+    /// drawn as `drawn` says (from the image's px to the output's), its blur's radius at the
+    /// output's scale, one whole piece kept as the ghost's own ([`GlassLie::for_ghost`],
+    /// [`GlassLie::glass`]); none where that makes none.
     pub(crate) fn glass(
         &self,
         ghost: SnapshotKey,
-        map: GlassMap,
+        drawn: &GlassDrawn,
         scale: Scale120,
         frame: &AeroFrame,
     ) -> Option<GlassElement> {
-        self.lie.rescaled(self.scale, scale).for_ghost(ghost).glass(
-            Some(map),
-            &[None],
-            frame,
-            || self.id.clone(),
-        )
+        self.lie
+            .rescaled(self.scale, scale)
+            .for_ghost(ghost)
+            .glass(drawn, &[None], frame, || self.id.clone())
+    }
+
+    /// Its shape in the image, but the client it leaves out, in the colors `image` (the ghost's
+    /// own, where it lies) shows there over opaque black: what its mask holds ([`GhostMask`]),
+    /// front to back.
+    pub(crate) fn coverage_showing<T: Clone>(&self, image: &LyingImage<T>) -> Vec<UiPiece<T>> {
+        self.lie.coverage_showing(image)
     }
 
     /// Where it lies in the image (tests only).
@@ -86,6 +98,44 @@ impl GhostGlass {
     #[cfg(test)]
     pub(crate) fn scale(&self) -> Scale120 {
         self.scale
+    }
+}
+
+/// The mask of one of a ghost's glasses, for a ghost bent on a mesh or drawn by a user's shader:
+/// an image of the ghost's image's size that shows it in the glass's shape, clear elsewhere (`I`:
+/// the renderer's snapshot, or what a scene names it by), and its element's id while the ghost
+/// lasts. The first frame that draws the glass so settles it.
+#[derive(Clone, Debug)]
+pub(crate) struct GhostMask<I> {
+    /// The id of the glass it is of ([`GhostGlass::glass`]'s element's).
+    pub(crate) glass: Id,
+    /// `None`: none was to be had, and the glass goes without its blur wherever it needs one.
+    pub(crate) image: Option<I>,
+    pub(crate) id: Id,
+}
+
+impl<I> GhostMask<I> {
+    /// Whether it is the mask of `glass`.
+    pub(crate) fn is_of(&self, glass: &GhostGlass) -> bool {
+        self.glass == glass.id
+    }
+
+    /// The mask of `glass` in `image`, if one was to be had.
+    pub(crate) fn of(glass: &GhostGlass, image: Option<I>) -> Self {
+        Self {
+            glass: glass.id.clone(),
+            image,
+            id: Id::new(),
+        }
+    }
+
+    /// The same mask, its image named by what `name` gives.
+    pub(crate) fn named<J>(&self, name: impl FnOnce(&I) -> J) -> GhostMask<J> {
+        GhostMask {
+            glass: self.glass.clone(),
+            image: self.image.as_ref().map(name),
+            id: self.id.clone(),
+        }
     }
 }
 

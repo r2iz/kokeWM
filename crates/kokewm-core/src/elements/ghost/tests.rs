@@ -60,20 +60,21 @@ fn a_ghosts_glass_is_drawn_under_its_image_named_in_the_outputs_namespace() {
             decodes: Vec::new(),
             glass: Default::default(),
             clip,
+            look: None,
         }
-        .with_glasses(glasses.into(), &out);
+        .with_glasses(glasses.into(), Vec::new(), &out);
         // As the frame's preparation makes them (`app::ui::paint::frames`).
         let frame = AeroFrame::new((640, 480).into(), true);
         let pieces: Vec<UiPiece<RecordingTexture>> = ghost
             .glass
-            .map
-            .into_iter()
-            .flat_map(|map| {
+            .drawn
+            .iter()
+            .flat_map(|drawn| {
                 ghost
                     .glass
                     .glasses
                     .iter()
-                    .filter_map(|g| g.glass(key, map, out.scale(), &frame))
+                    .filter_map(|g| g.glass(key, drawn, out.scale(), &frame))
                     .collect::<Vec<_>>()
             })
             .map(|g| UiPiece::Glass(Box::new(g)))
@@ -111,8 +112,8 @@ fn a_ghosts_glass_is_drawn_under_its_image_named_in_the_outputs_namespace() {
         "named in the output's namespace from the id its image keeps"
     );
     assert_eq!(
-        drawn_glass.made_under(),
-        scene.ghosts[0].glass.map.as_ref().map(|m| &m.map),
+        Some(drawn_glass.drawn()),
+        scene.ghosts[0].glass.drawn.as_ref(),
         "under the map it was made for"
     );
 
@@ -179,6 +180,7 @@ fn a_ghost_of_a_rounded_windows_surfaces_draws_its_client_through_its_corners() 
         decodes: Vec::new(),
         glass: Default::default(),
         clip,
+        look: None,
     };
     let ops_of = |renderer: &mut RecordingRenderer, ghost: SceneGhost| {
         let scene = SceneSnapshot {
@@ -215,7 +217,7 @@ fn a_ghost_of_a_rounded_windows_surfaces_draws_its_client_through_its_corners() 
                 if *texture == snapshot
                     && *src == Rectangle::new((4.0, 2.0).into(), (72.0, 56.0).into())
                     && effect.area == RoundedArea { rect, radii }
-                    && effect.transform == map.homography()
+                    && effect.transform == map
                     && effect.tint == [0.5; 4]
         )
     });

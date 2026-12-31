@@ -2,15 +2,18 @@
 //! What a session of each version of the contract is sent (ADR-022 decisions 2, 5, 7, 10;
 //! m4-stage2-freeze 5; m6-stage3-freeze 2; m7-stage4-freeze 2; m8-stage5-freeze 2): kokeWM
 //! makes every message in the shape of its latest version, and [`outgoing`] leaves out what the
-//! session's version does not have. kokeWM speaks versions 2 to 7 (k = 2, J-273: version 1's
+//! session's version does not have. kokeWM speaks versions 2 to 8 (k = 2, J-273: version 1's
 //! sessions are refused at the handshake), and stage 6 adds only what the policy sends (two
 //! commands and a field of a manage reply).
+//!
+//! Version 8's parts are left out of every lower session: `Event::Message`, and the refusals of
+//! its overlays (which no lower session's policy can show).
 //!
 //! Version 7's parts are left out of every lower session: `Event::Bell`, and `modal`,
 //! `toplevel_tag` and `toplevel_description` of each `WindowInfo` and of `ManageHints`. The
 //! rest is:
 //!
-//! | What | Version 2 | Version 3 | Version 4 | Versions 5 to 7 |
+//! | What | Version 2 | Version 3 | Version 4 | Versions 5 to 8 |
 //! |---|---|---|---|---|
 //! | `World.pointer` (deprecated) | left out | left out | left out | left out |
 //! | `Activate`'s token | only a client's | only a client's | only a client's | only a client's |
@@ -29,7 +32,7 @@ use crate::contract::{
 };
 use crate::groups;
 
-/// `msg` as a session of `version` (2 to 7) is sent it; `None` when that version has no such
+/// `msg` as a session of `version` (2 to 8) is sent it; `None` when that version has no such
 /// message.
 pub fn outgoing(msg: ToPolicy, version: u32) -> Option<ToPolicy> {
     let msg = match msg {
@@ -43,6 +46,10 @@ pub fn outgoing(msg: ToPolicy, version: u32) -> Option<ToPolicy> {
         }),
         msg => msg,
     };
+    if version >= 8 {
+        return Some(msg);
+    }
+    let msg = of_version_7(msg)?;
     if version >= 7 {
         return Some(msg);
     }
@@ -60,6 +67,25 @@ pub fn outgoing(msg: ToPolicy, version: u32) -> Option<ToPolicy> {
     } else {
         of_version_2(msg)
     }
+}
+
+/// `msg` of version 7: without the user's messages, nor the refusals of overlays.
+fn of_version_7(msg: ToPolicy) -> Option<ToPolicy> {
+    match msg {
+        ToPolicy::Event(Event::Message(_)) => None,
+        ToPolicy::Event(Event::DeclarationsRefused(refused)) => refusals_of(refused, 7)
+            .map(|refused| ToPolicy::Event(Event::DeclarationsRefused(refused))),
+        msg => Some(msg),
+    }
+}
+
+/// Those of `refused` whose declarations version `version` has; `None`: it has none of them.
+fn refusals_of(refused: Vec<RefusedDeclaration>, version: u32) -> Option<Vec<RefusedDeclaration>> {
+    let told = refused.len();
+    let refused: Vec<_> = (refused.into_iter())
+        .filter(|r| r.kind.version() <= version)
+        .collect();
+    (told == 0 || !refused.is_empty()).then_some(refused)
 }
 
 /// `msg` of version 6: without the bell, and without what a client says of its toplevel by

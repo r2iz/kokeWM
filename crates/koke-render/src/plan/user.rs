@@ -173,27 +173,16 @@ pub(crate) fn resolve_user_draws<T>(
 }
 
 /// The physical pixels a user draw of `surface` may shade within `damage` and `scene`: its
-/// bounds (a plane's projected with a pixel around it, as its quad is drawn; a mesh's) in each
-/// damage rectangle, overlaps counted again (an upper bound). A mesh counts at least the cells
+/// reach in each damage rectangle, overlaps counted again (an upper bound). A mesh counts at least the cells
 /// of its grid in each damage rectangle, a cell as often as it may shade a pixel, so that a
 /// mesh folded over itself counts each layer of its fold (CX15-2). None for one that draws
 /// nothing.
-fn drawn_area(
+pub(super) fn drawn_area(
     surface: &UserSurface,
     damage: &[Rect<i32, Framebuffer>],
     scene: Rect<i32, Framebuffer>,
 ) -> u64 {
-    let bounds = match surface {
-        UserSurface::Plane(plane) => {
-            let place = &plane.place;
-            (!place.plane.is_empty())
-                .then(|| place.transform.project(place.plane).ok())
-                .flatten()
-                .and_then(|p| p.bounds().grown(PlaneQuad::MARGIN_PX).ok())
-        }
-        UserSurface::Mesh(mesh) => mesh.bounds(),
-    };
-    let Some(bounds) = bounds.and_then(|b| b.round_out().ok()) else {
+    let Some(bounds) = surface.reach() else {
         return 0;
     };
     let in_bounds: u64 = damage

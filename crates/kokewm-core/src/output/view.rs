@@ -24,6 +24,9 @@ pub(crate) trait OutputSceneOps {
     /// presented buffers then hold stale encodings: the caller invalidates
     /// (`OutputRenderState::set_color` does both).
     fn set_encode(&mut self, plan: &EncodePlan);
+    /// Shows the next frames through the LUT that `replaced`, whose place this new scene
+    /// takes, showed its own through.
+    fn correct_as(&mut self, _replaced: &Self) {}
     /// Whether a part of the scene does not hold the latest frame, which went to its target in
     /// a single pass ([`set_single_pass`](Self::set_single_pass)). A frame that reads that part
     /// fails: the caller invalidates before a frame that reads the scene.

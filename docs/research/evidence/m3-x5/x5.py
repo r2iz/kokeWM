@@ -58,6 +58,8 @@ KEY = {"esc": 1, "tab": 15, "enter": 28, "ctrl": 29, "shift": 42, "alt": 56, "sp
 # "ダイアログ"): it opens with the only monitor selected and the focus on "Remember this
 # selection"; Shift+Tab reaches Share.
 SCREENCAST_KEYS = ["shift+tab", "space"]
+# The keys that share a virtual monitor in xdp-gnome 51's dialog.
+VIRTUAL_KEYS = ["shift+tab", "space"]
 PORTAL = "org.freedesktop.portal.Desktop"
 PORTAL_PATH = "/org/freedesktop/portal/desktop"
 GNOME = "org.freedesktop.impl.portal.desktop.gnome"
@@ -460,9 +462,9 @@ def no_dialog(bus, label):
 STEPS = []
 
 
-def screencast(bus, app, keys, restore, label, persist=2):
-    """The ScreenCast portal as OBS uses it: a session, a monitor source, Start, the
-    PipeWire remote; the restore token it gets."""
+def screencast(bus, app, keys, restore, label, persist=2, types=1):
+    """The ScreenCast portal as OBS uses it: a session, a source of `types` (1 monitors, 2
+    windows, 4 virtual monitors), Start, the PipeWire remote; the restore token it gets."""
     sc = "org.freedesktop.portal.ScreenCast"
     bus.mark(label)
     for prop in ["version", "AvailableSourceTypes", "AvailableCursorModes"]:
@@ -473,7 +475,7 @@ def screencast(bus, app, keys, restore, label, persist=2):
     if code != 0:
         return None
     session = str(results["session_handle"])
-    options = {"types": dbus.UInt32(1), "multiple": False, "cursor_mode": dbus.UInt32(2),
+    options = {"types": dbus.UInt32(types), "multiple": False, "cursor_mode": dbus.UInt32(2),
                "persist_mode": dbus.UInt32(persist)}
     if restore:
         options["restore_token"] = dbus.String(restore)
@@ -669,6 +671,54 @@ def scenario_contract():
     store_files()
     if not token:
         raise SystemExit("ScreenCast gave no restore token")
+
+
+def scenario_virtual():
+    """The source type 4 (ADR-051): what xdp-gnome's dialog shows for an application that
+    asks for a virtual monitor, and what it calls once the user shares it; again with the
+    restore token; then an application that takes every type, whose dialog is cancelled."""
+    bus = Bus()
+    portal_conf()
+    monitor = Monitor(bus, "virtual-bus")
+    fake = Fake(bus, "virtual-fake", "--no-shell", "--switchable")
+    activate(bus, os.environ["WAYLAND_DISPLAY"])
+    app = App(bus)
+    token = screencast(bus, app, dialog_keys(bus, "virtual", VIRTUAL_KEYS), None, "virtual",
+                       types=4)
+    if token:
+        screencast(bus, app, None, token, "virtual-restored", types=4)
+    screencast(bus, app, dialog_keys(bus, "every-type", ["esc"]), None, "every-type", types=7)
+    screencast(bus, app, dialog_keys(bus, "window", ["esc"]), None, "window", types=2)
+    check_bus_processes(bus)
+    messages = monitor.stop()
+    fake.stop()
+    names = {bus.conn.get_unique_name(): "app"}
+    (OUT / "virtual-calls.txt").write_text(calls_text(messages, names, ("xdp-gnome", "mutter")))
+    (OUT / "virtual-portal.txt").write_text(calls_text(messages, names, ("portal", "xdp-gnome")))
+    write_steps("virtual-app.txt")
+
+
+def scenario_mutter_virtual():
+    """The source type 4 against the headless mutter: the calls and mutter's signals."""
+    bus = Bus()
+    for name in ["org.gnome.Mutter.ScreenCast", "org.gnome.Mutter.DisplayConfig",
+                 "org.gnome.Mutter.ServiceChannel"]:
+        bus.wait_owner(name, timeout=30)
+    mutter = bus.owner("org.gnome.Mutter.ScreenCast")
+    check_process("mutter", bus.pid(mutter))
+    STEPS.append(["mutter", "ScreenCast", plain(bus.props(
+        mutter, "/org/gnome/Mutter/ScreenCast", "org.gnome.Mutter.ScreenCast"))])
+    portal_conf()
+    monitor = Monitor(bus, "mutter-virtual-bus")
+    activate(bus, os.environ["X5_MUTTER_DISPLAY"])
+    app = App(bus)
+    screencast(bus, app, mutter_keys(bus, mutter, VIRTUAL_KEYS), None, "mutter-virtual", types=4)
+    check_bus_processes(bus)
+    messages = monitor.stop()
+    names = {bus.conn.get_unique_name(): "app", mutter: "mutter"}
+    (OUT / "mutter-virtual-calls.txt").write_text(
+        calls_text(messages, names, ("xdp-gnome", "mutter")))
+    write_steps("mutter-virtual-app.txt")
 
 
 def scenario_variants():
@@ -915,7 +965,7 @@ def mutter_frame(bus, mutter, name):
         match.remove()
 
 
-def mutter_keys(bus, mutter):
+def mutter_keys(bus, mutter, combos=SCREENCAST_KEYS):
     """Answers xdp-gnome's dialog on mutter's display (no sway there) with mutter's own
     remote desktop keyboard, which reaches only this headless mutter."""
     def answer(_path):
@@ -925,7 +975,7 @@ def mutter_keys(bus, mutter):
         session = bus.call(mutter, "/org/gnome/Mutter/RemoteDesktop", rd, "CreateSession")
         bus.call(mutter, session, rd + ".Session", "Start")
         # The same Linux key codes as on the sway (KEY): modifiers first, released last.
-        for combo in SCREENCAST_KEYS:
+        for combo in combos:
             keys = [KEY[k] for k in combo.split("+")]
             for k in keys:
                 bus.call(mutter, session, rd + ".Session", "NotifyKeyboardKeycode", "ub",
@@ -985,7 +1035,8 @@ def main():
             raise SystemExit("the scenario reaches outside the sandbox: %s" % problems)
         {"contract": scenario_contract, "variants": scenario_variants,
          "restart": scenario_restart, "mutter": scenario_mutter,
-         "standard": scenario_standard}[SCENARIO]()
+         "standard": scenario_standard, "virtual": scenario_virtual,
+         "mutter-virtual": scenario_mutter_virtual}[SCENARIO]()
     finally:
         (OUT / "env-check.json").write_text(json.dumps(ENV_REPORT, indent=1))
         for name in ["pipewire.log", "dbus-system.log"]:

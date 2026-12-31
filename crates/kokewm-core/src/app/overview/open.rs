@@ -101,6 +101,7 @@ use self::custom::Customs;
 use self::flight::Flights;
 use self::keys::DeclaredKey;
 use self::pointer::{Dragging, Lift, Press};
+use super::cube::declared::DeclaredCube;
 use super::declared::check::DeclaredMode;
 use super::declared::choice::{Move, index_of, moved, stepped};
 use super::declared::facts::{DrawPath, draw_paths, ends_on_output_change};
@@ -161,6 +162,8 @@ pub(crate) struct OpenDeclared {
     pub(crate) scene: Scene,
     /// The frame evaluated last ([`State::declared_overview_frame_at`]).
     pub(crate) frame: Option<ModeFrame>,
+    /// The cube its frames draw, if its mode may be one.
+    pub(super) cube: Option<DeclaredCube>,
     /// The draw paths its scene uses, each passed at the open.
     pub(crate) paths: BTreeSet<DrawPath>,
     ends_on_output_change: bool,
@@ -396,6 +399,23 @@ impl State {
             .is_some_and(|(items, _)| !items.is_empty())
     }
 
+    /// Whether [`Self::open_declared_mode`] would open mode `id` on `output`, were nothing else
+    /// shown and the session not locked.
+    pub(super) fn declared_mode_could_open(
+        &mut self,
+        id: OverviewModeId,
+        output: OutputId,
+    ) -> bool {
+        self.follow_declared_overviews();
+        let Some(mode) = self.declared_overviews.held(id).map(Rc::clone) else {
+            return false;
+        };
+        let paths = draw_paths(mode.properties.source, &mode.templates);
+        self.declared_overviews.may_open(&mode)
+            && self.overview_paths_may_run(&paths)
+            && self.declared_mode_has_items(id, output)
+    }
+
     /// The order `mode`'s items are gathered in when it opens on `output`: a group row from the
     /// group shown there (J-6710), the other sources' own.
     fn declared_opening_order(&self, mode: &DeclaredMode, output: OutputId) -> ItemOrder {
@@ -464,6 +484,7 @@ impl State {
             .map_or(0, |d| d.revision);
         let scene = Scene::open(Rc::clone(&mode), &self.config_now());
         let settings = scene.settings().clone();
+        let cube = DeclaredCube::of(&mode, self.config().effects.cube);
         let held = self.held_for(&mode);
         let keys = self.declared_keys(&mode);
         let (drag_x, drag_y) = drag_axes(&mode);
@@ -477,6 +498,7 @@ impl State {
             opened: self.overview.instances,
             scene,
             frame: None,
+            cube,
             paths,
             host_revision,
             open: Transition::new(
@@ -545,7 +567,7 @@ impl State {
     /// on the round's step), not a slide to it.
     fn declared_opening_goes_on(&mut self, opening: &Opening, now: MonoTime) {
         if opening.pointer {
-            self.declared_drag_starts();
+            self.declared_drag_starts(true);
         }
         self.declared_step(now);
         if let Some(key) = &opening.key {
@@ -720,8 +742,14 @@ impl State {
         let evaluated =
             self.evaluate_declared(&mut open.scene, output, &state, &open.order, target);
         let mut stopped = false;
-        if let Some((frame, stop)) = evaluated {
+        if let Some((mut frame, stop)) = evaluated {
             open.follow_items(frame.items.iter().map(|item| item.id).collect(), target);
+            if let Some(cube) = &mut open.cube
+                && let Some(out) = self.output_frame(output)
+            {
+                cube.follow(out.physical_size(), &state, &frame);
+                cube.bend(&mut frame);
+            }
             open.frame = Some(frame);
             stopped = stop.is_some();
         }

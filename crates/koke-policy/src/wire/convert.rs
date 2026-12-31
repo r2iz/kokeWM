@@ -30,6 +30,7 @@ mod cursor;
 mod declarations;
 mod delta;
 mod effect;
+mod overlay;
 mod overview;
 mod shader;
 mod simulation;
@@ -792,6 +793,7 @@ impl From<Event> for pb::Event {
             Event::Bell(window) => event::Kind::Bell(pb::Bell {
                 window: window.map(Into::into),
             }),
+            Event::Message(message) => event::Kind::Message(message.into()),
         };
         Self { kind: Some(kind) }
     }
@@ -890,6 +892,7 @@ impl TryFrom<pb::Event> for Event {
                 pointer: required(pointer, "PointerHover.pointer")?.into(),
             },
             event::Kind::Bell(pb::Bell { window }) => Self::Bell(window.map(Into::into)),
+            event::Kind::Message(message) => Self::Message(message.into()),
         })
     }
 }
@@ -1352,6 +1355,7 @@ impl From<Command> for pb::Command {
                 id: Some(id.into()),
                 edges: tiled_edges(edges),
             }),
+            Command::ShowOverlay(show) => command::Kind::ShowOverlay((*show).into()),
             Command::Overview(answer) => command::Kind::Overview(answer.into()),
         };
         Self { kind: Some(kind) }
@@ -1450,6 +1454,7 @@ impl TryFrom<pb::Command> for Command {
                 id: required(id, "SetTiled.id")?.into(),
                 edges: edges.map(Into::into).unwrap_or_default(),
             },
+            command::Kind::ShowOverlay(show) => Self::ShowOverlay(Box::new(show.try_into()?)),
             command::Kind::Overview(answer) => Self::Overview(answer.try_into()?),
         })
     }

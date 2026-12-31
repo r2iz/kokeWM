@@ -318,6 +318,19 @@ pub struct Bell {
     #[prost(message, optional, tag = "1")]
     pub window: ::core::option::Option<PolicyWindowId>,
 }
+/// The user sent the policy a message (`kokectl policy message NAME \[BODY\]`): any program of
+/// the user may, so the policy reads it as input it does not trust. It has no answer. kokeWM
+/// takes at most 64 of them in a second, from all who send them. A session of a lower version
+/// is not sent it. Version 8.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PolicyMessage {
+    /// What it is about, by the policy's own names: 1 to 64 bytes, no control character.
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    /// Its content, by the policy's own rule: at most 4096 bytes; may be empty.
+    #[prost(string, tag = "2")]
+    pub body: ::prost::alloc::string::String,
+}
 /// A declaration of the policy kokeWM did not bind.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RefusedBinding {
@@ -326,13 +339,13 @@ pub struct RefusedBinding {
     pub spec: ::prost::alloc::string::String,
     #[prost(enumeration = "BindingRefusal", tag = "2")]
     pub reason: i32,
-    /// kokeWM's words for why, for the log.
+    /// kokeWM's words for why, for the log. Empty where the message has no room for them.
     #[prost(string, tag = "3")]
     pub detail: ::prost::alloc::string::String,
 }
 /// kokeWM read the policy's declarations (after its SetBindings, and again when the
 /// configuration's bindings change) and refused these; it bound the others. Empty when it
-/// bound them all.
+/// bound them all. Always one message, however many they are.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct BindingsRefused {
     #[prost(message, repeated, tag = "1")]
@@ -346,7 +359,7 @@ pub struct RefusedDeclaration {
     /// a DeclareImage, 0.
     #[prost(uint32, tag = "2")]
     pub index: u32,
-    /// kokeWM's words for why, for the log.
+    /// kokeWM's words for why, for the log. Empty for the later ones of very many.
     #[prost(string, tag = "3")]
     pub detail: ::prost::alloc::string::String,
     /// Why, for the host to act on. Absent: version 2 (the detail alone). Version 3.
@@ -369,7 +382,7 @@ pub struct RefusedDeclaration {
     pub shader: ::prost::alloc::vec::Vec<u8>,
 }
 /// kokeWM read a declaration of the policy and refused these parts of it (it took the
-/// others). Version 2.
+/// others). More than a frame holds are told in several of these, in order. Version 2.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct DeclarationsRefused {
     #[prost(message, repeated, tag = "1")]
@@ -387,7 +400,7 @@ pub struct AnswerDropped {
 pub struct Event {
     #[prost(
         oneof = "event::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 100, 101"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 100, 101"
     )]
     pub kind: ::core::option::Option<event::Kind>,
 }
@@ -436,6 +449,9 @@ pub mod event {
         /// A client rang the bell. Version 7.
         #[prost(message, tag = "17")]
         Bell(super::Bell),
+        /// The user sent the policy a message. Version 8.
+        #[prost(message, tag = "18")]
+        Message(super::PolicyMessage),
         /// A click on a CUSTOM node of a decoration. Version 3.
         #[prost(message, tag = "100")]
         Ui(super::UiEvent),
@@ -1080,7 +1096,7 @@ pub struct DeclareSnapZones {
 pub struct Command {
     #[prost(
         oneof = "command::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 100, 101"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 100, 101"
     )]
     pub kind: ::core::option::Option<command::Kind>,
 }
@@ -1160,6 +1176,9 @@ pub mod command {
         /// The edges a window is tiled at. Version 6.
         #[prost(message, tag = "26")]
         SetTiled(super::SetTiled),
+        /// Shows an overlay for a time, or lets it go now. Version 8.
+        #[prost(message, tag = "27")]
+        ShowOverlay(super::ShowOverlay),
         /// One slot of the UI, whole (a declaration). Version 3.
         #[prost(message, tag = "100")]
         UiDeclare(super::UiDeclare),
@@ -2278,6 +2297,48 @@ pub struct CursorLive {
     #[prost(uint32, tag = "1")]
     pub buttons: u32,
 }
+/// Identifies an overlay the policy shows; the policy numbers them. Version 8.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct OverlayId {
+    #[prost(uint32, tag = "1")]
+    pub value: u32,
+}
+/// Shows an overlay for a time: a small UI tree kokeWM draws above everything of one output, on
+/// that output alone (no capture, mirror or agent sees it), and takes away by itself. It takes no
+/// input and no focus and keeps no place from the windows. No declaration: nothing keeps it for a
+/// later host, and ResetDeclarations leaves the ones shown to their time. An overlay of the same
+/// id shown again takes the tree, the place and the time of the last one, its nodes moving on as a
+/// decoration's do; kokeWM fades it in as it comes and out as it goes. Shown again and again
+/// without a pause it still goes after 60 s, and a later one starts anew. While the session is
+/// locked none is shown, and the ones shown go. Only the first 64 of these in one Commands are
+/// read, those with no tree among them. Refused (OVERLAY, its id in declared_id): one past the 64,
+/// and a fifth overlay at once (BUDGET); an image kokeWM does not hold (UNKNOWN_IMAGE); INVALID: a
+/// tree past a cap of the UI's (64 nodes for an overlay), whose root's width and height are not
+/// each 1 to 640 px, or with a client area, a role, resize edges, a hover or pressed style, a
+/// binding, a track of another trigger than APPEAR, a backdrop, a shader fill, or a window's
+/// title, app id or icon; a NaN or infinite margin. Version 8.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ShowOverlay {
+    #[prost(message, optional, tag = "1")]
+    pub id: ::core::option::Option<OverlayId>,
+    /// Absent: the overlay goes now (the fields below are not read).
+    #[prost(message, optional, tag = "2")]
+    pub tree: ::core::option::Option<UiNode>,
+    /// Absent: the output the pointer is on, else kokeWM's first. One kokeWM does not know, or
+    /// that is off, shows nothing.
+    #[prost(message, optional, tag = "3")]
+    pub output: ::core::option::Option<PolicyOutputId>,
+    /// Required with a tree.
+    #[prost(enumeration = "OverlayAnchor", tag = "4")]
+    pub anchor: i32,
+    /// Logical pixels inwards from the edges it is anchored to; along an axis without one, to the
+    /// right or down from the middle. The overlay stays inside its output. Absent: none.
+    #[prost(message, optional, tag = "5")]
+    pub margin: ::core::option::Option<UiVec2>,
+    /// How long it is shown before it fades, in milliseconds: 0 is 1500; clamped to 10000.
+    #[prost(uint32, tag = "6")]
+    pub duration_ms: u32,
+}
 /// The caps of version 4's declarations kokeWM announces at the handshake (as UiLimits): a
 /// later kokeWM may raise them without breaking a host, never below version 4's first. A
 /// declaration past one is refused (INVALID). The caps of shape (an effect's atoms, values,
@@ -3378,6 +3439,8 @@ pub enum DeclarationKind {
     Overview = 10,
     /// DeclareShader (version 4).
     Shader = 11,
+    /// ShowOverlay (version 8).
+    Overlay = 12,
 }
 impl DeclarationKind {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -3398,6 +3461,7 @@ impl DeclarationKind {
             Self::SimulationRule => "DECLARATION_KIND_SIMULATION_RULE",
             Self::Overview => "DECLARATION_KIND_OVERVIEW",
             Self::Shader => "DECLARATION_KIND_SHADER",
+            Self::Overlay => "DECLARATION_KIND_OVERLAY",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -3415,6 +3479,7 @@ impl DeclarationKind {
             "DECLARATION_KIND_SIMULATION_RULE" => Some(Self::SimulationRule),
             "DECLARATION_KIND_OVERVIEW" => Some(Self::Overview),
             "DECLARATION_KIND_SHADER" => Some(Self::Shader),
+            "DECLARATION_KIND_OVERLAY" => Some(Self::Overlay),
             _ => None,
         }
     }
@@ -4626,6 +4691,58 @@ impl CursorForm {
             "CURSOR_FORM_UNSPECIFIED" => Some(Self::Unspecified),
             "CURSOR_FORM_REPLACE" => Some(Self::Replace),
             "CURSOR_FORM_DECORATE" => Some(Self::Decorate),
+            _ => None,
+        }
+    }
+}
+/// Which part of its output an overlay lies at: the middle, the middle of an edge, or a corner.
+/// Version 8.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum OverlayAnchor {
+    Unspecified = 0,
+    Center = 1,
+    Top = 2,
+    Bottom = 3,
+    Left = 4,
+    Right = 5,
+    TopLeft = 6,
+    TopRight = 7,
+    BottomLeft = 8,
+    BottomRight = 9,
+}
+impl OverlayAnchor {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "OVERLAY_ANCHOR_UNSPECIFIED",
+            Self::Center => "OVERLAY_ANCHOR_CENTER",
+            Self::Top => "OVERLAY_ANCHOR_TOP",
+            Self::Bottom => "OVERLAY_ANCHOR_BOTTOM",
+            Self::Left => "OVERLAY_ANCHOR_LEFT",
+            Self::Right => "OVERLAY_ANCHOR_RIGHT",
+            Self::TopLeft => "OVERLAY_ANCHOR_TOP_LEFT",
+            Self::TopRight => "OVERLAY_ANCHOR_TOP_RIGHT",
+            Self::BottomLeft => "OVERLAY_ANCHOR_BOTTOM_LEFT",
+            Self::BottomRight => "OVERLAY_ANCHOR_BOTTOM_RIGHT",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "OVERLAY_ANCHOR_UNSPECIFIED" => Some(Self::Unspecified),
+            "OVERLAY_ANCHOR_CENTER" => Some(Self::Center),
+            "OVERLAY_ANCHOR_TOP" => Some(Self::Top),
+            "OVERLAY_ANCHOR_BOTTOM" => Some(Self::Bottom),
+            "OVERLAY_ANCHOR_LEFT" => Some(Self::Left),
+            "OVERLAY_ANCHOR_RIGHT" => Some(Self::Right),
+            "OVERLAY_ANCHOR_TOP_LEFT" => Some(Self::TopLeft),
+            "OVERLAY_ANCHOR_TOP_RIGHT" => Some(Self::TopRight),
+            "OVERLAY_ANCHOR_BOTTOM_LEFT" => Some(Self::BottomLeft),
+            "OVERLAY_ANCHOR_BOTTOM_RIGHT" => Some(Self::BottomRight),
             _ => None,
         }
     }

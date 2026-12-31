@@ -226,6 +226,55 @@ fn a_monitor_no_crtc_was_left_for_is_driven_after_the_lease() {
     s.end();
 }
 
+/// DP-2 stays off after the idleness, and holds the only CRTC a lessee left: HDMI-A-2 takes it over,
+/// until something changes. The lessee keeps its own.
+#[test]
+fn a_monitor_takes_the_last_crtc_from_one_that_stays_off() {
+    let _slot = GpuSlot::acquire();
+    let dir = tempfile::tempdir().expect("a directory");
+    let of = |mut facts: HeadFacts, crtcs: &[u32]| {
+        facts.connector.possible_crtcs = crtcs.to_vec();
+        facts.connector.current_crtc = None;
+        facts
+    };
+    let both = &CRTCS[..2];
+    let heads = vec![
+        of(hdmi(false), both),
+        of(dp2(), both),
+        of(headset(), &CRTCS[1..2]),
+    ];
+    let mut s = on(&dir, "", heads);
+    let mut client = s.connect();
+    let lease = s.leases(&mut client, 0);
+    assert_eq!(client.lease_answers(lease), [LeaseAnswer::Granted]);
+    let leased = s.app.kms.leased_crtcs();
+    s.app.kms.set_connected(HDMI.0, true);
+    s.udev.connectors_changed();
+    s.until(&mut client, "HDMI-A-2 is a head without a CRTC", |s, _| {
+        s.app.configured.heads().iter().any(|h| h.id == HDMI)
+    });
+    assert_eq!(s.heads_driven(), [DP2]);
+
+    s.app.runtime.state_mut().dpms_idle();
+    s.until(&mut client, "DP-2 is off", |s, _| s.heads_on().is_empty());
+    let h = s.app.heads.get_mut(DP2).expect("a head");
+    let chain = h.output.presenter_mut().chain_mut().inner_mut();
+    chain.fail_next_resumes(u32::MAX);
+    s.app.runtime.state_mut().user_activity();
+    s.until(&mut client, "HDMI-A-2 is on", |s, _| s.heads_on() == [HDMI]);
+    assert_eq!(s.app.kms.leased_crtcs(), leased);
+    assert_eq!(client.lease_answers(lease), [LeaseAnswer::Granted]);
+
+    // What is wanted of both is what it was: the pause ends the lease, and there is a CRTC for each.
+    s.pause();
+    s.iterate(Some(&mut client));
+    s.activate();
+    s.until(&mut client, "both are on", |s, _| {
+        [DP2, HDMI].iter().all(|head| s.heads_on().contains(head))
+    });
+    s.end();
+}
+
 /// `outputs.toml` is read again while the CRTC of the monitor it turns on is leased: the reload is
 /// refused, and carried out once the lease is over.
 #[test]

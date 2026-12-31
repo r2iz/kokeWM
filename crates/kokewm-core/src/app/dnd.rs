@@ -56,6 +56,7 @@ use super::State;
 use super::census_keys::DRAGS;
 use super::input::micros;
 use super::interactive::CarryEnd;
+use crate::capture::{HideFrom, PictureOf};
 use crate::elements::scene::SceneSurface;
 use crate::geom_bridge::{global_point_f64_from_smithay, global_point_from_smithay};
 
@@ -69,6 +70,10 @@ pub(super) struct Drag {
     /// The user's release ends the drag, which carries windows, and its client did not hear of
     /// the drop yet ([`SharedSource::cancel`]).
     released: Arc<AtomicBool>,
+    /// The surface it started from, and what that was a part of then: its icon is hidden from
+    /// the captures as they are (ADR-045).
+    origin: WlSurface,
+    of: Option<PictureOf>,
     _counted: Tracked,
 }
 
@@ -80,8 +85,8 @@ struct DragIcon {
 
 impl WaylandDndGrabHandler for State {
     /// Starts the drag (replacing the one in progress, if any) on the pointer's implicit
-    /// grab, from the surface pressed; the seat has no touch, so a drag that is not the
-    /// pointer's is cancelled.
+    /// grab, from the surface pressed. A finger or a pen that began it holds the pointer
+    /// (ADR-050), so a drag that is not the pointer's is cancelled.
     fn dnd_requested<S: Source>(
         &mut self,
         source: S,
@@ -147,6 +152,8 @@ impl WaylandDndGrabHandler for State {
             source,
             data_source,
             released,
+            of: self.picture_of(&origin),
+            origin,
             _counted: self.census.track(DRAGS),
         });
         self.show_pointer_surfaces();
@@ -199,14 +206,21 @@ impl State {
         }
     }
 
-    /// Cancels the drag in progress if its client may attach windows to it: the user gave it
-    /// up (Escape), or its client did, or the buttons go up without the user. The rest of its
-    /// click reaches no client. Outside the pointer.
-    pub(super) fn cancel_toplevel_drag(&mut self) {
-        if self.drags_toplevels() {
+    /// Cancels the drag in progress, if one is: the buttons go up without the user, say. The
+    /// rest of its click reaches no client. Outside the pointer.
+    pub(super) fn cancel_drag(&mut self) {
+        if self.drag.is_some() {
             // Replacing the drag's grab ends it (`cancelled` above).
             self.swallow_click();
             self.finish_interactive();
+        }
+    }
+
+    /// Cancels the drag in progress if its client may attach windows to it: the user gave it
+    /// up (Escape), or its client did.
+    pub(super) fn cancel_toplevel_drag(&mut self) {
+        if self.drags_toplevels() {
+            self.cancel_drag();
         }
     }
 
@@ -247,6 +261,14 @@ impl State {
                 pointer.y() + f64::from(icon.offset.y()),
             ),
         })
+    }
+
+    /// From which captures the icon of the drag in progress is hidden.
+    pub(super) fn drag_hidden(&self) -> Option<HideFrom> {
+        let drag = self.drag.as_ref()?;
+        let then = (drag.of.as_ref()).and_then(|of| self.picture_hidden(of));
+        let now = (drag.origin.is_alive()).then(|| self.surface_hidden(&drag.origin));
+        then.max(now.flatten())
     }
 
     /// The surface of the drag's icon, for its frame callbacks.

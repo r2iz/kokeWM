@@ -6,11 +6,14 @@
 use std::sync::Arc;
 
 use koke_policy::contract::UiSlotId;
-use koke_policy::contract::ui::{UiOp, UiSetStyle, UiStyle, UiStyleState};
+use koke_policy::contract::ui::{UiNodeId, UiOp, UiSetStyle, UiStyle, UiStyleState};
 use koke_policy::ui::UiDeclarations;
 
-use super::{Places, WindowKind};
-use crate::app::ui::test_support::{apply, bar, bar_for, declare, patch, policy_window};
+use super::{DiffNames, Places, WindowKind};
+use crate::app::ui::test_support::{
+    apply, bar, bar_for, declare, patch, policy_window, rebuilt_bar,
+};
+use crate::capture::{Names, SharedNames};
 
 fn kind(app_id: &str) -> WindowKind<'_> {
     WindowKind {
@@ -19,15 +22,19 @@ fn kind(app_id: &str) -> WindowKind<'_> {
     }
 }
 
-fn opaque_bar() -> UiOp {
+fn opacity(node: u32, opacity: f32) -> UiOp {
     UiOp::SetStyle(UiSetStyle {
-        id: koke_policy::contract::ui::UiNodeId(2),
+        id: UiNodeId(node),
         state: UiStyleState::Base,
         style: Some(UiStyle {
-            opacity: Some(1.0),
+            opacity: Some(opacity),
             ..UiStyle::default()
         }),
     })
+}
+
+fn opaque_bar() -> UiOp {
+    opacity(2, 1.0)
 }
 
 #[test]
@@ -133,12 +140,12 @@ fn a_window_draws_its_diff_s_tree() {
     );
     let synced = places.sync(&diffed);
     assert_eq!(synced.diffs, [(UiSlotId(1), policy_window(7))]);
-    assert!(places.has_diff(UiSlotId(1), policy_window(7)));
-    let slot = Arc::clone(&places.get(UiSlotId(1)).expect("slot").tree);
+    assert!(places.diff(UiSlotId(1), policy_window(7)).is_some());
+    let slot = Arc::clone(places.get(UiSlotId(1)).expect("slot").tree.arc());
     let of_7 = places.tree(UiSlotId(1), policy_window(7)).expect("7's");
     let of_8 = places.tree(UiSlotId(1), policy_window(8)).expect("8's");
-    assert!(!Arc::ptr_eq(of_7, &slot));
-    assert!(Arc::ptr_eq(of_8, &slot));
+    assert!(!Arc::ptr_eq(of_7.arc(), &slot));
+    assert!(Arc::ptr_eq(of_8.arc(), &slot));
     assert_eq!(
         of_7.node(koke_ui::NodeId(2)).and_then(|n| n.style.opacity),
         Some(1.0)
@@ -148,7 +155,82 @@ fn a_window_draws_its_diff_s_tree() {
     let redeclared = apply(&diffed, &[declare(1, 2, Some(bar(20)))], &[7, 8]);
     let synced = places.sync(&redeclared);
     assert_eq!(synced.diffs, [(UiSlotId(1), policy_window(7))]);
-    assert!(!places.has_diff(UiSlotId(1), policy_window(7)));
+    assert!(places.diff(UiSlotId(1), policy_window(7)).is_none());
+}
+
+/// ADR-045: a diff keeps the names it was made under through what makes no diff anew.
+#[test]
+fn a_diff_goes_by_the_names_it_was_made_under() {
+    const SLOT: UiSlotId = UiSlotId(1);
+    let called = |title: &str| SharedNames::from([Arc::new(Names::new("app", title))]);
+    let made = |title: &str| DiffNames::from([((SLOT, policy_window(7)), called(title))]);
+    let titles = |places: &Places| -> Vec<String> {
+        let diff = places.diff(SLOT, policy_window(7)).expect("a diff");
+        (diff.under().iter())
+            .map(|names| match names.are_lost() {
+                true => "lost".to_owned(),
+                false => names.title.clone(),
+            })
+            .collect()
+    };
+    let after = |declared: &UiDeclarations, change| apply(declared, &[change], &[7]);
+    let base = after(
+        &UiDeclarations::default(),
+        declare(1, 1, Some(rebuilt_bar(20))),
+    );
+    let mut places = Places::default();
+    places.sync(&base);
+    let diffed = after(&base, patch(1, 1, Some(7), None, vec![opaque_bar()]));
+    places.sync_batch(&diffed, &made("bank"));
+    assert_eq!(titles(&places), ["bank"]);
+
+    // The slot's own patch, and another's declaration.
+    let patched = after(&diffed, patch(1, 1, None, None, vec![opacity(3, 0.5)]));
+    let synced = places.sync_batch(&patched, &DiffNames::new());
+    assert_eq!(synced.diffs, [(SLOT, policy_window(7))], "on the new tree");
+    assert_eq!(titles(&places), ["bank"]);
+    let more = after(&patched, declare(2, 1, Some(bar(20))));
+    places.sync_batch(&more, &DiffNames::new());
+    assert_eq!(titles(&places), ["bank"]);
+
+    // The host makes the same diff once more.
+    assert!(!places.made_again(SLOT, policy_window(7), &called("bank")));
+    assert!(places.made_again(SLOT, policy_window(7), &called("news")));
+    assert_eq!(titles(&places), ["news"]);
+
+    // Declarations that came another way: as it was, or of names nobody kept.
+    assert!(places.sync(&more).is_empty());
+    assert_eq!(titles(&places), ["news"]);
+    places.sync(&after(
+        &more,
+        patch(1, 1, Some(7), None, vec![opacity(2, 0.25)]),
+    ));
+    assert_eq!(titles(&places), ["lost"]);
+}
+
+/// A slot that asks for no rebuild of a name says that what it makes holds none.
+#[test]
+fn a_diff_of_a_slot_that_reads_no_name_goes_by_none() {
+    let slot = UiSlotId(1);
+    let declared = apply(
+        &UiDeclarations::default(),
+        &[
+            declare(1, 1, Some(bar(20))),
+            patch(1, 1, Some(7), None, vec![opaque_bar()]),
+        ],
+        &[7],
+    );
+    let bank = SharedNames::from([Arc::new(Names::new("app", "bank"))]);
+    let made = DiffNames::from([((slot, policy_window(7)), Arc::clone(&bank))]);
+    let mut places = Places::default();
+    places.sync_batch(&declared, &made);
+    assert!(!places.made_again(slot, policy_window(7), &bank));
+    let mut elsewhere = Places::default();
+    elsewhere.sync(&declared);
+    for places in [places, elsewhere] {
+        let diff = places.diff(slot, policy_window(7)).expect("a diff");
+        assert!(diff.under().is_empty());
+    }
 }
 
 #[test]
@@ -174,12 +256,12 @@ fn the_windows_with_a_diff_are_capped_and_the_earlier_ones_keep_theirs() {
     );
     places.sync(&more);
     assert!(
-        places.has_diff(UiSlotId(1), policy_window(3)),
+        places.diff(UiSlotId(1), policy_window(3)).is_some(),
         "it had one first"
     );
     let kept = [1, 2]
         .iter()
-        .filter(|&&n| places.has_diff(UiSlotId(1), policy_window(n)))
+        .filter(|&&n| places.diff(UiSlotId(1), policy_window(n)).is_some())
         .count();
     assert_eq!(kept, 1, "one more under the cap of 2");
     assert_eq!(places.over_cap(), 1);

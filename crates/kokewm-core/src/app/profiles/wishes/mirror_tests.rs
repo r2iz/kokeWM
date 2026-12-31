@@ -136,6 +136,70 @@ fn a_source_that_cannot_be_lit_counts_as_away() {
     assert_eq!(shows(&black, &heads, DP4), Shows::Black);
 }
 
+/// Nor is one that KMS did not power on: it stays black, and so would its mirror.
+#[test]
+fn a_source_that_refuses_its_power_counts_as_away() {
+    let heads = heads();
+    let (dp2, dp4) = (&heads[0].identity, &heads[1].identity);
+    let mirrored = unset().mirrored(dp4, Some(dp2), &heads);
+    let off = mirrored.powered(dp2, PowerAsk::ExternalOff);
+    let shown = off.desired(&heads);
+    assert!(off.unlit(&heads, &shown, &shown).is_empty(), "as asked");
+
+    let asked = off.powered(dp2, PowerAsk::ExplicitOn);
+    let mut refused = asked.kept_power(dp2, Power::Off, Some((PowerAsk::ExplicitOn, &off)));
+    let unlit = refused.unlit(&heads, &shown, &shown);
+    assert_eq!(unlit, [DP2].into());
+    refused.cannot_light(unlit);
+    assert_eq!(shows(&refused, &heads, DP4), Shows::Desktop);
+}
+
+/// A laptop's panel and a monitor that mirrors it, and what is wanted of them.
+fn panel_and_its_mirror() -> (Vec<Head>, OutputWishes) {
+    let heads = vec![head(DP2, "", "eDP-1"), head(DP4, "S4", "DP-4")];
+    let wishes = unset().mirrored(&heads[1].identity, Some(&heads[0].identity), &heads);
+    (heads, wishes)
+}
+
+/// Nobody asks a mirror anything: it goes with its source, though not if that one alone was put
+/// off by its name.
+#[test]
+fn a_mirror_the_closed_lid_leaves_the_desktop_to_is_off_with_all_the_outputs() {
+    let (heads, wishes) = panel_and_its_mirror();
+    let shown = wishes.desired(&heads);
+    let off = [(heads[0].identity.clone(), PowerAsk::ExternalOff)];
+    for (at_once, power) in [(true, Power::Off), (false, Power::On)] {
+        let mut closed = wishes.asked(&off, &heads, &shown, at_once);
+        closed.cover_panels(true);
+        let wanted = closed.desired(&heads);
+        let mirror = wanted.enabled(DP4).expect("DP-4");
+        assert_eq!(mirror.shows, Shows::Desktop);
+        assert_eq!(mirror.power, power, "at once: {at_once}");
+    }
+}
+
+/// An off of a monitor's own ends as it is on again, though that is as a mirror: it is not off
+/// once it shows the desktop.
+#[test]
+fn a_mirror_that_is_on_with_its_source_is_put_off_no_more() {
+    let (heads, wishes) = panel_and_its_mirror();
+    let monitor = &heads[1].identity;
+    let mut put_off = wishes.powered(monitor, PowerAsk::ExternalOff);
+    let power = |wishes: &OutputWishes| {
+        let alone = wishes.desired(&heads[1..]);
+        alone.enabled(DP4).expect("DP-4").power
+    };
+    assert_eq!(power(&put_off), Power::Off);
+
+    let mut covered = put_off.clone();
+    covered.cover_panels(true);
+    covered.follow_put_off(&heads, &wishes.desired(&heads));
+    assert_eq!(power(&covered), Power::Off, "the panel may be on for that");
+
+    put_off.follow_put_off(&heads, &wishes.desired(&heads));
+    assert_eq!(power(&put_off), Power::On);
+}
+
 /// The monitors with serials are followed to other connectors, as the source and as the
 /// mirror.
 #[test]
@@ -186,15 +250,15 @@ fn an_on_of_the_source_lets_its_mirror_on_for_good() {
         (PowerAsk::ExternalOff, PowerAsk::ExplicitOn),
     ] {
         let asks = [(dp2.clone(), off), (dp4.clone(), off)];
-        let dark = desktop.powered_many(&asks, &heads, &desktop.desired(&heads));
+        let dark = desktop.asked(&asks, &heads, &desktop.desired(&heads), false);
         let mirroring = dark.mirrored(dp4, Some(dp2), &heads);
         let shown = mirroring.desired(&heads);
 
-        let lit = mirroring.powered_many(&[(dp2.clone(), on)], &heads, &shown);
+        let lit = mirroring.asked(&[(dp2.clone(), on)], &heads, &shown, false);
 
         let ended = lit.mirrored(dp4, None, &heads).desired(&heads);
         assert_eq!(ended.get(DP4).expect("DP-4").power, Power::On, "{on:?}");
-        let off_again = lit.powered_many(&[(dp2.clone(), off)], &heads, &shown);
+        let off_again = lit.asked(&[(dp2.clone(), off)], &heads, &shown, false);
         let ended = off_again.mirrored(dp4, None, &heads).desired(&heads);
         assert_eq!(ended.get(DP4).expect("DP-4").power, Power::On, "{off:?}");
     }

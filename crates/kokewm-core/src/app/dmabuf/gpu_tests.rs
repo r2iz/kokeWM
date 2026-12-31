@@ -10,7 +10,7 @@ use koke_gpu::census_keys::IMAGE_IMPORTED_DMABUF;
 use koke_time::MonoTime;
 use smithay::backend::allocator::{Fourcc as DrmFourcc, Modifier as DrmModifier};
 
-use crate::app::census_keys::{DMABUF_BUFFERS, DMABUF_DESTROYED_ALIVE, FENCE_WAITS};
+use crate::app::census_keys::{DMABUF_BUFFERS, DMABUF_DESTROYED_ALIVE};
 use crate::testkit::client::{
     ClientBuffer, ClientToplevel, DmabufCreate, DmabufSpec, DmabufSpecPlane, TestClient,
 };
@@ -97,7 +97,7 @@ fn show(
         .expect("a new buffer");
     gpu.fixture().roundtrip(client).expect("a roundtrip");
     gpu.fixture()
-        .pump_until(&mut [client], |f, _| f.census().count(FENCE_WAITS) == 0)
+        .await_fences(client)
         .expect("the commit applies");
     assert!(gpu.present(), "a frame is committed");
     gpu.release_host_buffers();
@@ -337,7 +337,7 @@ fn showing_painted(
         .expect("the first commit");
     gpu.fixture().roundtrip(client).expect("a roundtrip");
     gpu.fixture()
-        .pump_until(&mut [client], |f, _| f.census().count(FENCE_WAITS) == 0)
+        .await_fences(client)
         .expect("the commit applies: the window maps");
     let id = gpu
         .fixture()

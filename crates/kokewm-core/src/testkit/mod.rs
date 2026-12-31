@@ -61,6 +61,8 @@ pub mod host_input;
 pub mod input_codes;
 pub mod ledger;
 #[cfg(test)]
+pub(crate) mod locker;
+#[cfg(test)]
 pub(crate) mod log_capture;
 pub mod memfd;
 #[cfg(test)]
@@ -81,9 +83,13 @@ pub mod shell_client;
 #[cfg(test)]
 pub(crate) mod state_tables;
 pub mod stats_sample;
+#[cfg(all(test, feature = "gpu-tests"))]
+pub(crate) mod through_lut;
 pub mod timeline;
 #[cfg(test)]
 pub(crate) mod tty_journal;
+#[cfg(all(test, feature = "gpu-tests"))]
+pub(crate) mod user_shaders;
 #[cfg(all(test, feature = "gpu-tests"))]
 pub(crate) mod validation_gate;
 pub mod wsi_pattern;

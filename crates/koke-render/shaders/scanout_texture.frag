@@ -2,7 +2,10 @@
 // A premultiplied blend-space texture times a tint, blended over an encoded target: each
 // texel's straight color is encoded as koke-color's `EncodePlan::apply` encodes it (what
 // koke-render's plan does on the CPU to the one color of a scanout shape), then multiplied
-// by its alpha again. A light (alpha 0) draws nothing. No dithering, as the shapes.
+// by its alpha again. On an SDR target, whose code values are the blend space's, a texel
+// brighter than its alpha (a light) adds to the target as it does in the scene; on another
+// one a light alone (alpha 0) has no code values and draws nothing. No dithering, as the
+// shapes.
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
@@ -33,9 +36,6 @@ layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 o;
 
 vec3 encoded(vec3 rgb) {
-    if (pc.pq == SDR) {
-        return clamp(rgb, 0.0, 1.0);
-    }
     if (pc.pq == TONE_MAPPED) {
         uint flags = floatBitsToUint(pc.rows[0].z);
         return clamp(adapt_premultiplied(vec4(rgb, 1.0), pc.rows[0].xy, flags).rgb, 0.0, 1.0);
@@ -48,6 +48,10 @@ vec3 encoded(vec3 rgb) {
 
 void main() {
     vec4 c = sanitized(texture(tex, v_uv)) * pc.color;
+    if (pc.pq == SDR) {
+        o = clamp(c, 0.0, 1.0);
+        return;
+    }
     if (!(c.a > 0.0)) {
         o = vec4(0.0);
         return;

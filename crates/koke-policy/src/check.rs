@@ -26,18 +26,20 @@
 //! | any | past the [`MAX_RULES`], [`MAX_ZONES`] or [`MAX_GROUPS`] first | |
 //! | an animation rule | its app id is over [`MAX_NAME`] bytes | a refused spec is not specified |
 //! | a snap zone | an id an earlier one has; a depth, a corner or a rectangle not finite; a rectangle with no width or height | its depth and corner are clamped to [`MAX_DEPTH`] and [`MAX_CORNER`], its rectangle to the usable area; a refused transition is not specified |
-//! | a group | an id an earlier one has, or its cell for the same monitor; a name over [`MAX_NAME`] bytes; a cell past [`GRID_CELLS`] | |
+//! | a group | an id an earlier one has, or its cell for the same monitor; a name, or a part of its monitor's identity, over [`MAX_NAME`] bytes; a cell past [`GRID_CELLS`] | |
 //!
 //! "On an output": the outputs that are powered, or every output while none is; without
 //! outputs, positions are not changed. A window keeps `REACH` × `REACH` logical pixels on
-//! one of them (all of a smaller window), so that the user can always reach it.
+//! one of them (all of a smaller window), so that the user can always reach it. A virtual output
+//! counts for the window on it alone: another one placed there goes inside the nearest monitor
+//! (ADR-051 decision 13).
 
 mod declarations;
 
 use crate::contract::{
     AnimationSpec, BindingDecl, Command, DeclarationKind, DeclarationRefusal, Effect, GridCell,
-    GroupDecl, GroupId, ManageReply, PolicyOutputId, PolicyWindowId, Rect, RefusedDeclaration,
-    Size, World,
+    GroupDecl, GroupId, ManageReply, OutputInfo, PolicyOutputId, PolicyWindowId, Rect,
+    RefusedDeclaration, Size, WindowInfo, World,
 };
 use crate::groups;
 use crate::transition::{self, Kind};
@@ -51,7 +53,8 @@ pub const MAX_EXTENT: f64 = 16384.0;
 /// The longest tag a policy may give a window, in bytes (of UTF-8).
 pub const MAX_TAG: usize = 256;
 
-/// The longest app id of a rule's match, or name of a group, in bytes (of UTF-8).
+/// The longest app id of a rule's match, name of a group, or part of the identity of a group's
+/// monitor, in bytes (of UTF-8).
 pub const MAX_NAME: usize = MAX_TAG;
 
 /// The most animation rules a policy may declare.
@@ -264,9 +267,9 @@ pub fn command(command: Command, world: &World) -> Result<Checked<Command>, Reje
             rect,
             transition,
         } => {
-            known(id, world)?;
+            let now = known(id, world)?.output;
             let size = size(rect.width, rect.height)?;
-            let (x, y) = reachable(rect.x, rect.y, size, world)?;
+            let (x, y) = reachable(rect.x, rect.y, size, now, world)?;
             Command::Place {
                 id,
                 rect: Rect {
@@ -346,6 +349,8 @@ pub fn command(command: Command, world: &World) -> Result<Checked<Command>, Reje
         // Its shape is checked, and it is kept for the app, with the batch's other overview
         // changes (crate::overview).
         Command::DeclareOverview(_) => command,
+        // Checked with the batch's other overlays, after it (crate::overlay).
+        Command::ShowOverlay(_) => command,
         // The app matches it to an open mode's Custom action (or drops it).
         Command::Overview(_) => command,
         Command::WarpCursor(at) => {
@@ -396,14 +401,19 @@ pub fn command(command: Command, world: &World) -> Result<Checked<Command>, Reje
     })
 }
 
-/// Checks `reply`, for a window that is not mapped yet, against `world`.
-pub fn manage(reply: ManageReply, world: &World) -> Result<Checked<ManageReply>, Rejected> {
+/// Checks `reply`, for a window that is not mapped yet, against `world`; `beside` is the output
+/// of the window it is a dialog of, where it goes if the reply is on that one.
+pub fn manage(
+    reply: ManageReply,
+    beside: Option<PolicyOutputId>,
+    world: &World,
+) -> Result<Checked<ManageReply>, Rejected> {
     let size = reply.size.map(|s| size(s.width, s.height)).transpose()?;
     let corner = size.unwrap_or(Size {
         width: REACH,
         height: REACH,
     });
-    let (x, y) = reachable(reply.x, reply.y, corner, world)?;
+    let (x, y) = reachable(reply.x, reply.y, corner, beside, world)?;
     let mut refused = Vec::new();
     let open = transition_of(reply.open, Kind::Open, &mut refused);
     let group = reply.group.filter(|&group| match declared(group, world) {
@@ -441,12 +451,10 @@ fn transition_of(
     }
 }
 
-fn known(id: PolicyWindowId, world: &World) -> Result<(), Rejected> {
-    if world.windows.iter().any(|w| w.id == id) {
-        Ok(())
-    } else {
-        Err(Rejected::UnknownWindow(id))
-    }
+fn known(id: PolicyWindowId, world: &World) -> Result<&WindowInfo, Rejected> {
+    (world.windows.iter())
+        .find(|w| w.id == id)
+        .ok_or(Rejected::UnknownWindow(id))
 }
 
 fn declared(group: GroupId, world: &World) -> Result<&GroupDecl, Rejected> {
@@ -471,9 +479,17 @@ fn size(width: f64, height: f64) -> Result<Size, Rejected> {
     })
 }
 
-/// Where a window of `size` at (`x`, `y`) goes to keep [`REACH`] on an output: where it is
-/// if it does, else as near as it gets to the output it overlaps most (or the nearest one).
-fn reachable(x: f64, y: f64, size: Size, world: &World) -> Result<(f64, f64), Rejected> {
+/// Where a window of `size` on output `now` goes at (`x`, `y`) to keep [`REACH`] on an output:
+/// where that is if it does, else as near as it gets to the output it overlaps most (or the
+/// nearest one), of those [in reach](groups::in_reach). One that lies on an output out of reach
+/// goes inside instead: its place there says nothing of how much of it is to be seen here.
+fn reachable(
+    x: f64,
+    y: f64,
+    size: Size,
+    now: Option<PolicyOutputId>,
+    world: &World,
+) -> Result<(f64, f64), Rejected> {
     if !x.is_finite() || !y.is_finite() {
         return Err(Rejected::NotFinite);
     }
@@ -483,33 +499,32 @@ fn reachable(x: f64, y: f64, size: Size, world: &World) -> Result<(f64, f64), Re
         width: size.width,
         height: size.height,
     };
-    let powered: Vec<&Rect> = world
-        .outputs
-        .iter()
-        .filter(|o| o.powered)
-        .map(|o| &o.rect)
-        .collect();
-    let areas = if powered.is_empty() {
-        world.outputs.iter().map(|o| &o.rect).collect()
-    } else {
-        powered
-    };
+    let outputs = groups::in_reach(&window, now, &world.outputs);
+    let lies_on = |o: &OutputInfo| overlap_area(&window, &o.rect) > 0.0;
+    let astray = (world.outputs.iter()).any(|o| lies_on(o) && !outputs.contains(&o));
+    let powered: Vec<&OutputInfo> = (outputs.iter()).copied().filter(|o| o.powered).collect();
+    let outputs = if powered.is_empty() { outputs } else { powered };
     let reach = (size.width.min(REACH), size.height.min(REACH));
-    if areas.iter().any(|area| keeps(&window, area, reach)) {
+    if outputs.iter().any(|o| keeps(&window, &o.rect, reach)) {
         return Ok((x, y));
     }
-    let nearest = areas.into_iter().min_by(|a, b| {
-        let key = |area: &Rect| (-overlap_area(&window, area), distance(&window, area));
+    let nearest = outputs.into_iter().min_by(|a, b| {
+        let key = |o: &OutputInfo| (-overlap_area(&window, &o.rect), distance(&window, &o.rect));
         key(a)
             .partial_cmp(&key(b))
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    Ok(nearest.map_or((x, y), |area| {
-        (
-            clamp_axis(x, size.width, reach.0, area.x, area.width),
-            clamp_axis(y, size.height, reach.1, area.y, area.height),
-        )
-    }))
+    Ok(match nearest {
+        None => (x, y),
+        Some(o) if astray => (
+            inside_axis(x, size.width, o.usable.x, o.usable.width),
+            inside_axis(y, size.height, o.usable.y, o.usable.height),
+        ),
+        Some(o) => (
+            clamp_axis(x, size.width, reach.0, o.rect.x, o.rect.width),
+            clamp_axis(y, size.height, reach.1, o.rect.y, o.rect.height),
+        ),
+    })
 }
 
 /// The length of the overlap of `[a, a + a_len)` and `[b, b + b_len)`.
@@ -535,6 +550,12 @@ fn distance(window: &Rect, area: &Rect) -> f64 {
         window.y + window.height / 2.0,
     );
     gap(cx, area.x, area.width).hypot(gap(cy, area.y, area.height))
+}
+
+/// `start` moved as little as it takes for `[start, start + len)` to lie in
+/// `[area, area + area_len)`, or `area` if it is longer.
+fn inside_axis(start: f64, len: f64, area: f64, area_len: f64) -> f64 {
+    start.min(area + area_len - len).max(area)
 }
 
 /// `start` moved as little as it takes for `[start, start + len)` to overlap
@@ -955,7 +976,7 @@ mod tests {
     #[test]
     fn a_manage_reply_keeps_the_new_window_reachable() {
         let w = world();
-        let checked = |r: ManageReply| manage(r, &w).map(Checked::into_inner);
+        let checked = |r: ManageReply| manage(r, None, &w).map(Checked::into_inner);
         assert_eq!(
             checked(reply(f64::NAN, 0.0, None)),
             Err(Rejected::NotFinite)
@@ -986,6 +1007,57 @@ mod tests {
             checked(reply(-1.0e9, 10.0, big)),
             Ok(reply(REACH - MAX_EXTENT, 10.0, clamped))
         );
+    }
+
+    /// A place over a virtual output goes into the nearest monitor instead, whole, but for a
+    /// window that is on it: that one goes on it as on any output (ADR-051). A dialog goes
+    /// beside its window.
+    #[test]
+    fn a_place_reaches_no_virtual_output_the_window_is_not_on() {
+        let shared = OutputInfo {
+            identity: HeadIdentity {
+                make: "kokeWM".into(),
+                model: "Virtual".into(),
+                serial: String::new(),
+                connector: "VIRTUAL-1".into(),
+            },
+            ..output(7, rect(8000.0, 0.0, 1920.0, 1080.0), true)
+        };
+        let made = shared.id;
+        let mut w = world_with(vec![
+            output(0, rect(0.0, 0.0, 1920.0, 1080.0), true),
+            shared,
+        ]);
+        let over = rect(8100.0, 100.0, 200.0, 100.0);
+        let near = rect(1720.0, 100.0, 200.0, 100.0);
+        assert_eq!(placed(over, &w), Ok(near));
+        assert_eq!(placed(near, &w), Ok(near), "and stays there");
+        let larger = |x, y| rect(x, y, 2000.0, 1200.0);
+        assert_eq!(placed(larger(8100.0, 100.0), &w), Ok(larger(0.0, 0.0)));
+        let reaching = rect(1800.0, 100.0, 7680.0, 100.0);
+        assert_eq!(
+            placed(reaching, &w),
+            Ok(reaching),
+            "a monitor has some of it"
+        );
+        let new = |beside| manage(reply(8100.0, 100.0, None), beside, &w).map(Checked::into_inner);
+        assert_eq!(new(None), Ok(reply(1920.0 - REACH, 100.0, None)));
+        assert_eq!(new(Some(made)), Ok(reply(8100.0, 100.0, None)));
+
+        // Dark, the monitors are still where it goes.
+        w.outputs[0].powered = false;
+        assert_eq!(placed(over, &w), Ok(near));
+        w.outputs[0].powered = true;
+
+        w.windows[0].output = Some(made);
+        assert_eq!(placed(over, &w), Ok(over));
+        let past = rect(9919.0, 100.0, 200.0, 100.0);
+        assert_eq!(
+            placed(past, &w),
+            Ok(rect(9920.0 - REACH, 100.0, 200.0, 100.0))
+        );
+        let back = rect(100.0, 100.0, 200.0, 100.0);
+        assert_eq!(placed(back, &w), Ok(back));
     }
 
     /// The length of the overlap of `[a, a + al)` and `[b, b + bl)`.
@@ -1207,7 +1279,7 @@ mod tests {
             group: Some(GroupId(9)),
             ..reply(100.0, 100.0, None)
         };
-        let checked = manage(asked, &w).expect("the placement goes on");
+        let checked = manage(asked, None, &w).expect("the placement goes on");
         assert_eq!(checked.get(), &reply(100.0, 100.0, None));
         assert_eq!(checked.refused().len(), 2);
         let fine = ManageReply {
@@ -1216,7 +1288,10 @@ mod tests {
             tiled: TiledEdges::ALL,
             ..reply(100.0, 100.0, None)
         };
-        assert_eq!(manage(fine.clone(), &w).map(Checked::into_inner), Ok(fine));
+        assert_eq!(
+            manage(fine.clone(), None, &w).map(Checked::into_inner),
+            Ok(fine)
+        );
     }
 
     /// A transition that names a declared effect (`user_effect`) and leaves the built-in effect
@@ -1276,7 +1351,7 @@ mod tests {
             open: Some(declared_alone()),
             ..reply(100.0, 100.0, None)
         };
-        let opened = manage(asked, &w).expect("the placement goes on");
+        let opened = manage(asked, None, &w).expect("the placement goes on");
         assert_eq!(opened.get().open, Some(declared_alone_checked()));
         assert!(opened.refused().is_empty());
     }
@@ -1521,6 +1596,28 @@ mod tests {
         expected.extend((MAX_GROUPS as u32..MAX_GROUPS as u32 + 7).map(|i| (kind, i)));
         assert_eq!(refused_items(&checked), expected);
         assert_eq!(taken.len(), MAX_GROUPS - 4);
+    }
+
+    #[test]
+    fn each_part_of_a_groups_monitor_is_bounded_as_its_name() {
+        let on = |bytes: usize, part: fn(&mut HeadIdentity) -> &mut String| {
+            let mut group = group(1, Some("OUT-1"), None);
+            let output = group.output.as_mut().expect("a monitor");
+            *part(output) = "m".repeat(bytes);
+            let checked = command(Command::DeclareGroups(vec![group]), &world());
+            refused_items(&checked.expect("groups"))
+        };
+        let parts: [fn(&mut HeadIdentity) -> &mut String; 4] = [
+            |id| &mut id.make,
+            |id| &mut id.model,
+            |id| &mut id.serial,
+            |id| &mut id.connector,
+        ];
+        for part in parts {
+            assert!(on(MAX_NAME, part).is_empty(), "taken");
+            let refused = on(MAX_NAME + 1, part);
+            assert_eq!(refused, [(DeclarationKind::Group, 0)]);
+        }
     }
 
     #[test]

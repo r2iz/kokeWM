@@ -38,6 +38,10 @@ fn no_version_of_the_agent_socket_takes_the_window_commands_or_the_exit() {
         },
         Request::ToplevelActivate { id: window() },
         Request::ToplevelClose { id: window() },
+        Request::ShareWindow { id: window() },
+        Request::ShareOutput { output: None },
+        Request::ShareNothing,
+        Request::ShareStatus,
         Request::SessionExit,
     ] {
         let request = serde_json::to_value(request).unwrap();

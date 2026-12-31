@@ -12,26 +12,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 
-use koke_geom::{Affine2, OutputPhysical};
 use smithay::backend::renderer::element::Element;
 use smithay::backend::renderer::utils::CommitCounter;
 use smithay::utils::{Physical, Rectangle, Scale, Size};
 
-use super::MAX_BACKDROP_NODES;
 use super::pieces::area;
+use super::{GlassDrawn, MAX_BACKDROP_NODES};
 use crate::elements::commit::DrawnBits;
 use crate::wm::WindowId;
-
-/// How fx draws a window this frame whose decoration's glasses it draws mapped with the window
-/// (`SceneWindow::glass_map`; judgment-log 136): where its frame is drawn from where it rests,
-/// in the output's physical px (the map its tints are drawn under), and its alpha (its
-/// glasses' too: none at 0).
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub(crate) struct GlassMap {
-    pub(crate) map: Affine2<OutputPhysical>,
-    /// In `[0, 1]`.
-    pub(crate) alpha: f32,
-}
 
 /// How an output's frame blurs what clients ask it to, behind their surfaces
 /// (`[effects.client_blur]`; ADR-040).
@@ -45,8 +33,9 @@ pub(crate) struct ClientBlur {
 /// The most glasses one [`GlassHolder`]'s clients blur; any after them are left out.
 pub(crate) const MAX_CLIENT_GLASSES: usize = 8;
 
-/// The most glasses all clients blur in one frame, and the most rectangles these draw on (one
-/// draw each for each rectangle of the damage); any past either are left out.
+/// The most glasses all clients blur in one frame, and the most rectangles these draw on the output
+/// (one draw each for each rectangle of the damage) or in their masks
+/// ([`super::GlassElement::rects_drawn`]); any past either are left out.
 const MAX_FRAME_CLIENT_GLASSES: usize = 32;
 const MAX_FRAME_CLIENT_RECTS: usize = 2048;
 
@@ -306,7 +295,7 @@ pub(crate) struct MadeGlass {
     /// Its pieces' glass ids.
     pub(crate) ids: Vec<u64>,
     /// Whether the scene draws its window's glasses: where they lie, bent, or mapped with the
-    /// window (judgment-log 136); not while fx draws the window otherwise mapped (J-9087).
+    /// window (judgment-log 136); not while fx draws the window at an alpha of 0 (J-9087).
     pub(crate) drawn: bool,
     /// Whether a frame can let it blur: it reads no more than the area left after the
     /// frontmost window's glasses, or it is one of those and blurs.
@@ -360,8 +349,8 @@ pub(crate) struct PastArea {
 ///
 /// The caller makes one for each frame of an output, tells it the output's kept blurs
 /// ([`AeroFrame::with_kept`]) and, before it makes a window's decoration's pieces, what the
-/// window's content surely covers ([`AeroFrame::window`]) and whether fx draws its glasses
-/// mapped with it ([`AeroFrame::drawn_under`]); the pieces of a glass that may blur are made
+/// window's content surely covers ([`AeroFrame::window`]) and how its glasses are drawn
+/// ([`AeroFrame::draws`]); the pieces of a glass that may blur are made
 /// whole. Then each glass is admitted ([`AeroFrame::admit`]) in the order
 /// `super::admit_frame` asks them in (the frontmost window's first, then the moving glasses
 /// made mapped, then the stale glasses whose wait is over, then the rest from the front:
@@ -384,10 +373,10 @@ pub(crate) struct AeroFrame {
     /// The glasses past the area, in the order they were asked.
     past_area: Vec<PastArea>,
     /// The window whose decoration's pieces are made, what its content surely covers, and how
-    /// fx draws its glasses mapped, if it does.
+    /// its glasses are drawn.
     window: Option<WindowId>,
     cover: ClientCover,
-    mapped: Option<GlassMap>,
+    drawn: GlassDrawn,
     /// How many glasses of each window were admitted so far (to blur or to draw their kept
     /// blur), whatever order the windows' glasses are asked in.
     glasses: BTreeMap<WindowId, usize>,
@@ -429,7 +418,7 @@ impl AeroFrame {
             past_area: Vec::new(),
             window: None,
             cover: ClientCover::none(),
-            mapped: None,
+            drawn: GlassDrawn::Lying,
             glasses: BTreeMap::new(),
             blurred: BTreeMap::new(),
             clients: BTreeMap::new(),
@@ -491,25 +480,29 @@ impl AeroFrame {
     }
 
     /// The next decoration whose pieces are made is `window`'s, whose content surely covers
-    /// `cover`, drawn where it lies until told otherwise ([`Self::drawn_under`]).
+    /// `cover`, its glasses drawn where they lie until told otherwise ([`Self::draws`]).
     pub(crate) fn window(&mut self, window: WindowId, cover: ClientCover) {
         self.window = Some(window);
         self.cover = cover;
-        self.mapped = None;
+        self.drawn = GlassDrawn::Lying;
     }
 
-    /// `window`'s decoration, told after [`Self::window`] of it, is drawn under fx's `map`
-    /// this frame: its glasses are made mapped with it (judgment-log 136).
-    pub(crate) fn drawn_under(&mut self, window: WindowId, map: GlassMap) {
+    /// `window`'s glasses, told after [`Self::window`] of it, are drawn as `drawn` says this
+    /// frame, and are made so (judgment-log 136).
+    pub(crate) fn draws(&mut self, window: WindowId, drawn: GlassDrawn) {
         if self.window == Some(window) {
-            self.mapped = Some(map);
+            self.drawn = drawn;
         }
     }
 
-    /// How fx draws `window`'s glasses mapped this frame, if it does (`None` for a window it
-    /// was not told of).
-    pub(crate) fn glass_map(&self, window: WindowId) -> Option<GlassMap> {
-        self.mapped.filter(|_| self.window == Some(window))
+    /// How `window`'s glasses are drawn this frame (where they lie, for a window it was not told
+    /// of).
+    pub(crate) fn drawn(&self, window: WindowId) -> &GlassDrawn {
+        if self.window == Some(window) {
+            &self.drawn
+        } else {
+            &GlassDrawn::Lying
+        }
     }
 
     /// `window`'s client area is `client` (absolute), told after [`Self::window`] of it: how
@@ -581,7 +574,7 @@ impl AeroFrame {
         Admission::KeptOnly
     }
 
-    /// As [`Self::admit`], of a glass a client of `holder` asked for, that draws on `rects`
+    /// As [`Self::admit`], of a glass a client of `holder` asked for, that draws `rects`
     /// rectangles: from the same area, but [`MAX_CLIENT_GLASSES`] a holder, apart from its
     /// decoration's, within [`MAX_FRAME_CLIENT_GLASSES`] and [`MAX_FRAME_CLIENT_RECTS`].
     pub(crate) fn admit_client(

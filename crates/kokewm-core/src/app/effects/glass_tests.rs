@@ -40,7 +40,7 @@ use crate::elements::effect::SdfShape;
 use crate::elements::overlay::{OverlayCache, output_elements};
 use crate::elements::scene::{OutputElement, SceneSnapshot};
 use crate::elements::ui::UiPiece;
-use crate::elements::ui::aero::{ClientCover, GlassArea, GlassRights, KeptReport};
+use crate::elements::ui::aero::{ClientCover, GlassArea, GlassDrawn, GlassRights, KeptReport};
 use crate::output::PresentError;
 use crate::output::render_state::FrameError;
 use crate::testkit::client::{ClientToplevel, DecorationMode, ShmContents, TestClient};
@@ -456,13 +456,8 @@ fn glass_is_painted_under_a_fading_window_and_a_bent_window() {
         client_at,
     );
     type Look = fn(VisualState) -> VisualState;
-    type Under = fn(Rectangle<i32, Physical>) -> Rectangle<i32, Physical>;
-    let looks: [(&str, Look, Under); 2] = [
-        (
-            "fading",
-            |v| VisualState { alpha: 0.5, ..v },
-            mapped_at_rest,
-        ),
+    let looks: [(&str, Look, i32); 2] = [
+        ("fading", |v| VisualState { alpha: 0.5, ..v }, 1),
         (
             "bent",
             |v| VisualState {
@@ -472,10 +467,11 @@ fn glass_is_painted_under_a_fading_window_and_a_bent_window() {
                 }),
                 ..v
             },
-            |r| r,
+            // The cells of the mesh its edges touch.
+            6,
         ),
     ];
-    for (what, look, under) in looks {
+    for (what, look, past) in looks {
         let drawn = draw.scene_drawn(&mut fixture, |scene| {
             for w in &mut scene.windows {
                 let size = w.window.geometry().size;
@@ -485,10 +481,18 @@ fn glass_is_painted_under_a_fading_window_and_a_bent_window() {
                 w.visual = Some(look(VisualState::identity(rest)));
             }
         });
-        assert_eq!(
-            glass_regions(&drawn, window).expect("the glass blurs"),
-            [under(box_around(client_at))],
-            "under all of the {what} window"
+        let under = box_around(client_at);
+        let most = Rectangle::new(
+            (under.loc.x - past, under.loc.y - past).into(),
+            (under.size.w + 2 * past, under.size.h + 2 * past).into(),
+        );
+        let made = glass_regions(&drawn, window).expect("the glass blurs");
+        let [region] = made[..] else {
+            panic!("the {what} window's glass is one: {made:?}");
+        };
+        assert!(
+            region.contains_rect(under) && most.contains_rect(region),
+            "under all of the {what} window: {region:?}, {under:?}"
         );
     }
     let again = draw.scene(&mut fixture);
@@ -678,12 +682,12 @@ fn the_frontmost_window_s_glass_takes_the_area_first() {
 }
 
 /// Judgment-log 131 (J-9087, the review's M2), 136 (J-10228, J-10239): the glasses the frame
-/// draws take the area before those it does not. While fx draws the frontmost window turned
-/// (wrot's turn), its decoration is drawn with it, the tint and not the glass: its glass goes
-/// last (past the area: it draws only the blur it kept, judgment-log 134), and the two windows
-/// under it keep their blur. Faded where it rests (as the opacity's wheel leaves it), its glass
-/// is drawn with it at its alpha and goes first, as at rest; so does it bent on a mesh, under
-/// its bent layer; not while a user's shader draws the mesh (Q29: no glass under it).
+/// draws take the area before those it does not. While fx bends the frontmost window at an alpha
+/// of 0, nothing of it is seen: its glass goes last (past the area: it draws only the blur it
+/// kept, judgment-log 134), and the two windows under it keep their blur. Faded where it rests
+/// (as the opacity's wheel leaves it), its glass is drawn with it at its alpha and goes first,
+/// as at rest; so does it turned (wrot's turn), and bent on a mesh, under its bent layer,
+/// whether a user's shader draws the mesh or not.
 #[test]
 fn a_glass_the_frame_does_not_draw_takes_the_area_last() {
     use crate::fx::{ShaderDrawn, ShaderLook, Squeeze, VisualState};
@@ -706,7 +710,7 @@ fn a_glass_the_frame_does_not_draw_takes_the_area_last() {
     }
     type Look = fn(VisualState) -> VisualState;
     const BLURS: GlassRights = GlassRights::Blurs;
-    let looks: [(&str, Look, [GlassRights; 3]); 4] = [
+    let looks: [(&str, Look, [GlassRights; 3]); 5] = [
         (
             "faded",
             |v| VisualState { alpha: 0.5, ..v },
@@ -715,6 +719,18 @@ fn a_glass_the_frame_does_not_draw_takes_the_area_last() {
         (
             "turned",
             |v| VisualState { rotation: 0.4, ..v },
+            [BLURS, BLURS, KEPT],
+        ),
+        (
+            "unseen",
+            |v| VisualState {
+                squeeze: Some(Squeeze {
+                    into: v.rest,
+                    t: 0.5,
+                }),
+                alpha: 0.0,
+                ..v
+            },
             [KEPT, BLURS, BLURS],
         ),
         (
@@ -738,7 +754,7 @@ fn a_glass_the_frame_does_not_draw_takes_the_area_last() {
                 shader: Some(users_mesh_shader()),
                 ..v
             },
-            [KEPT, BLURS, BLURS],
+            [BLURS, BLURS, KEPT],
         ),
     ];
     for (what, look, expected) in looks {
@@ -858,8 +874,8 @@ fn assert_over(regions: &[Rectangle<i32, Physical>], mapped: Rect<f64, GlobalLog
 /// mapped, scaled to 0.85 and moved, opaque (an opening window's zoom, a minimize's flight),
 /// its glass is drawn with it and takes the area in its window's place, first: the lowest
 /// window's glass goes past the area. It is made where fx draws the window (its decorated box
-/// mapped) and the output keeps it as a glass the scene draws. Turned (wrot), or drawn on its
-/// plane by a user's shader, the front window's glass stays its tint and goes last.
+/// mapped) and the output keeps it as a glass the scene draws. So does the front window's glass
+/// turned (wrot), or where a user's shader draws the window's client on its plane.
 #[test]
 fn a_glass_fx_draws_mapped_takes_the_area_in_its_windows_place() {
     use crate::fx::{ShaderDrawn, ShaderLook, VisualState};
@@ -893,7 +909,7 @@ fn a_glass_fx_draws_mapped_takes_the_area_in_its_windows_place() {
         (
             "turned",
             |v| VisualState { rotation: 0.4, ..v },
-            [KEPT, BLURS, BLURS],
+            [BLURS, BLURS, KEPT],
         ),
         (
             "plane-shaded",
@@ -901,7 +917,7 @@ fn a_glass_fx_draws_mapped_takes_the_area_in_its_windows_place() {
                 shader: Some(users_plane_shader()),
                 ..zoomed(v)
             },
-            [KEPT, BLURS, BLURS],
+            [BLURS, BLURS, KEPT],
         ),
     ];
     for (what, look, expected) in looks {
@@ -926,7 +942,7 @@ fn a_glass_fx_draws_mapped_takes_the_area_in_its_windows_place() {
             expected.map(Some),
             "the {what} front window: {order:?}"
         );
-        if what != "scaled" {
+        if what == "turned" {
             continue;
         }
         let rest = rest.expect("the front window");
@@ -1177,14 +1193,14 @@ fn the_switchers_dimmed_windows_blur_at_its_alpha() {
     };
     let whole = glass(chosen);
     assert!(
-        whole.made_under().is_none(),
+        *whole.drawn() == GlassDrawn::Lying,
         "the chosen window's glass lies where it rests"
     );
     let multiply = whole.blurs()[0].multiply;
     for &w in windows.iter().filter(|&&w| w != chosen) {
         let dimmed = glass(w);
         assert!(
-            dimmed.made_under().is_some(),
+            dimmed.drawn().mapped().is_some(),
             "{w}: made under fx's map, dimmed"
         );
         assert_eq!(dimmed.rights(), GlassRights::Blurs, "{w}");
@@ -1699,8 +1715,9 @@ fn while_the_blur_falls_back_no_glass_is_kept() {
     }
 }
 
-/// Q29 (J-8271; judgment-log 125.2) takes the glass under a bent layer a user's shader draws,
-/// and no other: beside such a window, a window at rest keeps its glass where it lies.
+/// A bent window's glass is drawn on its mesh from its mask (none here: its layer is stood in
+/// for), a user's shader drawing it or not, and never where it lies: beside such a window, a
+/// window at rest keeps its glass where it lies.
 #[test]
 fn a_window_at_rest_keeps_its_glass_beside_a_mesh_a_users_shader_draws() {
     use crate::elements::scene::{SceneWindow, SceneWindowLayer};
@@ -1817,7 +1834,9 @@ fn the_root_s_fill_goes_around_the_client_for_under_client_false() {
                         clip,
                         opaque,
                         ..
-                    } if color.a() >= 1.0 => Some((clip.as_deref().copied(), *opaque)),
+                    } if color.a() >= 1.0 => {
+                        Some((clip.as_deref().map(|clip| clip.rect()), *opaque))
+                    }
                     _ => None,
                 })
                 .collect()
